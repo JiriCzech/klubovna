@@ -1,0 +1,133 @@
+[gd_scene format=3 uid="uid://jetn6d5rpbmf"]
+
+[ext_resource type="Script" uid="uid://bk2aumoxh1ywu" path="res://scripts/core/lookdev_camera.gd" id="1_67m3w"]
+
+[sub_resource type="Environment" id="Environment_73h4k"]
+background_mode = 1
+background_color = Color(0.085, 0.065, 0.055, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.28, 0.22, 0.18, 1)
+ambient_light_energy = 0.3
+tonemap_mode = 4
+ssao_enabled = true
+ssao_radius = 0.55
+ssao_intensity = 1.1
+glow_enabled = true
+glow_intensity = 0.25
+glow_strength = 0.65
+glow_bloom = 0.04
+glow_hdr_threshold = 1.25
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_f7mnd"]
+albedo_color = Color(0.11, 0.095, 0.085, 1)
+roughness = 0.88
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_cbx65"]
+material = SubResource("StandardMaterial3D_f7mnd")
+size = Vector2(12, 12)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_trnjj"]
+albedo_color = Color(0.36, 0.22, 0.13, 1)
+roughness = 0.62
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_bativ"]
+material = SubResource("StandardMaterial3D_trnjj")
+top_radius = 0.65
+bottom_radius = 0.65
+height = 0.06
+radial_segments = 48
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_c75bs"]
+albedo_color = Color(0.2, 0.13, 0.09, 1)
+roughness = 0.75
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_6mdth"]
+material = SubResource("StandardMaterial3D_c75bs")
+top_radius = 0.08
+bottom_radius = 0.12
+height = 0.69
+radial_segments = 24
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_3xuc4"]
+material = SubResource("StandardMaterial3D_c75bs")
+top_radius = 0.3
+bottom_radius = 0.32
+height = 0.03
+radial_segments = 32
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_u6mww"]
+albedo_color = Color(0.76, 0.72, 0.68, 1)
+roughness = 0.58
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_4suy8"]
+material = SubResource("StandardMaterial3D_u6mww")
+radius = 0.22
+height = 1.65
+radial_segments = 32
+rings = 12
+
+[node name="CharacterLookDev" type="Node3D" unique_id=1939223771]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1155665617]
+environment = SubResource("Environment_73h4k")
+
+[node name="Lighting" type="Node3D" parent="." unique_id=615066590]
+
+[node name="KeyLight_OverheadLamp" type="SpotLight3D" parent="Lighting" unique_id=933178532]
+transform = Transform3D(1, 0, 0, 0, 0.2419219, 0.9702957, 0, -0.9702957, 0.2419219, 0, 2.4, 0.85)
+light_color = Color(1, 0.82, 0.62, 1)
+light_energy = 4.5
+light_size = 0.28
+shadow_enabled = true
+shadow_normal_bias = 1.2
+shadow_blur = 1.5
+spot_range = 7.0
+spot_attenuation = 1.2
+spot_angle = 48.0
+spot_angle_attenuation = 1.4
+
+[node name="RimLight_NeonLeft" type="OmniLight3D" parent="Lighting" unique_id=1824796444]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 1.65, -1.35)
+light_color = Color(0.62, 0.44, 0.98, 1)
+light_energy = 1.45
+omni_range = 5.5
+omni_attenuation = 1.5
+
+[node name="FillLight_WarmBounce" type="OmniLight3D" parent="Lighting" unique_id=1265551946]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.82, 0.58)
+light_color = Color(1, 0.76, 0.52, 1)
+light_energy = 0.45
+omni_range = 2.6
+omni_attenuation = 1.8
+
+[node name="EnvironmentPlaceholders" type="Node3D" parent="." unique_id=1497035270]
+
+[node name="Floor" type="MeshInstance3D" parent="EnvironmentPlaceholders" unique_id=707234847]
+mesh = SubResource("PlaneMesh_cbx65")
+
+[node name="RoundTable" type="Node3D" parent="EnvironmentPlaceholders" unique_id=1731168556]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.9)
+
+[node name="TableTop" type="MeshInstance3D" parent="EnvironmentPlaceholders/RoundTable" unique_id=258127946]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, 0)
+mesh = SubResource("CylinderMesh_bativ")
+
+[node name="TablePedestal" type="MeshInstance3D" parent="EnvironmentPlaceholders/RoundTable" unique_id=592034688]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.345, 0)
+mesh = SubResource("CylinderMesh_6mdth")
+
+[node name="TableFoot" type="MeshInstance3D" parent="EnvironmentPlaceholders/RoundTable" unique_id=1841180064]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 0)
+mesh = SubResource("CylinderMesh_3xuc4")
+
+[node name="CharacterAnchor" type="Marker3D" parent="." unique_id=45505297]
+
+[node name="ScaleReference" type="MeshInstance3D" parent="CharacterAnchor" unique_id=855009045]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.825, 0)
+mesh = SubResource("CapsuleMesh_4suy8")
+
+[node name="LookDevCamera" type="Camera3D" parent="." unique_id=1996853040]
+transform = Transform3D(1, 0, 0, 0, 0.97992474, 0.19936794, 0, -0.19936794, 0.97992474, 0, 1.4685779, 2.2048306)
+current = true
+fov = 48.0
+script = ExtResource("1_67m3w")

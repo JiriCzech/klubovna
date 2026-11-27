@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="CharacterAppearance" format=3 uid="uid://bqhvdh45vfl2n"]
+
+[ext_resource type="Script" uid="uid://cp8g1mvk3n8o1" path="res://scripts/character/character_appearance.gd" id="1_r5r03"]
+
+[resource]
+script = ExtResource("1_r5r03")
+display_name = "Nováček"
+skin_color = Color(0.92, 0.74, 0.62, 1)
+hoodie_id = "hoodie_basic"
+hoodie_color = Color(0.32, 0.35, 0.4, 1)
+hat_id = "cap_classic"
+hat_color_primary = Color(0.78, 0.78, 0.76, 1)
+hat_color_secondary = Color(0.24, 0.26, 0.3, 1)
+hair_id = "none"
+hair_color = Color(0.35, 0.22, 0.12, 1)
+glasses_id = "none"
+eye_scale = 1.0
+brow_thickness = 1.15
