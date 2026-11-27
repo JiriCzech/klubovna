@@ -1,0 +1,32 @@
+# Godot 4
+godot/.godot/
+.godot/
+*.translation
+export_presets.cfg
+override.cfg
+
+# Blender
+*.blend1
+*.blend2
+*.blend3
+*.blend@
+*.bphys
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# OS & Editors
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# Note: blender/renders/ and docs/references/ remain tracked intentionally for LookDev & visual verification.
