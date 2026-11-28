@@ -46,7 +46,7 @@ from character_engine.config import CharacterSpec, OutfitSpec
 from character_engine.materials import build_character_materials, build_wardrobe_materials
 from character_engine.base_body import build_character_base
 from character_engine.wardrobe import build_wardrobe_outfit
-from character_engine.preview_rig import _aim_object_at, build_lookdev_studio
+from character_engine.preview_rig import _aim_object_at, build_lookdev_studio, render_first_person_lookdev
 from character_engine.build_base_character import clear_scene
 from character_engine.rig import build_character_rig
 from character_engine.animations import (
@@ -301,6 +301,124 @@ def render_v1c_qa_sheet(
         tile_size=tile_size,
     )
     outputs["sheet"] = sheet_path
+    return outputs
+
+
+def render_v1g_qa_outputs(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    body_obj: bpy.types.Object,
+    char_objs: Dict[str, bpy.types.Object],
+    outfit_groups: Dict[str, List[bpy.types.Object]],
+    prefix: str = "char_rig_v1g",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render all Task #05f (`v1g`) QA outputs under strict Godot 4 LBS (`use_deform_preserve_volume = False`):
+      - `<prefix>_fp_card_16x9.png` (1280x720)
+      - `<prefix>_fp_phone_16x9.png` (1280x720)
+      - `<prefix>_armpit_sheet.png` (1600x1600 2x2):
+          1. `walk_armpit_closeup` (exact same camera as `v1f` for 1:1 before/after LBS comparison!)
+          2. `walk_3q` (full character in `Walk_Loop` showing natural relaxed arm swing)
+          3. `sit_flank_regression` (exact `Sit_Table` flank & armpit regression check)
+          4. `fp_card_side_check` (edge-on side profile of the 1st-person card grip proving 0% clipping)
+    """
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    # 1. Render 16:9 First-Person Card `12`, Smartphone, and 800x800 FP Card Side Check
+    fp_outputs = render_first_person_lookdev(
+        renders_dir=renders_dir,
+        arm_obj=arm_obj,
+        head_obj=head_obj,
+        body_obj=body_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+        prefix=prefix,
+    )
+    outputs: Dict[str, str] = dict(fp_outputs)
+
+    # 2. Render 800x800 3rd-person Armpit & Regression tiles
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 70.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    az_3q = math.radians(36.0)
+
+    # Tile 1: `walk_armpit_closeup` (1:1 identical framing to `v1f`!)
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    az_wa = math.radians(34.0)
+    wa_dist = 1.24
+    wa_tgt = Vector((0.12, -0.02, 0.99))
+    _shoot(
+        "walk_armpit_closeup",
+        Vector((wa_tgt.x + math.sin(az_wa) * wa_dist, wa_tgt.y - math.cos(az_wa) * wa_dist, 1.04)),
+        wa_tgt,
+        78.0,
+    )
+
+    # Tile 2: `walk_3q` (full character walk stride with relaxed baggy-hoodie arm clearance)
+    _shoot(
+        "walk_3q",
+        Vector((math.sin(az_3q) * 3.60, -math.cos(az_3q) * 3.60, 0.86)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # Tile 3: `sit_flank_regression` (exact `Sit_Table` flank/armpit/pocket/wrists check)
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_fl = math.radians(38.0)
+    fl_dist = 1.32
+    fl_tgt = Vector((0.03, -0.11, 0.70))
+    _shoot(
+        "sit_flank_regression",
+        Vector((0.03 + math.sin(az_fl) * fl_dist, -0.11 - math.cos(az_fl) * fl_dist, 0.77)),
+        fl_tgt,
+        75.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    armpit_sheet_path = os.path.join(renders_dir, f"{prefix}_armpit_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("walk_armpit_closeup", "walk_3q", "sit_flank_regression", "fp_card_side_check"),
+        armpit_sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["armpit_sheet"] = armpit_sheet_path
     return outputs
 
 
@@ -1028,8 +1146,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1f",
-    qa_mode: str = "v1f",
+    prefix: str = "char_rig_v1g",
+    qa_mode: str = "v1g",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -1055,7 +1173,18 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1f":
+    if qa_mode == "v1g":
+        render_paths = render_v1g_qa_outputs(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            body_obj=body_obj,
+            char_objs=char_objs,
+            outfit_groups=outfit_groups,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1f":
         render_paths = render_v1f_qa_sheet(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -1134,5 +1263,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1f", qa_mode="v1f")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1g", qa_mode="v1g")
     print("RIGGED_HERO_BUILD_RESULT:", out)

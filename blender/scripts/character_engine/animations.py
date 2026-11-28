@@ -321,14 +321,14 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
 
         # Energetic contralateral arm swing (arm_cp = +1 -> arm forward -Y; arm_cp = -1 -> arm back +Y)
         arm_cp = -cp
-        # Natural clavicle protraction/retraction (~5.5 deg rot_z in arm-swing direction) splits the shoulder/armpit
-        # bend across two joints (Shoulder + UpperArm) instead of creasing on one seam under Godot LBS!
-        pbs[f"{side_tag}Shoulder"].rotation_euler = Euler(_rad(-1.5, 0.0, -s * 5.5 * arm_cp), "XYZ")
+        # Natural clavicle protraction/retraction (~4.5 deg rot_z in arm-swing direction) splits the shoulder/armpit
+        # bend across two joints (Shoulder + UpperArm) without over-retracting on backswing!
+        pbs[f"{side_tag}Shoulder"].rotation_euler = Euler(_rad(-1.0, 0.0, -s * 4.5 * arm_cp), "XYZ")
 
-        # Upper arm pitches +26 deg forward to -23 deg back while keeping clear side offset (~0.24) from hoodie torso!
-        # Pre-roll ua_dorsal smoothly toward -Y to share the 38-deg A-pose pronation compensation across UpperArm + LowerArm!
-        ua_pitch = math.radians(26.0 * arm_cp + 2.0)  # + = forward (-Y), - = backward (+Y)
-        ua_out = 0.24 - 0.03 * max(0.0, arm_cp)
+        # Natural baggy-hoodie side clearance (~19.3 deg from vertical = +5.4 deg relaxed gap vs tight 13.9 deg)
+        # and balanced swing (+27 deg forward / -19.5 deg back) -> lively stride with zero underarm crushing under LBS!
+        ua_pitch = math.radians(23.25 * arm_cp + 3.75)  # +27.0 deg forward (-Y), -19.5 deg backward (+Y)
+        ua_out = 0.330 - 0.035 * max(0.0, arm_cp)       # ~19.3 deg on backswing, ~17.2 deg on forward swing
         ua_vert_len = math.sqrt(max(0.01, 1.0 - ua_out * ua_out))
         ua_dir = Vector((s * ua_out, -ua_vert_len * math.sin(ua_pitch), -ua_vert_len * math.cos(ua_pitch)))
         ua_dorsal = Vector((s * 0.88, -0.46, 0.0))
@@ -337,7 +337,7 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         # Always bent at elbow (~17 deg at rear peak -> ~38 deg at forward swing peak, NEVER locked straight!)
         elbow_bend = math.radians(26.5 + 11.5 * arm_cp)
         la_pitch = ua_pitch + elbow_bend
-        la_out = 0.16 - 0.14 * max(0.0, arm_cp)  # Gently swings slightly inward in front of hip on forward swing
+        la_out = 0.22 - 0.14 * max(0.0, arm_cp)  # Gently swings slightly inward in front of hip on forward swing
         la_vert_len = math.sqrt(max(0.01, 1.0 - la_out * la_out))
         la_dir = Vector((s * la_out, -la_vert_len * math.sin(la_pitch), -la_vert_len * math.cos(la_pitch)))
         # Dorsal faces cleanly OUTWARD (+s, 0, 0) -> palm faces INWARD toward thigh, thumb points FORWARD (-Y)!
@@ -346,7 +346,7 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
 
         # Hand continues forearm smoothly (tiny <6 deg local wrist delta -> zero wrist twist/offset inside cuff!)
         hd_pitch = la_pitch - math.radians(3.0)
-        hd_out = 0.10 - 0.10 * max(0.0, arm_cp)
+        hd_out = 0.16 - 0.11 * max(0.0, arm_cp)
         hd_vert_len = math.sqrt(max(0.01, 1.0 - hd_out * hd_out))
         hd_dir = Vector((s * hd_out, -hd_vert_len * math.sin(hd_pitch), -hd_vert_len * math.cos(hd_pitch)))
         hd_dorsal = Vector((s * 0.97, -0.20, 0.0))

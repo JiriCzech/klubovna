@@ -146,6 +146,19 @@ def _build_hoodie_body_and_sleeves(
         ]
         sleeve_ring0 = dorsal_8 + palmar_8
 
+        # Soften the lower & front armhole rim (`k = 0, 8..15`, keeping Z >= 1.011 so torso BFS below Z < 1.000 stays 100% isolated!)
+        # Eliminates both the bottom V-pocket and the front chest-to-sleeve pinch (`iy=1, iz=6..8`).
+        for k_rim in [0] + list(range(8, 16)):
+            rv = sleeve_ring0[k_rim]
+            if rv.co.z <= 1.125:
+                is_bottom = rv.co.z < 1.030
+                is_front = rv.co.y < -0.025
+                rv.co.x += side_sign * (0.0060 if is_bottom else (0.0050 if is_front else 0.0035))
+                if is_bottom:
+                    rv.co.z = max(1.011, rv.co.z - 0.0035)
+                if is_front:
+                    rv.co.y -= 0.0045
+
         def _bridge_sleeve(r_a: List[bmesh.types.BMVert], r_b: List[bmesh.types.BMVert]) -> None:
             if side_sign > 0:
                 _bridge_rings(bm, r_a, r_b, mat_index=0)
@@ -164,8 +177,8 @@ def _build_hoodie_body_and_sleeves(
         ]
 
         sleeve_stations = [
-            (0.032, 0.082, 0.084, 0.004, 0.0, 0.00),
-            (0.105, 0.078, 0.079, 0.008, 0.0, 0.08),
+            (0.044, 0.082, 0.083, 0.004, 0.0, 0.00),
+            (0.114, 0.078, 0.079, 0.008, 0.0, 0.08),
             (char_spec.upper_arm_length, 0.075, 0.077, 0.014, 3.0, 0.30),
             (char_spec.upper_arm_length + 0.060, 0.074, 0.072, 0.005, 5.0, 0.60),
             (total_arm_len - 0.062, 0.075, 0.069, -0.007, 8.0, 0.82),
@@ -175,12 +188,27 @@ def _build_hoodie_body_and_sleeves(
             (total_arm_len - 0.016, 0.047, 0.038, -0.016, 10.0, 1.00),
         ]
 
+        # Precompute elbow station (`idx_st = 2`) positions so Stations 0 & 1 form a smooth outward/downward
+        # Vinyl armpit gusset (`podpazni oblouk`) instead of folding 6-9 cm backward inside the ribcage!
+        elbow_s, elbow_ryw, elbow_rdt, elbow_yc, elbow_cd, elbow_pf = sleeve_stations[2]
+        elbow_pa = max_pron_rad * elbow_pf
+        elbow_pdor = _rotate_around_axis(base_dorsal_dir, arm_dir, elbow_pa).normalized()
+        elbow_ppnk = _rotate_around_axis(base_pinky_dir, arm_dir, elbow_pa).normalized()
+        elbow_cr = math.radians(elbow_cd)
+        elbow_ldor = (elbow_pdor * math.cos(elbow_cr) + arm_dir * math.sin(elbow_cr)).normalized()
+        elbow_cpt = sh_origin + arm_dir * elbow_s + Vector((0.0, elbow_yc, 0.0))
+        elbow_ring_pts = [
+            elbow_cpt + elbow_ppnk * (elbow_ryw * math.cos(th)) + elbow_ldor * (elbow_rdt * math.sin(th))
+            for th in ring_thetas
+        ]
+        ring0_pts = [v.co.copy() for v in sleeve_ring0]
+
         ring_prev = sleeve_ring0
         cuff_end_center = sh_origin
         cuff_dorsal = base_dorsal_dir
         cuff_pinky = base_pinky_dir
 
-        for s_dist, ry_w, rd_t, y_curve, curl_deg, pron_frac in sleeve_stations:
+        for st_idx, (s_dist, ry_w, rd_t, y_curve, curl_deg, pron_frac) in enumerate(sleeve_stations):
             pron_ang = max_pron_rad * pron_frac
             p_dorsal = _rotate_around_axis(base_dorsal_dir, arm_dir, pron_ang).normalized()
             p_pinky = _rotate_around_axis(base_pinky_dir, arm_dir, pron_ang).normalized()
@@ -192,10 +220,33 @@ def _build_hoodie_body_and_sleeves(
             cuff_dorsal = local_dorsal
             cuff_pinky = p_pinky
 
-            ring_next = [
-                bm.verts.new(c_pt + p_pinky * (ry_w * math.cos(th)) + local_dorsal * (rd_t * math.sin(th)))
-                for th in ring_thetas
-            ]
+            ring_next: List[bmesh.types.BMVert] = []
+            for k_th, th in enumerate(ring_thetas):
+                cyl_pt = c_pt + p_pinky * (ry_w * math.cos(th)) + local_dorsal * (rd_t * math.sin(th))
+                # Smooth underarm + front-armpit gusset on Stations 0 & 1:
+                # Covers BOTH the underarm (`sin(th) < 0`) AND the front pectoral-sleeve fold (`cos(th) < -0.35`, `sin(th) < 0.45`)
+                # so no vertex in the lower/front armpit ever retreats inward behind `sleeve_ring0`!
+                u_under = max(0.0, -math.sin(th)) ** 0.82
+                u_front = max(0.0, -math.cos(th) - 0.25) / 0.75 * max(0.0, 0.48 - math.sin(th)) / 0.48
+                u_gusset = min(1.0, max(u_under, 0.78 * u_front))
+                if st_idx in (0, 1) and u_gusset > 1e-3:
+                    t_span = 0.28 if st_idx == 0 else 0.64
+                    arch_drop = 0.0065 * math.sin(math.pi * t_span) * u_under
+                    arch_out = 0.0060 * math.sin(math.pi * t_span) * u_gusset
+                    arch_fwd = -0.0035 * math.sin(math.pi * t_span) * u_front
+                    gusset_pt = ring0_pts[k_th].lerp(elbow_ring_pts[k_th], t_span) + Vector(
+                        (side_sign * arch_out, arch_fwd, -arch_drop)
+                    )
+                    blend_g = (0.88 if st_idx == 0 else 0.56) * u_gusset
+                    pt_final = cyl_pt.lerp(gusset_pt, blend_g)
+                    # Guarantee monotonic outward X progression across both bottom AND front armpit!
+                    min_abs_x = abs(ring_prev[k_th].co.x) + (0.0055 if st_idx == 0 else 0.0075) * u_gusset
+                    if abs(pt_final.x) < min_abs_x:
+                        pt_final.x = side_sign * min_abs_x
+                    ring_next.append(bm.verts.new(pt_final))
+                else:
+                    ring_next.append(bm.verts.new(cyl_pt))
+
             _bridge_sleeve(ring_prev, ring_next)
             ring_prev = ring_next
 

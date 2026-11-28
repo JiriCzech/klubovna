@@ -1008,10 +1008,10 @@ def build_character_rig(
                             if w_hand > 1e-4:
                                 vg_hd.add([vid], w_hand, "REPLACE")
                         elif hop == 4:
-                            # Complete Sleeve Ring 1 (`s ~ 0.032`): 0% LowerArm, plush Chest + Shoulder + UpperArm cushion
-                            tz1 = max(0.0, min(1.0, (co.z - 1.055) / 0.095))
+                            # Complete Sleeve Ring 1 (plush armpit gusset): 0% LowerArm, soft Chest + Shoulder + UpperArm cushion
+                            tz1 = max(0.0, min(1.0, (co.z - 0.985) / 0.155))
                             sz1 = tz1 * tz1 * (3.0 - 2.0 * tz1)
-                            w_ch = 0.24 - 0.08 * sz1
+                            w_ch = 0.30 - 0.14 * sz1
                             w_sh = 0.36 + 0.04 * sz1
                             w_ua = max(0.0, 1.0 - w_ch - w_sh)
                             for vg in hoodie_body.vertex_groups:
@@ -1020,12 +1020,12 @@ def build_character_rig(
                             (hoodie_body.vertex_groups.get(f"{side_tag}Shoulder") or hoodie_body.vertex_groups.new(name=f"{side_tag}Shoulder")).add([vid], w_sh, "REPLACE")
                             (hoodie_body.vertex_groups.get(f"{side_tag}UpperArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}UpperArm")).add([vid], w_ua, "REPLACE")
                         elif hop == 3:
-                            # Complete Sleeve Ring 2 (`s ~ 0.105`, front armpit & mid-bicep):
-                            # 0% LowerArm bleed! Smooth circumferential gradient from underside armpit -> outer bicep!
-                            tz2 = max(0.0, min(1.0, (co.z - 0.998) / 0.088))
+                            # Complete Sleeve Ring 2 (outer gusset & mid-bicep):
+                            # 0% LowerArm bleed! Smooth circumferential gradient from underside gusset -> outer bicep!
+                            tz2 = max(0.0, min(1.0, (co.z - 0.960) / 0.125))
                             sz2 = tz2 * tz2 * (3.0 - 2.0 * tz2)
-                            w_ch = 0.15 * (1.0 - 0.80 * sz2)
-                            w_sh = 0.27 - 0.13 * sz2
+                            w_ch = 0.16 * (1.0 - 0.82 * sz2)
+                            w_sh = 0.28 - 0.14 * sz2
                             w_ua = max(0.0, 1.0 - w_ch - w_sh)
                             for vg in hoodie_body.vertex_groups:
                                 vg.remove([vid])

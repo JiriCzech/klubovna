@@ -20,7 +20,11 @@ from .rig import _enforce_max_4_influences, _select_only
 from .animations import reset_rig_and_expressions
 
 
+# Meshes baked at SubD level 2 in `.glb`:
+# Includes `Char_Body` (which after hidden-skin culling contains ONLY exposed neck & 5-fingered hands!)
+# so close-up 1st-person hands (~30 cm from camera) have velvety-smooth 16-sided finger silhouettes in Godot 4!
 FACE_SUBD_L2_NAMES: Set[str] = {
+    "Char_Body",
     "Char_Head",
     "Char_Nose",
     "Char_Ear_L",
