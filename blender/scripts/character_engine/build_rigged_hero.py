@@ -52,6 +52,7 @@ from character_engine.rig import build_character_rig
 from character_engine.animations import (
     apply_expression_shock,
     apply_expression_suspicious,
+    apply_idle_stand_pose,
     apply_sit_table_pose,
     apply_walk_loop_pose,
     build_core_animations,
@@ -60,21 +61,22 @@ from character_engine.animations import (
 from character_engine.exporter import export_character_glb
 
 
-def _compose_rig_2x2_sheet(
+def _compose_2x2_custom_sheet(
     tile_paths: Dict[str, str],
+    layout: Tuple[str, str, str, str],
     output_sheet_path: str,
     tile_size: int = 800,
 ) -> str:
-    """Compose sit_3q (TL), walk_3q (TR), expr_shock (BL), expr_suspicious (BR) into 1600x1600 PNG."""
+    """Compose (TL, TR, BL, BR) tiles into a 1600x1600 PNG contact sheet."""
     sheet_size = tile_size * 2
     canvas = np.zeros((sheet_size, sheet_size, 4), dtype=np.float32)
     canvas[:, :, 3] = 1.0
 
     placements: List[Tuple[str, int, int]] = [
-        ("sit_3q", tile_size, 0),
-        ("walk_3q", tile_size, tile_size),
-        ("expr_shock", 0, 0),
-        ("expr_suspicious", 0, tile_size),
+        (layout[0], tile_size, 0),
+        (layout[1], tile_size, tile_size),
+        (layout[2], 0, 0),
+        (layout[3], 0, tile_size),
     ]
     for key, r0, c0 in placements:
         img = bpy.data.images.load(tile_paths[key], check_existing=False)
@@ -94,6 +96,115 @@ def _compose_rig_2x2_sheet(
     out_img.save()
     bpy.data.images.remove(out_img)
     return output_sheet_path
+
+
+def _compose_rig_2x2_sheet(
+    tile_paths: Dict[str, str],
+    output_sheet_path: str,
+    tile_size: int = 800,
+) -> str:
+    """Compose sit_3q (TL), walk_3q (TR), expr_shock (BL), expr_suspicious (BR) into 1600x1600 PNG."""
+    return _compose_2x2_custom_sheet(
+        tile_paths,
+        ("sit_3q", "walk_3q", "expr_shock", "expr_suspicious"),
+        output_sheet_path,
+        tile_size=tile_size,
+    )
+
+
+def render_anim_arms_qa_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1b",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render 4-view animation & arm/hand QA sheet: walk_3q, walk_side, idle_3q, sit_3q."""
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 70.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    az_3q = math.radians(36.0)
+
+    # 1. `walk_3q`: Peak stride (Left leg forward / Right arm forward) from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    _shoot(
+        "walk_3q",
+        Vector((math.sin(az_3q) * 3.60, -math.cos(az_3q) * 3.60, 0.86)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # 2. `walk_side`: Peak stride from pure side profile (+X looking toward -X, character walking left!)
+    _shoot(
+        "walk_side",
+        Vector((3.65, 0.0, 0.84)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # 3. `idle_3q`: Relaxed standing idle from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_idle_stand_pose(arm_obj, phase_rad=0.35, blink_w=0.0)
+    _shoot(
+        "idle_3q",
+        Vector((math.sin(az_3q) * 3.60, -math.cos(az_3q) * 3.60, 0.86)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # 4. `sit_3q`: Seated card-table pose from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    _shoot(
+        "sit_3q",
+        Vector((math.sin(az_3q) * 3.10, -math.cos(az_3q) * 3.10, 0.90)),
+        Vector((0.0, -0.06, 0.67)),
+        70.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("walk_3q", "walk_side", "idle_3q", "sit_3q"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["sheet"] = sheet_path
+    return outputs
 
 
 def render_rig_qa_sheet(
@@ -191,7 +302,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1",
+    prefix: str = "char_rig_v1b",
+    qa_mode: str = "anim_arms",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -216,13 +328,22 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    render_paths = render_rig_qa_sheet(
-        renders_dir=renders_dir,
-        arm_obj=arm_obj,
-        head_obj=head_obj,
-        prefix=prefix,
-        tile_size=800,
-    )
+    if qa_mode == "anim_arms":
+        render_paths = render_anim_arms_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    else:
+        render_paths = render_rig_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
 
     glb_audit = export_character_glb(
         output_glb_path=glb_path,
@@ -252,5 +373,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1b", qa_mode="anim_arms")
     print("RIGGED_HERO_BUILD_RESULT:", out)
