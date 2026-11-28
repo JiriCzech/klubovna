@@ -789,44 +789,194 @@ def build_character_rig(
         _transfer_weights_from_source(body_obj, hoodie_body, arm_obj, allowed_bones=upper_body_bones, smooth_Repeat=1)
         vg_h_hips = hoodie_body.vertex_groups.get("Hips") or hoodie_body.vertex_groups.new(name="Hips")
         vg_h_spine = hoodie_body.vertex_groups.get("Spine") or hoodie_body.vertex_groups.new(name="Spine")
+        vg_h_chest = hoodie_body.vertex_groups.get("Chest") or hoodie_body.vertex_groups.new(name="Chest")
+
+        # 1. Exact topological separation (mesh-edge BFS) between torso-below-armpit vs extruded sleeves!
+        #    Avoids any |X| threshold accidentally hitting torso flank vertices (rx=0.196 m at Z=0.812..0.908)!
+        adj: Dict[int, List[int]] = {v.index: [] for v in hoodie_body.data.vertices}
+        for e in hoodie_body.data.edges:
+            a, b = e.vertices[0], e.vertices[1]
+            adj[a].append(b)
+            adj[b].append(a)
+
+        torso_below_armpit: Set[int] = set()
+        queue_t = [v.index for v in hoodie_body.data.vertices if v.co.z < 0.740]
+        torso_below_armpit.update(queue_t)
+        while queue_t:
+            cur_i = queue_t.pop()
+            for nb in adj[cur_i]:
+                if nb not in torso_below_armpit and hoodie_body.data.vertices[nb].co.z < 1.000:
+                    torso_below_armpit.add(nb)
+                    queue_t.append(nb)
+
+        # Direct 1-hop neighbors of `torso_below_armpit` at Z >= 1.000 are the exact lower-armpit ring (Z ~ 1.015)!
+        armpit_base_ring: Set[int] = set()
+        for ti in torso_below_armpit:
+            for nb in adj[ti]:
+                if nb not in torso_below_armpit:
+                    armpit_base_ring.add(nb)
+
+        # Sleeve BFS starting from wrists/cuffs, stopping before torso interior (`|X| < 0.165`) and `torso_below_armpit`
+        sleeve_verts: Set[int] = set()
+        queue_s = [v.index for v in hoodie_body.data.vertices if abs(v.co.x) > 0.290]
+        sleeve_verts.update(queue_s)
+        while queue_s:
+            cur_i = queue_s.pop()
+            for nb in adj[cur_i]:
+                if nb in sleeve_verts or nb in torso_below_armpit:
+                    continue
+                nco = hoodie_body.data.vertices[nb].co
+                # Stop at the torso-side armpit/shoulder seam so sleeve set contains ONLY extruded sleeve stations
+                if abs(nco.x) > 0.172 and nb not in armpit_base_ring:
+                    sleeve_verts.add(nb)
+                    queue_s.append(nb)
+
+        def _torso_vertical_weights(z_val: float) -> Tuple[float, float, float]:
+            """Continuous C1 vertical ramp (Hips, Spine, Chest) from Z=0.720 to Z=1.050 (zero jump at Z=0.790!)."""
+            # Hips fades smoothly 0.72 -> 0.00 across Z = 0.720..0.910
+            th = max(0.0, min(1.0, (z_val - 0.720) / 0.190))
+            sh = th * th * (3.0 - 2.0 * th)
+            w_hips = 0.72 * (1.0 - sh)
+            # Chest rises smoothly 0.00 -> 0.86 across Z = 0.830..1.050
+            tc = max(0.0, min(1.0, (z_val - 0.830) / 0.220))
+            sc = tc * tc * (3.0 - 2.0 * tc)
+            w_chest = 0.86 * sc
+            w_spine = max(0.0, 1.0 - w_hips - w_chest)
+            tot = w_hips + w_spine + w_chest
+            return (w_hips / tot, w_spine / tot, w_chest / tot)
 
         for v in hoodie_body.data.vertices:
             co = v.co
-            # Outer sleeves (|X| > 0.195): zero torso drag so elbows bend with full baggy clearance!
-            if abs(co.x) > 0.195:
-                for torso_b in ("Hips", "Spine", "Chest", "Neck"):
-                    vg_t = hoodie_body.vertex_groups.get(torso_b)
-                    if vg_t is not None:
-                        vg_t.remove([v.index])
+            vid = v.index
 
-            # Smooth, crease-free Hips -> Spine blend along ribbed waistband (Z = 0.720..0.785, zero UpperLeg pull!)
-            if co.z <= 0.790 and abs(co.x) <= 0.215:
-                t_hem = max(0.0, min(1.0, (co.z - 0.720) / 0.070))
-                s_hem = t_hem * t_hem * (3.0 - 2.0 * t_hem)
-                # Bottom hem sits smoothly on 72% Hips / 28% Spine -> glides over seated thighs with zero M-crease!
-                w_sp = 0.28 + 0.44 * s_hem
-                w_hp = 1.0 - w_sp
+            # A) Pure torso below armpit (Z = 0.720..0.950, front, back & BOTH flanks):
+            #    100% ZERO arm/shoulder weights -> completely eliminates side flank dent in Sit_Table!
+            if vid in torso_below_armpit:
+                w_hp, w_sp, w_ch = _torso_vertical_weights(co.z)
                 for vg in hoodie_body.vertex_groups:
-                    vg.remove([v.index])
-                vg_h_hips.add([v.index], w_hp, "REPLACE")
-                vg_h_spine.add([v.index], w_sp, "REPLACE")
+                    vg.remove([vid])
+                if w_hp > 1e-4:
+                    vg_h_hips.add([vid], w_hp, "REPLACE")
+                if w_sp > 1e-4:
+                    vg_h_spine.add([vid], w_sp, "REPLACE")
+                if w_ch > 1e-4:
+                    vg_h_chest.add([vid], w_ch, "REPLACE")
+                continue
 
-            # Synchronized radially symmetric cuff weights matching `Char_Body` forearm/wrist 1:1!
-            for side_tag, s_sign, sh_o, a_dir in arm_axes_w:
-                if co.x * s_sign > 0.24:
-                    s_proj = (co - sh_o).dot(a_dir)
-                    if s_proj >= 0.320:
-                        for vg in hoodie_body.vertex_groups:
-                            vg.remove([v.index])
-                        # Match Char_Body ramp (`s=0.358..0.394` -> 0..70% Hand) so cuff & wrist stay 100% coaxial!
-                        t_c = max(0.0, min(1.0, (s_proj - 0.358) / (0.394 - 0.358)))
-                        w_hand = min(0.22, 0.70 * (t_c * t_c * (3.0 - 2.0 * t_c)))
-                        w_low = 1.0 - w_hand
-                        vg_lo = hoodie_body.vertex_groups.get(f"{side_tag}LowerArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}LowerArm")
-                        vg_hd = hoodie_body.vertex_groups.get(f"{side_tag}Hand") or hoodie_body.vertex_groups.new(name=f"{side_tag}Hand")
-                        vg_lo.add([v.index], w_low, "REPLACE")
-                        if w_hand > 1e-4:
-                            vg_hd.add([v.index], w_hand, "REPLACE")
+            # B) Lower armpit ring (Z ~ 1.015 on torso box): soft cushioned Chest/Spine + Shoulder + capped UpperArm
+            #    Prevents sharp front-armpit crease when arms swing forward in Sit_Table!
+            if vid in armpit_base_ring:
+                w_hp, w_sp, w_ch = _torso_vertical_weights(co.z)
+                s_tag = "Left" if co.x >= 0.0 else "Right"
+                # Lateral weight rises gently only on outer flank (|X| = 0.15..0.20), staying zero across front/back chest
+                lat_t = max(0.0, min(1.0, (abs(co.x) - 0.145) / 0.055))
+                lat_s = lat_t * lat_t * (3.0 - 2.0 * lat_t)
+                # Cap arm/shoulder share on the torso-side armpit ring to <= 36% (20% Shoulder + 16% UpperArm)
+                w_arm_total = 0.36 * lat_s
+                w_sh = w_arm_total * 0.56
+                w_ua = w_arm_total * 0.44
+                w_torso_rem = 1.0 - w_arm_total
+                for vg in hoodie_body.vertex_groups:
+                    vg.remove([vid])
+                if w_hp * w_torso_rem > 1e-4:
+                    vg_h_hips.add([vid], w_hp * w_torso_rem, "REPLACE")
+                if w_sp * w_torso_rem > 1e-4:
+                    vg_h_spine.add([vid], w_sp * w_torso_rem, "REPLACE")
+                if w_ch * w_torso_rem > 1e-4:
+                    vg_h_chest.add([vid], w_ch * w_torso_rem, "REPLACE")
+                if w_sh > 1e-4:
+                    (hoodie_body.vertex_groups.get(f"{s_tag}Shoulder") or hoodie_body.vertex_groups.new(name=f"{s_tag}Shoulder")).add([vid], w_sh, "REPLACE")
+                if w_ua > 1e-4:
+                    (hoodie_body.vertex_groups.get(f"{s_tag}UpperArm") or hoodie_body.vertex_groups.new(name=f"{s_tag}UpperArm")).add([vid], w_ua, "REPLACE")
+                continue
+
+            # C) True extruded sleeves:
+            #    - Near armpit/shoulder root (s_arm <= 0.095): keep soft Chest/Shoulder/UpperArm blend for plush vinyl bend!
+            #    - Mid/lower sleeve (s_arm > 0.095): zero torso drag so elbows bend with full baggy clearance!
+            #    - Wrist cuffs (s_arm >= 0.320): exact radially symmetric ramp matching Char_Body 1:1!
+            if vid in sleeve_verts:
+                for side_tag, s_sign, sh_o, a_dir in arm_axes_w:
+                    if co.x * s_sign > 0.0:
+                        s_proj = (co - sh_o).dot(a_dir)
+                        if s_proj >= 0.320:
+                            for vg in hoodie_body.vertex_groups:
+                                vg.remove([vid])
+                            t_c = max(0.0, min(1.0, (s_proj - 0.358) / (0.394 - 0.358)))
+                            w_hand = min(0.22, 0.70 * (t_c * t_c * (3.0 - 2.0 * t_c)))
+                            w_low = 1.0 - w_hand
+                            vg_lo = hoodie_body.vertex_groups.get(f"{side_tag}LowerArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}LowerArm")
+                            vg_hd = hoodie_body.vertex_groups.get(f"{side_tag}Hand") or hoodie_body.vertex_groups.new(name=f"{side_tag}Hand")
+                            vg_lo.add([vid], w_low, "REPLACE")
+                            if w_hand > 1e-4:
+                                vg_hd.add([vid], w_hand, "REPLACE")
+                        elif s_proj > 0.095:
+                            for torso_b in ("Hips", "Spine", "Chest", "Neck"):
+                                vg_t = hoodie_body.vertex_groups.get(torso_b)
+                                if vg_t is not None:
+                                    vg_t.remove([vid])
+                        else:
+                            # Soft shoulder/armpit sleeve root: smoothly fade Chest/Shoulder into UpperArm
+                            # and strip any LowerArm bleed near armpit!
+                            vg_lo_rm = hoodie_body.vertex_groups.get(f"{side_tag}LowerArm")
+                            if vg_lo_rm is not None:
+                                vg_lo_rm.remove([vid])
+                            t_root = max(0.0, min(1.0, (s_proj - 0.010) / 0.085))
+                            s_root = t_root * t_root * (3.0 - 2.0 * t_root)
+                            w_ua = 0.35 + 0.55 * s_root
+                            w_sh = 0.32 * (1.0 - 0.65 * s_root)
+                            w_ch = max(0.0, 1.0 - w_ua - w_sh)
+                            for vg in hoodie_body.vertex_groups:
+                                vg.remove([vid])
+                            if w_ch > 1e-4:
+                                vg_h_chest.add([vid], w_ch, "REPLACE")
+                            if w_sh > 1e-4:
+                                (hoodie_body.vertex_groups.get(f"{side_tag}Shoulder") or hoodie_body.vertex_groups.new(name=f"{side_tag}Shoulder")).add([vid], w_sh, "REPLACE")
+                            (hoodie_body.vertex_groups.get(f"{side_tag}UpperArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}UpperArm")).add([vid], w_ua, "REPLACE")
+                        break
+
+        # D) Gentle 2-pass graph-Laplacian weight smoothing strictly in the armpit/shoulder transition band
+        #    (leaves `torso_below_armpit` and sleeves beyond `s_arm > 0.14` 100% locked!)
+        smooth_band: Set[int] = set()
+        for v in hoodie_body.data.vertices:
+            vid = v.index
+            if vid in torso_below_armpit:
+                continue
+            if vid in armpit_base_ring:
+                smooth_band.add(vid)
+                continue
+            if vid in sleeve_verts:
+                for _st, s_sign, sh_o, a_dir in arm_axes_w:
+                    if v.co.x * s_sign > 0.0 and (v.co - sh_o).dot(a_dir) <= 0.130:
+                        smooth_band.add(vid)
+                        break
+            elif 1.02 <= v.co.z <= 1.165 and abs(v.co.x) >= 0.115:
+                smooth_band.add(vid)
+
+        vg_names = [vg.name for vg in hoodie_body.vertex_groups]
+        for _ in range(2):
+            cur_w: Dict[int, Dict[str, float]] = {}
+            for v in hoodie_body.data.vertices:
+                cur_w[v.index] = {
+                    vg_names[g.group]: g.weight
+                    for g in v.groups
+                    if g.group < len(vg_names) and g.weight > 1e-5
+                }
+            for vid in smooth_band:
+                nbs = adj[vid]
+                if not nbs:
+                    continue
+                acc: Dict[str, float] = {}
+                for k, val in cur_w[vid].items():
+                    acc[k] = acc.get(k, 0.0) + val * 0.55
+                nb_w = 0.45 / len(nbs)
+                for nb in nbs:
+                    for k, val in cur_w[nb].items():
+                        acc[k] = acc.get(k, 0.0) + val * nb_w
+                for vg in hoodie_body.vertex_groups:
+                    vg.remove([vid])
+                for k, val in acc.items():
+                    if val > 1e-4:
+                        hoodie_body.vertex_groups[k].add([vid], val, "REPLACE")
 
         _enforce_max_4_influences(hoodie_body)
 
