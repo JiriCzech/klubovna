@@ -8,6 +8,8 @@ extends Camera3D
 ##   Pravé tlačítko myši (držet + pohyb) - Plynulé otáčení kolem postavy
 ##   Kolečko myši - Zoom
 
+signal preset_changed(preset: CameraPreset)
+
 enum CameraPreset {
 	TABLE_PLAYER = 1,
 	FACE_CLOSEUP = 2,
@@ -69,11 +71,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					apply_preset(CameraPreset.FULL_BODY_THREE_QUARTER, false)
 	elif event is InputEventMouseButton:
 		var mouse_btn: InputEventMouseButton = event
+		var over_ui: bool = get_viewport().gui_get_hovered_control() != null
 		if mouse_btn.button_index == MOUSE_BUTTON_RIGHT:
-			_is_orbiting = mouse_btn.pressed
-		elif mouse_btn.pressed and mouse_btn.button_index == MOUSE_BUTTON_WHEEL_UP:
+			if mouse_btn.pressed:
+				if not over_ui:
+					_is_orbiting = true
+			else:
+				_is_orbiting = false
+		elif mouse_btn.pressed and not over_ui and mouse_btn.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_target_distance = clampf(_target_distance - zoom_step, min_distance, max_distance)
-		elif mouse_btn.pressed and mouse_btn.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		elif mouse_btn.pressed and not over_ui and mouse_btn.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_target_distance = clampf(_target_distance + zoom_step, min_distance, max_distance)
 	elif event is InputEventMouseMotion and _is_orbiting:
 		var motion: InputEventMouseMotion = event
@@ -118,6 +125,8 @@ func apply_preset(preset: CameraPreset, instant: bool = false) -> void:
 		_current_pitch_deg = _target_pitch_deg
 		_current_distance = _target_distance
 		_update_camera_transform()
+
+	preset_changed.emit(preset)
 
 
 func _update_camera_transform() -> void:

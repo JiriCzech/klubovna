@@ -643,8 +643,120 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
             fallback_bone = "LeftHand" if v.co.x >= 0.0 else "RightHand"
             body_obj.vertex_groups[fallback_bone].add([v.index], 1.0, "REPLACE")
 
+    _enforce_strict_leg_isolation(body_obj, spec, arm_obj=arm_obj, crotch_split_z=0.630)
     _enforce_max_4_influences(body_obj)
     _attach_armature_modifier(body_obj, arm_obj)
+
+
+def _enforce_strict_leg_isolation(
+    obj: bpy.types.Object,
+    spec: CharacterSpec,
+    arm_obj: Optional[bpy.types.Object] = None,
+    crotch_split_z: float = 0.618,
+) -> None:
+    """Strictly eliminate all cross-leg bone weight bleed below `spec.crotch_z` (0.675 m).
+
+    Uses mesh-edge topological islands below `crotch_split_z` so even baggy inner-calf/ankle folds
+    whose coordinates drift across `X = 0` stay 100% locked to their own leg tube, while exact
+    centerline crotch bridge vertices (`|X| < 0.002`) anchor cleanly and symmetrically to `Hips`.
+    """
+    mesh = obj.data
+    leg_left = ("LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes")
+    leg_right = ("RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes")
+    left_set = set(leg_left)
+    right_set = set(leg_right)
+
+    # 1. Connected-component topological leg islands strictly below the crotch join (`z < crotch_split_z`)
+    adj: Dict[int, List[int]] = {v.index: [] for v in mesh.vertices}
+    for e in mesh.edges:
+        a, b = e.vertices[0], e.vertices[1]
+        adj[a].append(b)
+        adj[b].append(a)
+
+    below_vids: Set[int] = {v.index for v in mesh.vertices if v.co.z < crotch_split_z}
+    island_side: Dict[int, int] = {}  # +1 = Left, -1 = Right
+    visited: Set[int] = set()
+    for vid in below_vids:
+        if vid in visited:
+            continue
+        comp: List[int] = []
+        stack = [vid]
+        visited.add(vid)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb in adj[cur]:
+                if nb in below_vids and nb not in visited:
+                    visited.add(nb)
+                    stack.append(nb)
+        mean_x = sum(mesh.vertices[i].co.x for i in comp) / max(1, len(comp))
+        side_val = 1 if mean_x >= 0.0 else -1
+        for i in comp:
+            island_side[i] = side_val
+
+    vg_hips = obj.vertex_groups.get("Hips") or obj.vertex_groups.new(name="Hips")
+    mask_gids = {vg.index for vg in obj.vertex_groups if vg.name.startswith("_Mask_")}
+
+    def _remove_groups(vid: int, names: Iterable[str]) -> None:
+        for bn in names:
+            vg = obj.vertex_groups.get(bn)
+            if vg is not None:
+                vg.remove([vid])
+
+    # 2. Enforce zero opposite-leg weight on EVERY vertex with `z < spec.crotch_z`
+    for v in mesh.vertices:
+        if v.co.z >= spec.crotch_z:
+            continue
+        vid = v.index
+        if vid in island_side:
+            if island_side[vid] > 0:
+                _remove_groups(vid, right_set)
+                fallback_side = "Left"
+            else:
+                _remove_groups(vid, left_set)
+                fallback_side = "Right"
+        elif abs(v.co.x) < 0.002:
+            # Exact X=0 crotch centerline bridge: strip BOTH leg sides and anchor cleanly to Hips!
+            _remove_groups(vid, left_set)
+            _remove_groups(vid, right_set)
+            vg_hips.add([vid], 1.0, "REPLACE")
+            continue
+        elif v.co.x > 0.0:
+            _remove_groups(vid, right_set)
+            fallback_side = "Left"
+        else:
+            _remove_groups(vid, left_set)
+            fallback_side = "Right"
+
+        # Smooth Hips cushion across the narrow inner crotch bridge (`crotch_split_z <= z < 0.660, |x| < 0.028`)
+        # so the 5.7 mm step off the X=0 centerline never creates a sharp stretch jump while keeping 0 cross-leg weight!
+        if vid not in island_side and crotch_split_z <= v.co.z < 0.660 and 0.002 <= abs(v.co.x) < 0.028:
+            t_cr = (abs(v.co.x) - 0.002) / (0.028 - 0.002)
+            s_cr = t_cr * t_cr * (3.0 - 2.0 * t_cr)
+            target_hips = 0.86 * (1.0 - s_cr) + 0.16 * s_cr
+            same_leg_set = left_set if v.co.x > 0.0 else right_set
+            rem_leg = [(g.group, g.weight) for g in v.groups if obj.vertex_groups[g.group].name in same_leg_set and g.weight > 1e-5]
+            tot_leg = sum(w for _, w in rem_leg)
+            if tot_leg > 1e-5:
+                scale_leg = (1.0 - target_hips) / tot_leg
+                for gid, w in rem_leg:
+                    obj.vertex_groups[gid].add([vid], w * scale_leg, "REPLACE")
+                vg_hips.add([vid], target_hips, "REPLACE")
+                continue
+
+        # Safety guard: ensure vertex still has positive deform weight after stripping opposite leg
+        rem_w = sum(g.weight for g in v.groups if g.group not in mask_gids and g.weight > 1e-5)
+        if rem_w < 1e-4:
+            if v.co.z < spec.ankle_z:
+                fb_name = f"{fallback_side}Foot"
+            elif v.co.z < spec.knee_z:
+                fb_name = f"{fallback_side}LowerLeg"
+            else:
+                fb_name = f"{fallback_side}UpperLeg"
+            fb_vg = obj.vertex_groups.get(fb_name) or obj.vertex_groups.new(name=fb_name)
+            fb_vg.add([vid], 1.0, "REPLACE")
+
+    _enforce_max_4_influences(obj)
 
 
 def _transfer_weights_from_source(
@@ -1182,6 +1294,99 @@ def build_character_rig(
                     if val > 1e-4:
                         hoodie_body.vertex_groups[k].add([vid], val, "REPLACE")
 
+        # E) Smooth C1 + 3-pass Laplacian elbow bend zone on `Outfit_Hoodie_Body` (`+/-80-105 mm` around elbow):
+        #    Widens the UpperArm <-> LowerArm weight transition across `hop in (1, 2)` (and a gentle <=18%
+        #    distal cushion on `hop == 3` preserving Chest/Shoulder 100%) so `Sit_Table` bends cleanly into a
+        #    plush Vinyl-Toy curve under Godot 4 LBS (`use_deform_preserve_volume = False`) while keeping the
+        #    approved armpit (`hop >= 4`, torso) and wrist cuffs (`s_proj >= 0.320`) completely untouched!
+        elbow_center_s = spec.upper_arm_length + 0.010  # 0.205 m
+        elbow_half_w = 0.105  # smooth transition across s in [0.100 .. 0.310]
+        s_el0 = elbow_center_s - elbow_half_w
+        s_el1 = elbow_center_s + elbow_half_w
+
+        # Snapshot post-armpit-smooth weights first so hop==3 Chest/Shoulder proportions stay exact
+        vg_names_e = [vg.name for vg in hoodie_body.vertex_groups]
+        pre_elbow_w: Dict[int, Dict[str, float]] = {
+            v.index: {
+                vg_names_e[g.group]: g.weight
+                for g in v.groups
+                if g.group < len(vg_names_e) and g.weight > 1e-5
+            }
+            for v in hoodie_body.data.vertices
+        }
+
+        elbow_smooth_vids: Set[int] = set()
+        for vid in sleeve_verts:
+            h_v = sleeve_hop[vid]
+            if h_v > 3:
+                continue
+            co = hoodie_body.data.vertices[vid].co
+            for side_tag, s_sign, sh_o, a_dir in arm_axes_w:
+                if co.x * s_sign > 0.0:
+                    s_proj = (co - sh_o).dot(a_dir)
+                    if s_proj >= 0.318:
+                        break
+                    u_e = max(0.0, min(1.0, (s_proj - s_el0) / max(1e-5, s_el1 - s_el0)))
+                    w_la_frac = u_e * u_e * (3.0 - 2.0 * u_e)
+                    vg_ua = hoodie_body.vertex_groups.get(f"{side_tag}UpperArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}UpperArm")
+                    vg_la = hoodie_body.vertex_groups.get(f"{side_tag}LowerArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}LowerArm")
+                    if h_v == 3:
+                        # Preserve Chest & Shoulder armpit weights; only split distal UpperArm budget gently (<= 18%)
+                        w_la_c = min(0.18, w_la_frac)
+                        ua_budget = pre_elbow_w[vid].get(f"{side_tag}UpperArm", 0.0)
+                        if ua_budget > 1e-4 and w_la_c > 1e-4:
+                            vg_ua.add([vid], ua_budget * (1.0 - w_la_c), "REPLACE")
+                            vg_la.add([vid], ua_budget * w_la_c, "REPLACE")
+                    else:
+                        # hops 1..2 (and pre-cuff hop 0 < 0.318): radially symmetric C1 UpperArm <-> LowerArm ramp
+                        w_hand = pre_elbow_w[vid].get(f"{side_tag}Hand", 0.0) if s_proj > 0.305 else 0.0
+                        arm_budget = max(0.0, 1.0 - w_hand)
+                        for vg in hoodie_body.vertex_groups:
+                            vg.remove([vid])
+                        w_ua_v = arm_budget * (1.0 - w_la_frac)
+                        w_la_v = arm_budget * w_la_frac
+                        if w_ua_v > 1e-4:
+                            vg_ua.add([vid], w_ua_v, "REPLACE")
+                        if w_la_v > 1e-4:
+                            vg_la.add([vid], w_la_v, "REPLACE")
+                        if w_hand > 1e-4:
+                            (hoodie_body.vertex_groups.get(f"{side_tag}Hand") or hoodie_body.vertex_groups.new(name=f"{side_tag}Hand")).add([vid], w_hand, "REPLACE")
+                        elbow_smooth_vids.add(vid)
+                    break
+
+        # 3-pass local graph-Laplacian smoothing strictly across `elbow_smooth_vids` (`hop in (1, 2)` & `s < 0.318`)
+        vg_names_e2 = [vg.name for vg in hoodie_body.vertex_groups]
+        for _ in range(3):
+            snap_e: Dict[int, Dict[str, float]] = {
+                v.index: {
+                    vg_names_e2[g.group]: g.weight
+                    for g in v.groups
+                    if g.group < len(vg_names_e2) and g.weight > 1e-5
+                }
+                for v in hoodie_body.data.vertices
+            }
+            for vid in elbow_smooth_vids:
+                nbs = adj[vid]
+                if not nbs:
+                    continue
+                acc_e: Dict[str, float] = {}
+                for k, val in snap_e[vid].items():
+                    acc_e[k] = acc_e.get(k, 0.0) + val * 0.50
+                nb_we = 0.50 / len(nbs)
+                for nb in nbs:
+                    for k, val in snap_e[nb].items():
+                        if k in ("Hips", "Spine", "Chest", "Neck"):
+                            continue
+                        acc_e[k] = acc_e.get(k, 0.0) + val * nb_we
+                tot_e = sum(acc_e.values())
+                if tot_e > 1e-6:
+                    for vg in hoodie_body.vertex_groups:
+                        vg.remove([vid])
+                    for k, val in acc_e.items():
+                        wn = val / tot_e
+                        if wn > 1e-4:
+                            hoodie_body.vertex_groups[k].add([vid], wn, "REPLACE")
+
         _enforce_max_4_influences(hoodie_body)
 
     if hoodie_pocket is not None and hoodie_body is not None:
@@ -1219,23 +1424,21 @@ def build_character_rig(
                                 vg_lg.add([v.index], cur_w * (1.0 - 0.85 * s_wb), "REPLACE")
                     vg_hp.add([v.index], 0.55 * s_wb, "ADD")
                     vg_sp.add([v.index], 0.25 * s_wb, "ADD")
-        # Eliminate any cross-leg weight bleed across baggy inner thighs!
-        for v in bot_obj.data.vertices:
-            if v.co.z < 0.655 and v.co.x > 0.008:
-                for rb in ("RightUpperLeg", "RightLowerLeg", "RightFoot"):
-                    vg_r = bot_obj.vertex_groups.get(rb)
-                    if vg_r is not None:
-                        vg_r.remove([v.index])
-            elif v.co.z < 0.655 and v.co.x < -0.008:
-                for lb in ("LeftUpperLeg", "LeftLowerLeg", "LeftFoot"):
-                    vg_l = bot_obj.vertex_groups.get(lb)
-                    if vg_l is not None:
-                        vg_l.remove([v.index])
-        _enforce_max_4_influences(bot_obj)
+            # Anchor front waist-tie cords (`|x| < 0.032, y < -0.120, z >= 0.665`) cleanly to Hips/Spine (zero leg pull!)
+            for v in bot_obj.data.vertices:
+                if abs(v.co.x) < 0.032 and v.co.y < -0.120 and v.co.z >= 0.665:
+                    for vg in bot_obj.vertex_groups:
+                        vg.remove([v.index])
+                    vg_hp.add([v.index], 0.84, "REPLACE")
+                    vg_sp.add([v.index], 0.16, "REPLACE")
+        # Strictly eliminate cross-leg weight bleed on ALL lower-body garments (`Outfit_Sweatpants`, `Outfit_Socks`)
+        # using topological leg-island isolation below crotch (`z < spec.crotch_z`)!
+        _enforce_strict_leg_isolation(bot_obj, spec, arm_obj=arm_obj, crotch_split_z=0.618)
 
     for shoe_obj in outfit_groups.get("shoes", []):
         side_tag = "Left" if ("_L" in shoe_obj.name or shoe_obj.data.vertices[0].co.x >= 0.0) else "Right"
         _weight_sneaker(shoe_obj, side_tag, arm_obj)
+        _enforce_strict_leg_isolation(shoe_obj, spec, arm_obj=arm_obj, crotch_split_z=0.618)
 
     # 7. Non-destructive `Mask_CoveredBody` modifier on `Char_Body` (preserves 100% of `Char_Body` mesh data!)
     # CRITICAL: s >= 0.295 includes the forearm ring at s=0.325 (5.5 cm deep INSIDE the hoodie cuff -> zero hollow wrist hole!)
@@ -1379,3 +1582,180 @@ def audit_drawstring_clearance(
 
     reset_rig_and_expressions(arm_obj, head_obj)
     return results
+
+
+def audit_legs_and_elbows(
+    spec: CharacterSpec,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    char_objs: Dict[str, bpy.types.Object],
+    outfit_groups: Dict[str, List[bpy.types.Object]],
+) -> Dict[str, object]:
+    """Programmatic LBS audit (`use_deform_preserve_volume = False`) verifying:
+      1. `cross_leg_weight_verts == 0` across `Outfit_Sweatpants`, `Outfit_Socks`, `Outfit_Sneaker_L/R`, `Char_Body`
+         below `spec.crotch_z` (checked via both topological leg-island side AND X-sign!).
+      2. `max_pant_edge_stretch` across 8 `Walk_Loop` phases (including full stride) on `Outfit_Sweatpants`.
+      3. `max_elbow_dihedral_deg` & `elbow_edges_over_75deg` on BOTH sleeves of `Outfit_Hoodie_Body` in `Sit_Table`.
+    """
+    from .animations import apply_sit_table_pose, apply_walk_loop_pose, reset_rig_and_expressions
+
+    leg_left = {"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes"}
+    leg_right = {"RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes"}
+
+    lower_objs: List[bpy.types.Object] = []
+    if "Char_Body" in char_objs:
+        lower_objs.append(char_objs["Char_Body"])
+    lower_objs.extend(outfit_groups.get("bottoms", []))
+    lower_objs.extend(outfit_groups.get("shoes", []))
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    per_mesh_cross: Dict[str, int] = {}
+    total_cross = 0
+    for obj in lower_objs:
+        mesh = obj.data
+        vg_names = [vg.name for vg in obj.vertex_groups]
+        adj: Dict[int, List[int]] = {v.index: [] for v in mesh.vertices}
+        for e in mesh.edges:
+            a, b = e.vertices[0], e.vertices[1]
+            adj[a].append(b)
+            adj[b].append(a)
+        split_z = 0.618 if obj.name != "Char_Body" else 0.630
+        below = {v.index for v in mesh.vertices if v.co.z < split_z}
+        isl_side: Dict[int, int] = {}
+        vis: Set[int] = set()
+        for vid in below:
+            if vid in vis:
+                continue
+            comp: List[int] = []
+            st = [vid]
+            vis.add(vid)
+            while st:
+                ci = st.pop()
+                comp.append(ci)
+                for nb in adj[ci]:
+                    if nb in below and nb not in vis:
+                        vis.add(nb)
+                        st.append(nb)
+            mx = sum(mesh.vertices[i].co.x for i in comp) / max(1, len(comp))
+            sv = 1 if mx >= 0.0 else -1
+            for i in comp:
+                isl_side[i] = sv
+
+        bad_cnt = 0
+        for v in mesh.vertices:
+            if v.co.z >= spec.crotch_z:
+                continue
+            ws = {vg_names[g.group]: g.weight for g in v.groups if g.group < len(vg_names) and g.weight > 1e-6}
+            if v.index in isl_side:
+                opp = leg_right if isl_side[v.index] > 0 else leg_left
+            elif abs(v.co.x) < 0.002:
+                opp = leg_left | leg_right
+            else:
+                opp = leg_right if v.co.x > 0.0 else leg_left
+            if any(k in opp for k in ws):
+                bad_cnt += 1
+        per_mesh_cross[obj.name] = bad_cnt
+        total_cross += bad_cnt
+
+    # 2. Measure max_pant_edge_stretch on Outfit_Sweatpants across 8 Walk_Loop phases under LBS
+    pants_obj = next((o for o in outfit_groups.get("bottoms", []) if o.name == "Outfit_Sweatpants"), None)
+    max_stretch = 0.0
+    max_leg_stretch = 0.0
+    max_stretch_phase = 0.0
+    edges_over_2x = 0
+    if pants_obj is not None:
+        reset_rig_and_expressions(arm_obj, head_obj)
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev0 = pants_obj.evaluated_get(deps)
+        me0 = ev0.to_mesh()
+        rest_lens = [(me0.vertices[e.vertices[0]].co - me0.vertices[e.vertices[1]].co).length for e in me0.edges]
+        rest_zmid = [0.5 * (me0.vertices[e.vertices[0]].co.z + me0.vertices[e.vertices[1]].co.z) for e in me0.edges]
+        ev0.to_mesh_clear()
+
+        for pi in range(8):
+            ph = (pi / 8.0) * math.tau
+            apply_walk_loop_pose(arm_obj, phase_rad=ph)
+            bpy.context.view_layer.update()
+            deps = bpy.context.evaluated_depsgraph_get()
+            ev1 = pants_obj.evaluated_get(deps)
+            me1 = ev1.to_mesh()
+            over_2_this = 0
+            for ei, e in enumerate(me1.edges):
+                l0 = rest_lens[ei]
+                if l0 < 1e-5:
+                    continue
+                r = (me1.vertices[e.vertices[0]].co - me1.vertices[e.vertices[1]].co).length / l0
+                if r > max_stretch:
+                    max_stretch = r
+                    max_stretch_phase = ph
+                if rest_zmid[ei] < 0.600 and r > max_leg_stretch:
+                    max_leg_stretch = r
+                if r > 2.0:
+                    over_2_this += 1
+            edges_over_2x = max(edges_over_2x, over_2_this)
+            ev1.to_mesh_clear()
+
+    # 3. Measure sleeve elbow dihedral smoothness in Sit_Table on BOTH Left & Right sleeves
+    hoodie_obj = next((o for o in outfit_groups.get("top", []) if o.name == "Outfit_Hoodie_Body"), None)
+    elbow_metrics: Dict[str, object] = {}
+    if hoodie_obj is not None:
+        ang_r = math.radians(spec.arm_angle_deg)
+        axes = [
+            ("Left", 1.0, Vector((spec.shoulder_half_width - 0.010, 0.006, spec.shoulder_z - 0.020)), Vector((math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized()),
+            ("Right", -1.0, Vector((-(spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020)), Vector((-math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized()),
+        ]
+        vg_tag = hoodie_obj.vertex_groups.new(name="_Audit_ElbowZone")
+        tag_vids = []
+        for v in hoodie_obj.data.vertices:
+            for _st, s_sign, sh_o, a_dir in axes:
+                if v.co.x * s_sign > 0.21:
+                    sp = (v.co - sh_o).dot(a_dir)
+                    if 0.110 <= sp <= 0.310:
+                        tag_vids.append(v.index)
+                        break
+        vg_tag.add(tag_vids, 1.0, "REPLACE")
+
+        reset_rig_and_expressions(arm_obj, head_obj)
+        apply_sit_table_pose(arm_obj, phase_rad=0.4)
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev_h = hoodie_obj.evaluated_get(deps)
+        me_h = ev_h.to_mesh()
+        t_idx = ev_h.vertex_groups["_Audit_ElbowZone"].index
+        in_el = {v.index for v in me_h.vertices if any(g.group == t_idx and g.weight > 0.5 for g in v.groups)}
+        ep: Dict[Tuple[int, int], List[Vector]] = {}
+        for p in me_h.polygons:
+            if any(vi in in_el for vi in p.vertices):
+                for ek in p.edge_keys:
+                    if ek[0] in in_el and ek[1] in in_el:
+                        ep.setdefault(ek, []).append(p.normal.copy())
+        angs = [math.degrees(math.acos(max(-1.0, min(1.0, ns[0].dot(ns[1]))))) for ns in ep.values() if len(ns) == 2]
+        ev_h.to_mesh_clear()
+        hoodie_obj.vertex_groups.remove(vg_tag)
+        angs.sort(reverse=True)
+        elbow_metrics = {
+            "max_elbow_dihedral_deg": round(angs[0], 1) if angs else 0.0,
+            "top10_avg_dihedral_deg": round(sum(angs[:10]) / max(1, len(angs[:10])), 1),
+            "elbow_edges_over_75deg": sum(1 for a in angs if a > 75.0),
+        }
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    return {
+        "cross_leg_weight_verts": total_cross,
+        "per_mesh_cross_leg_verts": per_mesh_cross,
+        "max_pant_edge_stretch": round(max_stretch, 3),
+        "max_pant_leg_edge_stretch": round(max_leg_stretch, 3),
+        "max_pant_edge_stretch_phase_rad": round(max_stretch_phase, 2),
+        "pant_edges_over_2x": edges_over_2x,
+        "elbow_lbs": elbow_metrics,
+    }

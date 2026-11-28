@@ -49,7 +49,7 @@ from character_engine.base_body import build_character_base
 from character_engine.wardrobe import build_wardrobe_outfit
 from character_engine.preview_rig import _aim_object_at, build_lookdev_studio, render_first_person_lookdev
 from character_engine.build_base_character import clear_scene
-from character_engine.rig import audit_drawstring_clearance, build_character_rig
+from character_engine.rig import audit_drawstring_clearance, audit_legs_and_elbows, build_character_rig
 from character_engine.animations import (
     _orient_bone_world,
     apply_expression_shock,
@@ -302,6 +302,98 @@ def render_v1c_qa_sheet(
         tile_size=tile_size,
     )
     outputs["sheet"] = sheet_path
+    return outputs
+
+
+def render_v1j_qa_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1j",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render Task #06b (`v1j`) 2x2 QA sheet (`<prefix>_legs_elbows_sheet.png`) under strict Godot 4 LBS:
+      - Tile 1 (TL): `walk_left_side` – Left side profile (`+X`) of `Walk_Loop` at peak stride (phase=0)
+      - Tile 2 (TR): `walk_right_side` – Right side profile (`-X`) of `Walk_Loop` at opposite peak stride (phase=pi)
+      - Tile 3 (BL): `sit_elbows_3q` – Front 3/4 closeup of bent hoodie elbows & cuffs in `Sit_Table`
+      - Tile 4 (BR): `sit_elbow_side` – Pure side profile closeup of bent hoodie elbow in `Sit_Table`
+    """
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 75.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    # Tile 1 (TL): Left side profile (+X) of Walk_Loop peak stride (legs, calves, ankles & sneakers crystal clear!)
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    _shoot("walk_left_side", Vector((2.55, -0.02, 0.56)), Vector((0.0, -0.02, 0.50)), 72.0)
+
+    # Tile 2 (TR): Right side profile (-X) of Walk_Loop opposite peak stride (phase = pi)
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=math.pi)
+    _shoot("walk_right_side", Vector((-2.55, -0.02, 0.56)), Vector((0.0, -0.02, 0.50)), 72.0)
+
+    # Tile 3 (BL): Front 3/4 closeup of BOTH bent hoodie elbows in Sit_Table
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_el = math.radians(34.0)
+    el_dist = 1.24
+    el_tgt = Vector((0.03, -0.10, 0.77))
+    _shoot(
+        "sit_elbows_3q",
+        Vector((el_tgt.x + math.sin(az_el) * el_dist, el_tgt.y - math.cos(az_el) * el_dist, 0.85)),
+        el_tgt,
+        78.0,
+    )
+
+    # Tile 4 (BR): Side closeup of Left hoodie elbow bend in Sit_Table (plus opposite 3/4 readability)
+    _shoot("sit_elbow_side", Vector((1.12, -0.10, 0.77)), Vector((0.12, -0.08, 0.76)), 82.0)
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    az_3q = math.radians(36.0)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_legs_elbows_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("walk_left_side", "walk_right_side", "sit_elbows_3q", "sit_elbow_side"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["legs_elbows_sheet"] = sheet_path
     return outputs
 
 
@@ -1421,11 +1513,27 @@ def build_rig_and_export_hero(
             strings_obj=top_map["Outfit_Hoodie_Drawstrings"],
         )
 
+    legs_elbows_audit = audit_legs_and_elbows(
+        spec=char_spec,
+        arm_obj=arm_obj,
+        head_obj=head_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+    )
+
     renders_dir = os.path.join(project_root, "blender", "renders")
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1i":
+    if qa_mode == "v1j":
+        render_paths = render_v1j_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1i":
         render_paths = render_v1i_qa_outputs(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -1533,10 +1641,11 @@ def build_rig_and_export_hero(
         },
         "glb_audit": glb_audit,
         "drawstring_audit": drawstring_audit,
+        "legs_elbows_audit": legs_elbows_audit,
     }
 
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1i", qa_mode="v1i")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1j", qa_mode="v1j")
     print("RIGGED_HERO_BUILD_RESULT:", out)
