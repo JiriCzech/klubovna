@@ -45,23 +45,23 @@ class CharacterSpec:
     brow_tilt_deg: float = 15.5        # Focused/suspicious inward Klubovna slant
     brow_embed: float = 0.40           # Fraction of brow thickness above skin (rest buried -> no gap)
 
-    # Separate soft button/droplet nose (Char_Nose), lower half between the eyes
-    nose_width: float = 0.036
-    nose_height: float = 0.030
-    nose_protrusion: float = 0.021     # Soft rounded dome height above the face surface
-    nose_drop: float = 0.023           # Nose center in lower half between eyes
-    nose_flare: float = 0.62           # Wide tangential Hermite skirt -> seamless blend
+    # Separate soft elongated teardrop/pear nose (Char_Nose), higher than wide
+    nose_width: float = 0.031          # Narrower than height (soft pear/teardrop proportions)
+    nose_height: float = 0.046         # Vertically elongated matching character_turnaround_ref
+    nose_protrusion: float = 0.019     # Soft rounded vinyl profile (not a sharp horizontal peg)
+    nose_drop: float = 0.022           # Nose apex center sits cleanly in lower half between eyes
+    nose_flare: float = 0.62           # Kept for backwards config compatibility
 
-    # Sculpted C-shaped ear pinna (Char_Ear_L/R) - brow-to-nose height with natural \/ flare
-    ear_height: float = 0.094          # Evaluates to Z ~ 1.324 .. 1.410 m (nose to outer brow)
+    # Sculpted C-shaped ear pinna (Char_Ear_L/R) - brow-to-nose height, soft rounded half-oval
+    ear_height: float = 0.094          # Evaluates to Z ~ 1.324 .. 1.410 m (unchanged from v1d)
     ear_thickness: float = 0.023       # Plump vinyl helix rim readable from side & front
-    ear_depth_back: float = 0.045      # Full rounded upper C-pinna behind attachment line
+    ear_depth_back: float = 0.045      # Rounded C-pinna behind attachment line
     ear_depth_front: float = 0.022     # Deep buried front root into narrower upper temple
     ear_yaw_deg: float = 16.0          # Hugs snugly to head in front view while concha faces -Y
-    ear_roll_deg: float = 13.0         # Natural \/ flare (upper third flares out, lobe hugs cheek)
-    ear_tilt_back_deg: float = 9.0     # Natural anatomical Y-Z tilt (top leans back +Y, lobe forward)
-    ear_center_z: float = 1.367        # Raised +20 mm from v1c -> top meets outer brow, lobe meets nose
-    ear_front_y: float = 0.008         # Behind vertical head midline
+    ear_roll_deg: float = 10.5         # Gentle \/ flare (+2.0..+3.5 mm) with round upper apex
+    ear_tilt_back_deg: float = 9.0     # Natural anatomical Y-Z tilt (unchanged from v1d)
+    ear_center_z: float = 1.367        # Unchanged from v1d -> top near brow, lobe at nose
+    ear_front_y: float = 0.008         # Behind vertical head midline (unchanged from v1d)
     ear_concha_depth: float = 0.0145   # Clear soft-shaded inner bowl inside plump C-helix
     ear_burial: float = 0.0085         # Snug compact vinyl ear placement against skull
 

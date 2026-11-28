@@ -133,21 +133,46 @@ def build_nose(
       * under-fold + back cap: buried a few mm inside the head (never visible)
     """
     bm = bmesh.new()
-    cz = spec.eye_z - spec.nose_drop
+    # Soft elongated teardrop/pear nose: upper bridge rises gently & obliquely from between the eyes,
+    # widening smoothly into a plump, generously rounded lower vinyl tip (no horizontal peg look).
+    cz_apex = spec.eye_z - spec.nose_drop - 0.004  # Rounded apex sits in lower third of nose height
     rx = 0.5 * spec.nose_width
-    rz = 0.5 * spec.nose_height
+    rz_up = 0.62 * spec.nose_height    # Longer, gradual oblique upper bridge (~28.5 mm)
+    rz_down = 0.38 * spec.nose_height  # Plump, well-rounded lower bulb (~17.5 mm)
     ry = spec.nose_protrusion
-    bury = 0.0055  # Embed ellipsoid center slightly inside face -> clean vinyl contact, zero AO halo!
+    bury = 0.0065  # Buried back half into Char_Head -> clean contact without hovering AO ring
 
     def place(th: float, ang: float) -> Vector:
         sr, cr = math.sin(th), math.cos(th)
         ca, sa = math.cos(ang), math.sin(ang)
-        bulb = 1.0 + 0.10 * max(0.0, -sa)
-        x = sr * ca * rx * bulb
-        z = cz + sr * sa * rz
-        # Base surface at nose center + clean ellipsoid offset (plunges cleanly into skin, no hovering skirt)
-        base_y = surf.front_y(x * 0.5, cz + (z - cz) * 0.5)
-        y = (base_y + bury) - cr * (ry + bury)
+
+        # Asymmetric vertical span: longer tapering bridge above apex, plump round dome below apex
+        z_rel = sr * (sa * rz_up if sa >= 0.0 else sa * rz_down)
+        z = cz_apex + z_rel
+
+        # Normalized vertical parameter u_z in [-1, +1] for teardrop width & bridge slope
+        u_z = z_rel / (rz_up if z_rel >= 0.0 else rz_down)
+        # Pear/teardrop width: narrower upper bridge tapering gently into glabella, fuller lower bulb
+        if u_z >= 0.0:
+            width_taper = 1.0 - 0.34 * (u_z ** 1.15)
+        else:
+            width_taper = 1.0 + 0.14 * ((-u_z) ** 0.85) * (1.0 - 0.35 * (-u_z))
+        x = sr * ca * rx * width_taper
+
+        # Gentle oblique upper-bridge slope vs fuller rounded lower tip dome
+        if cr > 0.0:
+            # Make front tip dome fuller/rounder (cr^0.86) while softening the upper bridge slope
+            bridge_soften = 1.0 - 0.20 * max(0.0, u_z) ** 1.2
+            protrude = (cr ** 0.88) * ry * bridge_soften
+            # Slight downward fullness right at the nose tip so side silhouette is a plush arc
+            y_offset = -protrude
+        else:
+            # Rear half plunges cleanly behind the face surface
+            y_offset = -cr * bury
+
+        # Follow head surface smoothly across vertical height so bridge melts cleanly into face
+        base_y = surf.front_y(x * 0.40, cz_apex + z_rel * 0.72)
+        y = (base_y + 0.0018 * (sr * sr)) + y_offset
         return Vector((x, y, z))
 
     theta_cap = math.radians(24.0)
@@ -168,7 +193,7 @@ def build_nose(
 
     _revolved_quad_solid(bm, front_fn, ring_fns, back_fn)
 
-    origin = (0.0, surf.front_y(0.0, cz), cz)
+    origin = (0.0, surf.front_y(0.0, cz_apex), cz_apex)
     return _finalize_quad_object(
         bm=bm,
         name="Char_Nose",
@@ -257,23 +282,23 @@ def build_ear(
         zl = dz * half_h
         z_world = spec.ear_center_z + zl
 
-        # Plump rounded upper C-arc tapering smoothly to a snug rounded earlobe below
-        dy_full = math.copysign(abs(dy) ** 0.74, dy)
-        upper_fullness = 1.0 + 0.14 * max(0.0, dz) * (1.0 - 0.55 * max(0.0, dz))
-        lobe_taper = 1.0 - 0.36 * (max(0.0, -dz) ** 1.8)
-        yl = dy_full * (w_back if dy >= 0.0 else w_front) * upper_fullness * lobe_taper
+        # Soft rounded half-oval outline (round upper helix apex, no elf corner, snug lobe below)
+        dy_full = math.copysign(abs(dy) ** 0.88, dy)
+        upper_round = 1.0 + 0.04 * max(0.0, dz) * (1.0 - max(0.0, dz)) - 0.12 * (max(0.0, dz - 0.35) ** 2)
+        lobe_taper = 1.0 - 0.30 * (max(0.0, -dz) ** 1.8)
+        yl = dy_full * (w_back if dy >= 0.0 else w_front) * upper_round * lobe_taper
         # Natural anatomical Y-Z backward tilt (~9 deg: top leans +Y, lobe tucks slightly -Y)
         yl += zl * tilt_tan
         # Soft C-curve at extreme top helix & bottom lobe
-        yl -= 0.0045 * (dz * dz)
+        yl -= 0.0055 * (dz * dz)
 
-        # Natural \/ front flare: peak outward projection in upper third (dz ~ +0.40),
-        # smoothly sweeping inward toward the cheek at the lower lobe (dz < 0)
-        flare_upper_peak = 0.0055 * math.exp(-((dz - 0.42) / 0.48) ** 2)
-        lobe_hug = -0.0085 * (max(0.0, -dz) ** 1.45)
-        roll_shift = zl * math.sin(roll) * 0.55 + flare_upper_peak + lobe_hug
+        # Gentle natural \/ front flare (+2.0..+3.5 mm upper vs lower) with smoothly rounded top apex
+        flare_upper_arc = 0.0030 * math.exp(-((dz - 0.28) / 0.52) ** 2)
+        top_apex_round = -0.0055 * (max(0.0, dz - 0.35) ** 2)
+        lobe_hug = -0.0064 * (max(0.0, -dz) ** 1.50)
+        roll_shift = zl * math.sin(roll) * 0.45 + flare_upper_arc + top_apex_round + lobe_hug
 
-        thick = half_t * (1.0 + 0.08 * max(0.0, dz) - 0.26 * (max(0.0, -dz) ** 1.6))
+        thick = half_t * (1.0 + 0.03 * max(0.0, dz) - 0.14 * (max(0.0, dz - 0.45) ** 2) - 0.24 * (max(0.0, -dz) ** 1.6))
         xl = dx * thick + roll_shift
 
         if dx > 0.0:
@@ -286,11 +311,10 @@ def build_ear(
             r_rim = math.sqrt(r2)
             if dy > -0.15 and 0.65 < r_rim < 1.45:
                 rim_bump = math.exp(-((r_rim - 1.02) / 0.24) ** 2)
-                xl += 0.0045 * rim_bump * (dx * dx)
+                xl += 0.0038 * rim_bump * (dx * dx)
 
-        # Cup back helix subtly outward, and drive front/inner root deeply into the skull
-        # so the narrower upper temple never shows an air gap!
-        xl += 0.0038 * (max(0.0, dy) ** 1.8)
+        # Cup back helix subtly outward (softened at upper corner so silhouette stays round)
+        xl += 0.0030 * (max(0.0, dy) ** 1.8) * (1.0 - 0.45 * max(0.0, dz) ** 2)
         root_tuck = max(0.0, -dy)
         inner_tuck = max(0.0, -dx)
         xl -= 0.016 * (root_tuck ** 1.2) + 0.008 * (inner_tuck ** 1.3)
@@ -317,13 +341,13 @@ def build_ear(
         subd_render=spec.subd_render,
     )
 
-    # Mandatory programmatic guard: upper half must flare wider than lower half by >= +4 mm (\/ silhouette)
+    # Mandatory programmatic guard: gentle natural \/ silhouette (+2.0..+3.5 mm, no elf corner or /\ droop)
     flare = measure_ear_silhouette_flare(ear_obj)
-    if flare["upper_minus_lower_mm"] < 4.0:
+    if not (2.0 <= flare["upper_minus_lower_mm"] <= 3.5):
         raise ValueError(
             f"{name}: ear silhouette flare guard failed! "
             f"upper={flare['max_abs_x_upper_half']:.4f}, lower={flare['max_abs_x_lower_half']:.4f} "
-            f"(diff={flare['upper_minus_lower_mm']:.2f} mm < +4.0 mm)"
+            f"(diff={flare['upper_minus_lower_mm']:.2f} mm, expected +2.0..+3.5 mm)"
         )
     return ear_obj
 
