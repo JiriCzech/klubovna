@@ -149,18 +149,19 @@ def apply_idle_stand_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0, bli
     pbs["LeftShoulder"].rotation_euler = Euler(_rad(0.0, 0.0, -1.5 + 1.0 * breath), "XYZ")
     pbs["RightShoulder"].rotation_euler = Euler(_rad(0.0, 0.0, 1.5 - 1.0 * breath), "XYZ")
     for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
+        # Distribute 38-deg rest-pose pronation compensation smoothly: UpperArm (~50%) + LowerArm (~40%) + Hand (~10%)!
         ua_dir = Vector((s * (0.24 + 0.015 * breath), 0.02, -0.97))
-        ua_dorsal = Vector((s * 0.98, 0.14, 0.0))
+        ua_dorsal = Vector((s * 0.86, -0.50, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}UpperArm", ua_dir, ua_dorsal)
 
-        # ~14-15 deg soft natural elbow bend forward (-Y), clear of hips!
+        # ~14-15 deg soft natural elbow bend forward (-Y), clear of hips, zero single-joint twist!
         la_dir = Vector((s * 0.12, -0.24 - 0.02 * breath, -0.96))
         la_dorsal = Vector((s * 0.96, -0.22, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}LowerArm", la_dir, la_dorsal)
 
         # Palm faces smoothly inward toward thigh (-s, 0, 0), thumb points forward (-Y)
-        hd_dir = Vector((s * 0.04, -0.26, -0.965))
-        hd_dorsal = Vector((s * 0.95, -0.26, 0.0))
+        hd_dir = Vector((s * 0.05, -0.26, -0.965))
+        hd_dorsal = Vector((s * 0.96, -0.24, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
         _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=23.0 + 1.5 * breath, thumb_deg=15.0)
 
@@ -233,18 +234,19 @@ def apply_sit_table_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
     pbs["LeftShoulder"].rotation_euler = Euler(_rad(2.0, 0.0, -4.5), "XYZ")
     pbs["RightShoulder"].rotation_euler = Euler(_rad(2.0, 0.0, 4.5), "XYZ")
     for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
-        ua_dir = Vector((s * 0.21, -0.18 - 0.02 * breath, -0.96))
-        ua_dorsal = Vector((s * 0.90, 0.14, 0.40))
+        # Distribute tabletop pronation roll smoothly across UpperArm + LowerArm + Hand -> zero elbow/wrist pinch!
+        ua_dir = Vector((s * 0.22, -0.18 - 0.02 * breath, -0.96))
+        ua_dorsal = Vector((s * 0.74, -0.30, 0.60))
         _orient_bone_world(arm_obj, f"{side_tag}UpperArm", ua_dir, ua_dorsal)
 
-        # Forearm horizontal forward over 0.75 m tabletop; dorsal rotates smoothly upward-outward so palm faces down-inward!
-        la_dir = Vector((-s * 0.34, -0.94, 0.02 + 0.02 * breath))
-        la_dorsal = Vector((s * 0.56, 0.0, 0.83))
+        # Forearm horizontal forward over 0.75 m tabletop; dorsal smoothly angled up-out so palm faces down-inward!
+        la_dir = Vector((-s * 0.32, -0.95, 0.02 + 0.02 * breath))
+        la_dorsal = Vector((s * 0.50, 0.0, 0.87))
         _orient_bone_world(arm_obj, f"{side_tag}LowerArm", la_dir, la_dorsal)
 
         # Hand rests comfortably at table edge: dorsal = (s*0.42, 0, +0.91) -> palm (-Z) faces ~65 deg DOWN & ~25 deg INWARD!
-        hd_dir = Vector((-s * 0.22, -0.96, -0.14))
-        hd_dorsal = Vector((s * 0.42, 0.0, 0.91))
+        hd_dir = Vector((-s * 0.24, -0.96, -0.12))
+        hd_dorsal = Vector((s * 0.44, 0.0, 0.90))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
         _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0, thumb_deg=14.0)
 
@@ -316,11 +318,12 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         pbs[f"{side_tag}Shoulder"].rotation_euler = Euler(_rad(0.0, -s * 2.5 * arm_cp, -s * 1.5), "XYZ")
 
         # Upper arm pitches +26 deg forward to -23 deg back while keeping clear side offset (~0.24) from hoodie torso!
+        # Pre-roll ua_dorsal smoothly toward -Y to share the 38-deg A-pose pronation compensation across UpperArm + LowerArm!
         ua_pitch = math.radians(26.0 * arm_cp + 2.0)  # + = forward (-Y), - = backward (+Y)
         ua_out = 0.24 - 0.03 * max(0.0, arm_cp)
         ua_vert_len = math.sqrt(max(0.01, 1.0 - ua_out * ua_out))
         ua_dir = Vector((s * ua_out, -ua_vert_len * math.sin(ua_pitch), -ua_vert_len * math.cos(ua_pitch)))
-        ua_dorsal = Vector((s * 0.98, 0.12 * arm_cp, 0.0))
+        ua_dorsal = Vector((s * 0.88, -0.46, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}UpperArm", ua_dir, ua_dorsal)
 
         # Always bent at elbow (~17 deg at rear peak -> ~38 deg at forward swing peak, NEVER locked straight!)
@@ -333,12 +336,12 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         la_dorsal = Vector((s * 0.97, -0.18, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}LowerArm", la_dir, la_dorsal)
 
-        # Hand continues forearm smoothly with palm inward toward hip & thumb forward (-Y)
-        hd_pitch = la_pitch - math.radians(4.0)
-        hd_out = 0.08 - 0.10 * max(0.0, arm_cp)
+        # Hand continues forearm smoothly (tiny <6 deg local wrist delta -> zero wrist twist/offset inside cuff!)
+        hd_pitch = la_pitch - math.radians(3.0)
+        hd_out = 0.10 - 0.10 * max(0.0, arm_cp)
         hd_vert_len = math.sqrt(max(0.01, 1.0 - hd_out * hd_out))
         hd_dir = Vector((s * hd_out, -hd_vert_len * math.sin(hd_pitch), -hd_vert_len * math.cos(hd_pitch)))
-        hd_dorsal = Vector((s * 0.96, -0.22, 0.0))
+        hd_dorsal = Vector((s * 0.97, -0.20, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
         _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0 + 3.0 * max(0.0, arm_cp), thumb_deg=16.0)
 

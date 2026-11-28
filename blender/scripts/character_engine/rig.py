@@ -458,6 +458,23 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
     right_limb_groups = [vg.index for vg in body_obj.vertex_groups if vg.name.startswith("Right")]
     vg_hips = body_obj.vertex_groups["Hips"]
 
+    ang_r = math.radians(spec.arm_angle_deg)
+    arm_meta = [
+        (
+            "Left",
+            1.0,
+            Vector((spec.shoulder_half_width - 0.010, 0.006, spec.shoulder_z - 0.020)),
+            Vector((math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized(),
+        ),
+        (
+            "Right",
+            -1.0,
+            Vector((-(spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020)),
+            Vector((-math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized(),
+        ),
+    ]
+    finger_prefixes = ("Thumb", "Index", "Middle", "Ring", "Little")
+
     for v in body_obj.data.vertices:
         co = v.co
         if co.x > 0.012:
@@ -470,6 +487,25 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
         if abs(co.x) < 0.028 and 0.650 <= co.z <= 0.745 and abs(co.y) < 0.14:
             hip_boost = 0.65 * (1.0 - abs(co.x) / 0.028)
             vg_hips.add([v.index], hip_boost, "ADD")
+
+        # Clean, radially symmetric forearm-to-wrist transition on `Char_Body` (zero finger/thumb bleed on wrist!)
+        for side_tag, s_sign, sh_o, a_dir in arm_meta:
+            if co.x * s_sign > 0.24:
+                s_proj = (co - sh_o).dot(a_dir)
+                if 0.305 <= s_proj <= 0.394:
+                    # Remove any finger/thumb/upper-arm bleed in the cuff & wrist zone
+                    for vg in body_obj.vertex_groups:
+                        if any(vg.name.startswith(f"{side_tag}{fp}") for fp in finger_prefixes) or vg.name == f"{side_tag}UpperArm":
+                            vg.remove([v.index])
+                    # Radially symmetric smooth ramp: 100% LowerArm inside cuff (<=0.358) -> 70% Hand at palm base (0.394)
+                    t_w = max(0.0, min(1.0, (s_proj - 0.358) / (0.394 - 0.358)))
+                    w_hand = 0.70 * (t_w * t_w * (3.0 - 2.0 * t_w))
+                    w_low = 1.0 - w_hand
+                    body_obj.vertex_groups[f"{side_tag}LowerArm"].add([v.index], w_low, "REPLACE")
+                    if w_hand > 1e-4:
+                        body_obj.vertex_groups[f"{side_tag}Hand"].add([v.index], w_hand, "REPLACE")
+                    else:
+                        body_obj.vertex_groups[f"{side_tag}Hand"].remove([v.index])
 
     _enforce_max_4_influences(body_obj)
     _attach_armature_modifier(body_obj, arm_obj)
@@ -715,11 +751,11 @@ def build_character_rig(
     _bind_body_with_clean_weights(body_obj, arm_obj, spec)
 
     # 6. Bind modular wardrobe via Data Transfer + Spring Bone chains
+    # IMPORTANT: Exclude UpperLeg bones from hoodie & kangaroo pocket so 90-deg sitting NEVER yanks or creases the hem!
     upper_body_bones = {
         "Hips", "Spine", "Chest", "Neck",
         "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
         "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
-        "LeftUpperLeg", "RightUpperLeg",
     }
     lower_body_bones = {
         "Hips", "Spine",
@@ -733,30 +769,74 @@ def build_character_rig(
     hoodie_hood = top_objs.get("Outfit_Hoodie_Hood")
     hoodie_strings = top_objs.get("Outfit_Hoodie_Drawstrings")
 
+    ang_r_w = math.radians(spec.arm_angle_deg)
+    arm_axes_w = [
+        (
+            "Left",
+            1.0,
+            Vector((spec.shoulder_half_width - 0.010, 0.006, spec.shoulder_z - 0.020)),
+            Vector((math.sin(ang_r_w), 0.0, -math.cos(ang_r_w))).normalized(),
+        ),
+        (
+            "Right",
+            -1.0,
+            Vector((-(spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020)),
+            Vector((-math.sin(ang_r_w), 0.0, -math.cos(ang_r_w))).normalized(),
+        ),
+    ]
+
     if hoodie_body is not None:
         _transfer_weights_from_source(body_obj, hoodie_body, arm_obj, allowed_bones=upper_body_bones, smooth_Repeat=1)
-        # Keep lower waistband gently following thighs (<= 30%), upper torso (> 0.80 m) leg-free,
-        # and outer sleeves (|X| > 0.195) free of Chest/Spine drag so elbows bend with full baggy clearance!
+        vg_h_hips = hoodie_body.vertex_groups.get("Hips") or hoodie_body.vertex_groups.new(name="Hips")
+        vg_h_spine = hoodie_body.vertex_groups.get("Spine") or hoodie_body.vertex_groups.new(name="Spine")
+
         for v in hoodie_body.data.vertices:
-            if v.co.z > 0.805:
-                for leg_b in ("LeftUpperLeg", "RightUpperLeg"):
-                    vg_l = hoodie_body.vertex_groups.get(leg_b)
-                    if vg_l is not None:
-                        vg_l.remove([v.index])
-            if abs(v.co.x) > 0.195:
+            co = v.co
+            # Outer sleeves (|X| > 0.195): zero torso drag so elbows bend with full baggy clearance!
+            if abs(co.x) > 0.195:
                 for torso_b in ("Hips", "Spine", "Chest", "Neck"):
                     vg_t = hoodie_body.vertex_groups.get(torso_b)
                     if vg_t is not None:
                         vg_t.remove([v.index])
+
+            # Smooth, crease-free Hips -> Spine blend along ribbed waistband (Z = 0.720..0.785, zero UpperLeg pull!)
+            if co.z <= 0.790 and abs(co.x) <= 0.215:
+                t_hem = max(0.0, min(1.0, (co.z - 0.720) / 0.070))
+                s_hem = t_hem * t_hem * (3.0 - 2.0 * t_hem)
+                # Bottom hem sits smoothly on 72% Hips / 28% Spine -> glides over seated thighs with zero M-crease!
+                w_sp = 0.28 + 0.44 * s_hem
+                w_hp = 1.0 - w_sp
+                for vg in hoodie_body.vertex_groups:
+                    vg.remove([v.index])
+                vg_h_hips.add([v.index], w_hp, "REPLACE")
+                vg_h_spine.add([v.index], w_sp, "REPLACE")
+
+            # Synchronized radially symmetric cuff weights matching `Char_Body` forearm/wrist 1:1!
+            for side_tag, s_sign, sh_o, a_dir in arm_axes_w:
+                if co.x * s_sign > 0.24:
+                    s_proj = (co - sh_o).dot(a_dir)
+                    if s_proj >= 0.320:
+                        for vg in hoodie_body.vertex_groups:
+                            vg.remove([v.index])
+                        # Match Char_Body ramp (`s=0.358..0.394` -> 0..70% Hand) so cuff & wrist stay 100% coaxial!
+                        t_c = max(0.0, min(1.0, (s_proj - 0.358) / (0.394 - 0.358)))
+                        w_hand = min(0.22, 0.70 * (t_c * t_c * (3.0 - 2.0 * t_c)))
+                        w_low = 1.0 - w_hand
+                        vg_lo = hoodie_body.vertex_groups.get(f"{side_tag}LowerArm") or hoodie_body.vertex_groups.new(name=f"{side_tag}LowerArm")
+                        vg_hd = hoodie_body.vertex_groups.get(f"{side_tag}Hand") or hoodie_body.vertex_groups.new(name=f"{side_tag}Hand")
+                        vg_lo.add([v.index], w_low, "REPLACE")
+                        if w_hand > 1e-4:
+                            vg_hd.add([v.index], w_hand, "REPLACE")
+
         _enforce_max_4_influences(hoodie_body)
 
     if hoodie_pocket is not None and hoodie_body is not None:
-        # Transfer directly from `Outfit_Hoodie_Body` so pocket & 32 mm inner cavity track hoodie belly 1:1!
+        # Transfer directly from `Outfit_Hoodie_Body` (pure Hips/Spine/Chest -> 0 thigh distortion in Sit_Table!)
         _transfer_weights_from_source(
             hoodie_body,
             hoodie_pocket,
             arm_obj,
-            allowed_bones={"Hips", "Spine", "Chest", "LeftUpperLeg", "RightUpperLeg"},
+            allowed_bones={"Hips", "Spine", "Chest"},
             smooth_Repeat=2,
         )
 
@@ -764,18 +844,27 @@ def build_character_rig(
         _weight_hood_and_drawstrings(hoodie_hood, hoodie_strings, hoodie_body, arm_obj)
 
     for bot_obj in outfit_groups.get("bottoms", []):
-        # Sync upper waistband of sweatpants with hoodie lower hem (`Outfit_Hoodie_Body`) so 0 belly gap opens in Sit_Table!
-        if bot_obj.name == "Outfit_Sweatpants" and hoodie_body is not None:
-            _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
+        # Sync upper waistband of sweatpants cleanly with Hips/Spine so thighs bend cleanly beneath hoodie hem without clipping!
+        _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
+        if bot_obj.name == "Outfit_Sweatpants":
             vg_sp = bot_obj.vertex_groups.get("Spine") or bot_obj.vertex_groups.new(name="Spine")
             vg_hp = bot_obj.vertex_groups.get("Hips") or bot_obj.vertex_groups.new(name="Hips")
             for v in bot_obj.data.vertices:
-                if v.co.z >= 0.705:
-                    t_wb = min(1.0, (v.co.z - 0.705) / 0.045)
-                    vg_sp.add([v.index], 0.42 * t_wb, "ADD")
-                    vg_hp.add([v.index], 0.25 * t_wb, "ADD")
-        else:
-            _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
+                if v.co.z >= 0.700:
+                    t_wb = min(1.0, (v.co.z - 0.700) / 0.050)
+                    s_wb = t_wb * t_wb * (3.0 - 2.0 * t_wb)
+                    # Gently attenuate UpperLeg near upper waistband so pants tuck smoothly inside hoodie hem!
+                    for leg_b in ("LeftUpperLeg", "RightUpperLeg"):
+                        vg_lg = bot_obj.vertex_groups.get(leg_b)
+                        if vg_lg is not None:
+                            try:
+                                cur_w = vg_lg.weight(v.index)
+                            except RuntimeError:
+                                cur_w = 0.0
+                            if cur_w > 0.0:
+                                vg_lg.add([v.index], cur_w * (1.0 - 0.85 * s_wb), "REPLACE")
+                    vg_hp.add([v.index], 0.55 * s_wb, "ADD")
+                    vg_sp.add([v.index], 0.25 * s_wb, "ADD")
         # Eliminate any cross-leg weight bleed across baggy inner thighs!
         for v in bot_obj.data.vertices:
             if v.co.z < 0.655 and v.co.x > 0.008:
@@ -795,20 +884,18 @@ def build_character_rig(
         _weight_sneaker(shoe_obj, side_tag, arm_obj)
 
     # 7. Non-destructive `Mask_CoveredBody` modifier on `Char_Body` (preserves 100% of `Char_Body` mesh data!)
+    # CRITICAL: s >= 0.295 includes the forearm ring at s=0.325 (5.5 cm deep INSIDE the hoodie cuff -> zero hollow wrist hole!)
     if outfit_groups.get("top") and outfit_groups.get("bottoms") and outfit_groups.get("shoes"):
         vg_vis = body_obj.vertex_groups.get("_Mask_ExposedSkin") or body_obj.vertex_groups.new(name="_Mask_ExposedSkin")
-        ang_r = math.radians(spec.arm_angle_deg)
         exposed_vids: List[int] = []
         for v in body_obj.data.vertices:
             co = v.co
             if co.z >= 1.160 and math.hypot(co.x, co.y) < 0.130:
                 exposed_vids.append(v.index)
                 continue
-            for s_sign in (1.0, -1.0):
+            for _st, s_sign, sh_o, a_dir in arm_axes_w:
                 if co.x * s_sign > 0.24:
-                    sh_o = Vector((s_sign * (spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020))
-                    a_dir = Vector((s_sign * math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized()
-                    if (co - sh_o).dot(a_dir) >= 0.335:
+                    if (co - sh_o).dot(a_dir) >= 0.295:
                         exposed_vids.append(v.index)
                         break
         vg_vis.add(exposed_vids, 1.0, "REPLACE")

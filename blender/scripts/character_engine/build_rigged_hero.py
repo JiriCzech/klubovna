@@ -207,6 +207,102 @@ def render_anim_arms_qa_sheet(
     return outputs
 
 
+def render_v1c_qa_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1c",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render 4-view v1c QA sheet: walk_3q, walk_side, sit_3q, and closeup_wrists_sit."""
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 70.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    az_3q = math.radians(36.0)
+
+    # 1. `walk_3q`: Peak stride (Left leg forward / Right arm forward) from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    _shoot(
+        "walk_3q",
+        Vector((math.sin(az_3q) * 3.60, -math.cos(az_3q) * 3.60, 0.86)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # 2. `walk_side`: Peak stride from pure side profile (+X)
+    _shoot(
+        "walk_side",
+        Vector((3.65, 0.0, 0.84)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    # 3. `sit_3q`: Seated card-table pose from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    _shoot(
+        "sit_3q",
+        Vector((math.sin(az_3q) * 3.10, -math.cos(az_3q) * 3.10, 0.90)),
+        Vector((0.0, -0.06, 0.67)),
+        70.0,
+    )
+
+    # 4. `closeup_wrists_sit`: Tight 3/4 torso/waist/pocket/cuff-wrist closeup in Sit_Table!
+    az_cu = math.radians(30.0)
+    cu_dist = 1.32
+    cu_tgt = Vector((0.0, -0.14, 0.685))
+    _shoot(
+        "closeup_wrists_sit",
+        Vector((math.sin(az_cu) * cu_dist, -0.14 - math.cos(az_cu) * cu_dist, 0.77)),
+        cu_tgt,
+        75.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("walk_3q", "walk_side", "sit_3q", "closeup_wrists_sit"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["sheet"] = sheet_path
+    return outputs
+
+
 def render_rig_qa_sheet(
     renders_dir: str,
     arm_obj: bpy.types.Object,
@@ -302,8 +398,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1b",
-    qa_mode: str = "anim_arms",
+    prefix: str = "char_rig_v1c",
+    qa_mode: str = "v1c",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -328,7 +424,15 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "anim_arms":
+    if qa_mode == "v1c":
+        render_paths = render_v1c_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "anim_arms":
         render_paths = render_anim_arms_qa_sheet(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -373,5 +477,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1b", qa_mode="anim_arms")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1c", qa_mode="v1c")
     print("RIGGED_HERO_BUILD_RESULT:", out)

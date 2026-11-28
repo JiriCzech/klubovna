@@ -65,11 +65,11 @@ def _mask_hidden_body_polygons(
         # 1. Neck exposed above collar (with overlap down to Z = 1.165)
         if c.z >= 1.165 and math.hypot(c.x, c.y) < 0.125:
             return True
-        # 2. Wrists & hands beyond s_arm >= 0.342 (cuff rim is at s_arm = 0.370)
+        # 2. Wrists & lower forearm beyond s_arm >= 0.305 (~5.5 cm tucked deep inside sleeve cuff -> zero wrist hole!)
         for sh_orig, arm_dir in arm_axes:
-            if c.x * sh_orig.x > 0.0 and abs(c.x) > 0.25:
+            if c.x * sh_orig.x > 0.0 and abs(c.x) > 0.24:
                 s_proj = (c - sh_orig).dot(arm_dir)
-                if s_proj >= 0.342:
+                if s_proj >= 0.305:
                     return True
         # 3. Respect optional partial outfits in future modular presets
         if not mask_top and c.z >= 0.725:
