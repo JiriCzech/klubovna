@@ -184,6 +184,35 @@ def build_nose(
 # 2. Sculpted C-shaped ear pinna (Char_Ear_L / Char_Ear_R)
 # ---------------------------------------------------------------------------
 
+def measure_ear_silhouette_flare(ear_obj: bpy.types.Object) -> Dict[str, float]:
+    """Measure evaluated SubD ear Z bounds and upper-vs-lower |X| flare (guarantees \\/ silhouette)."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    ev = ear_obj.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    pts = [ev.matrix_world @ v.co for v in me.vertices]
+    ev.to_mesh_clear()
+
+    zs = [p.z for p in pts]
+    ys = [p.y for p in pts]
+    z_min, z_max = min(zs), max(zs)
+    z_mid = 0.5 * (z_min + z_max)
+
+    upper_x = max(abs(p.x) for p in pts if p.z >= z_mid)
+    lower_x = max(abs(p.x) for p in pts if p.z < z_mid)
+    diff_mm = (upper_x - lower_x) * 1000.0
+    return {
+        "z_min": round(z_min, 4),
+        "z_mid": round(z_mid, 4),
+        "z_max": round(z_max, 4),
+        "y_min": round(min(ys), 4),
+        "y_max": round(max(ys), 4),
+        "max_abs_x_upper_half": round(upper_x, 4),
+        "max_abs_x_lower_half": round(lower_x, 4),
+        "upper_minus_lower_mm": round(diff_mm, 2),
+    }
+
+
 def build_ear(
     name: str,
     side_sign: float,
@@ -192,75 +221,111 @@ def build_ear(
     collection: bpy.types.Collection,
     materials: Dict[str, bpy.types.Material],
 ) -> bpy.types.Object:
-    """Flattened, rounded C/half-oval pinna with a thick helix rim and a shallow concha.
+    """Flattened, plump C-shaped pinna with natural \\/ front silhouette and Y-Z backward tilt.
 
-    Local frame: n = ear plane normal (outward, yawed back so the concha faces slightly
-    forward to -Y), b = backward in-plane direction, Z = up. The front (attachment) part
-    is buried inside the head; the back rim stands off the skull like a real ear.
+    Crucially, the outer helix silhouette is anchored to a FIXED reference skull width at
+    eye-level rather than shrinking inward with the conical upper temple (which caused an
+    inverted /\\ droop in v1c). Only the buried front/inner root conforms inward into the
+    narrower temple so there is zero gap anywhere along the head junction.
     """
     bm = bmesh.new()
     nxg, nyg, nzg = 2, 8, 10
     verts_map, _ = _build_grid_box(bm, nxg, nyg, nzg)
 
     yaw = math.radians(spec.ear_yaw_deg)
+    roll = math.radians(spec.ear_roll_deg)
+    tilt_tan = math.tan(math.radians(spec.ear_tilt_back_deg))
     s = side_sign
     n_vec = Vector((s * math.cos(yaw), -math.sin(yaw), 0.0))
     b_vec = Vector((s * math.sin(yaw), math.cos(yaw), 0.0))
     up = Vector((0.0, 0.0, 1.0))
 
-    # Pre-sample skull side X curvature across ear Z span so top & lobe roots never gap!
-    attach_mid, _ = surf.side_point(s, spec.ear_front_y, spec.ear_center_z)
+    # Fixed reference X from mid/lower eye level -> outer ear silhouette never droops into /\!
+    attach_ref, _ = surf.side_point(s, spec.ear_front_y, spec.eye_z)
+    ref_x = attach_ref.x
+    ref_y = attach_ref.y
+
     half_h = 0.5 * spec.ear_height
     half_t = 0.5 * spec.ear_thickness
     w_back = spec.ear_depth_back
     w_front = spec.ear_depth_front
+    base_origin = Vector((ref_x, ref_y, spec.ear_center_z)) + b_vec * (w_front * 0.25) + n_vec * (half_t - spec.ear_burial)
 
     for (ix, iy, iz), v in verts_map.items():
         dx, dy, dz = _spherify_cube(-1.0 + 2.0 * ix / nxg, -1.0 + 2.0 * iy / nyg, -1.0 + 2.0 * iz / nzg)
 
         zl = dz * half_h
         z_world = spec.ear_center_z + zl
-        # Follow exact skull side contour at each Z height so zero gap at top helix or earlobe!
-        attach_z, _ = surf.side_point(s, spec.ear_front_y, z_world)
-        local_origin = Vector((attach_z.x, attach_mid.y, z_world)) + b_vec * (w_front * 0.30) + n_vec * (half_t - spec.ear_burial)
 
-        # C-shaped rounded half-oval outline with gently narrower earlobe at bottom
-        dy_full = math.copysign(abs(dy) ** 0.76, dy)
-        taper = 1.0 - 0.30 * max(0.0, -dz) ** 2 - 0.05 * max(0.0, dz) ** 2
-        yl = dy_full * (w_back if dy >= 0.0 else w_front) * taper
-        # C-curve: top helix & bottom lobe curve smoothly forward toward cheek
-        yl -= 0.0055 * (dz * dz)
+        # Plump rounded upper C-arc tapering smoothly to a snug rounded earlobe below
+        dy_full = math.copysign(abs(dy) ** 0.74, dy)
+        upper_fullness = 1.0 + 0.14 * max(0.0, dz) * (1.0 - 0.55 * max(0.0, dz))
+        lobe_taper = 1.0 - 0.36 * (max(0.0, -dz) ** 1.8)
+        yl = dy_full * (w_back if dy >= 0.0 else w_front) * upper_fullness * lobe_taper
+        # Natural anatomical Y-Z backward tilt (~9 deg: top leans +Y, lobe tucks slightly -Y)
+        yl += zl * tilt_tan
+        # Soft C-curve at extreme top helix & bottom lobe
+        yl -= 0.0045 * (dz * dz)
 
-        thick = half_t * (1.0 - 0.24 * max(0.0, -dz) ** 2)
-        xl = dx * thick
+        # Natural \/ front flare: peak outward projection in upper third (dz ~ +0.40),
+        # smoothly sweeping inward toward the cheek at the lower lobe (dz < 0)
+        flare_upper_peak = 0.0055 * math.exp(-((dz - 0.42) / 0.48) ** 2)
+        lobe_hug = -0.0085 * (max(0.0, -dz) ** 1.45)
+        roll_shift = zl * math.sin(roll) * 0.55 + flare_upper_peak + lobe_hug
+
+        thick = half_t * (1.0 + 0.08 * max(0.0, dz) - 0.26 * (max(0.0, -dz) ** 1.6))
+        xl = dx * thick + roll_shift
+
         if dx > 0.0:
-            # Raised plump outer C-helix ridge framing the clearly readable soft concha hollow
-            qy = (dy - 0.02) / 0.62
-            qz = (dz + 0.04) / 0.66
+            # Distinct soft-shaded concha bowl framed by plump rolled outer C-helix
+            qy = (dy - 0.03) / 0.60
+            qz = (dz + 0.02) / 0.64
             r2 = qy * qy + qz * qz
             if r2 < 1.0:
                 xl -= spec.ear_concha_depth * ((1.0 - r2) ** 1.35) * (dx * dx)
-            # Soft rounded helix roll around outer C-perimeter (top, back, lower curve)
             r_rim = math.sqrt(r2)
             if dy > -0.15 and 0.65 < r_rim < 1.45:
                 rim_bump = math.exp(-((r_rim - 1.02) / 0.24) ** 2)
-                xl += 0.0042 * rim_bump * (dx * dx)
-        # Tuck front attachment root smoothly deeper into skull; cup outer back rim gently
+                xl += 0.0045 * rim_bump * (dx * dx)
+
+        # Cup back helix subtly outward, and drive front/inner root deeply into the skull
+        # so the narrower upper temple never shows an air gap!
+        xl += 0.0038 * (max(0.0, dy) ** 1.8)
         root_tuck = max(0.0, -dy)
-        xl -= 0.011 * (root_tuck ** 1.25)
-        xl += 0.0045 * max(0.0, dy) ** 1.8
+        inner_tuck = max(0.0, -dx)
+        xl -= 0.016 * (root_tuck ** 1.2) + 0.008 * (inner_tuck ** 1.3)
 
-        v.co = Vector((local_origin.x, local_origin.y, 0.0)) + n_vec * xl + b_vec * yl + up * z_world
+        world_pt = Vector((base_origin.x, base_origin.y, 0.0)) + n_vec * xl + b_vec * yl + up * z_world
 
-    return _finalize_quad_object(
+        # Guarantee buried front/inner root stays well inside the local skull radius even at upper temple
+        if dy < -0.15 or (dx < -0.5 and dy < 0.25):
+            skull_pt, _ = surf.side_point(s, max(-0.08, min(0.08, world_pt.y)), z_world)
+            embed_w = max(max(0.0, (-dy - 0.15) / 0.85), max(0.0, (-dx - 0.5) / 0.5) * 0.7)
+            target_x = skull_pt.x - s * 0.012
+            if s * (world_pt.x - target_x) > 0.0:
+                world_pt.x = world_pt.x * (1.0 - embed_w) + target_x * embed_w
+
+        v.co = world_pt
+
+    ear_obj = _finalize_quad_object(
         bm=bm,
         name=name,
         collection=collection,
         materials=[materials["Mat_Skin"]],
-        origin=tuple(attach_mid),
+        origin=tuple(attach_ref),
         subd_viewport=spec.subd_viewport,
         subd_render=spec.subd_render,
     )
+
+    # Mandatory programmatic guard: upper half must flare wider than lower half by >= +4 mm (\/ silhouette)
+    flare = measure_ear_silhouette_flare(ear_obj)
+    if flare["upper_minus_lower_mm"] < 4.0:
+        raise ValueError(
+            f"{name}: ear silhouette flare guard failed! "
+            f"upper={flare['max_abs_x_upper_half']:.4f}, lower={flare['max_abs_x_lower_half']:.4f} "
+            f"(diff={flare['upper_minus_lower_mm']:.2f} mm < +4.0 mm)"
+        )
+    return ear_obj
 
 
 # ---------------------------------------------------------------------------
