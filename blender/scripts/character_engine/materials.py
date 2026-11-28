@@ -104,6 +104,10 @@ def build_wardrobe_materials(
     materials["Mat_Hoodie"] = _make_pbr_mat(
         "Mat_Hoodie", outfit.hoodie_srgb, roughness=0.80, spec_ior=0.35, sheen_weight=0.30, sheen_roughness=0.55
     )
+    pocket_inner_srgb = tuple(c * 0.34 for c in outfit.hoodie_srgb)
+    materials["Mat_HoodiePocketInner"] = _make_pbr_mat(
+        "Mat_HoodiePocketInner", pocket_inner_srgb, roughness=0.90, spec_ior=0.14, sheen_weight=0.06
+    )
     materials["Mat_HoodieDrawstring"] = _make_pbr_mat(
         "Mat_HoodieDrawstring", outfit.hoodie_drawstring_srgb, roughness=0.72, spec_ior=0.36, sheen_weight=0.20
     )

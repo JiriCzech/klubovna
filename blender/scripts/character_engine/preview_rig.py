@@ -248,3 +248,43 @@ def render_turnaround_sheet(
     _compose_2x2_sheet(output_paths, sheet_path, tile_size=tile_size)
     output_paths["sheet"] = sheet_path
     return output_paths
+
+
+def render_pocket_closeup(
+    renders_dir: str,
+    prefix: str = "char_hero_v1b",
+    tile_size: int = 800,
+) -> str:
+    """Render 3/4 torso/pocket closeup highlighting side hand openings, rolled lip, and belly volume."""
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    prev_loc = cam_obj.location.copy()
+    prev_rot = cam_obj.rotation_euler.copy()
+    prev_lens = cam_obj.data.lens
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+
+    target = Vector((0.0, -0.09, 0.855))
+    az_rad = math.radians(38.0)
+    dist = 1.15
+    cam_obj.location = Vector((math.sin(az_rad) * dist, -0.09 - math.cos(az_rad) * dist, 0.89))
+    cam_obj.data.lens = 75.0
+    _aim_object_at(cam_obj, target)
+
+    out_file = os.path.join(renders_dir, f"{prefix}_pocket_closeup.png")
+    scene.render.filepath = out_file
+    bpy.ops.render.render(write_still=True)
+
+    cam_obj.location = prev_loc
+    cam_obj.rotation_euler = prev_rot
+    cam_obj.data.lens = prev_lens
+    return out_file

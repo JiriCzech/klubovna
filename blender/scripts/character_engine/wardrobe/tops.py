@@ -1,10 +1,11 @@
 """Modular grey hoodie (`hoodie_basic`): relaxed body/sleeves, sculpted 2-fold rear hood, flush kangaroo pocket, drawstrings."""
 
 import math
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import bpy
 import bmesh
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from ..config import CharacterSpec, OutfitSpec
 from ..base_body import (
@@ -305,55 +306,177 @@ def _build_kangaroo_pocket(
     outfit_spec: OutfitSpec,
     coll: bpy.types.Collection,
     materials: Dict[str, bpy.types.Material],
+    hoodie_body_obj: Optional[bpy.types.Object] = None,
 ) -> bpy.types.Object:
-    """Build wider, lower-profile trapezoid kangaroo pocket sewn flush into the waistband seam."""
-    bm = bmesh.new()
-    nx, ny, nz = 12, 2, 8
-    vmap, _ = _build_grid_box(bm, nx, ny, nz)
+    """Build 100% quad plush kangaroo pocket seated on waist-rib seam with recessed side hand openings."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    body_bvh = BVHTree.FromObject(hoodie_body_obj, depsgraph) if hoodie_body_obj is not None else None
+    body_mw = hoodie_body_obj.matrix_world if hoodie_body_obj is not None else None
+    body_inv = body_mw.inverted() if body_mw is not None else None
 
-    z_bot = 0.770   # Sewn directly into waist-rib seam (zero bottom gap shadow!)
-    z_top = 0.916
-    half_w_bot = 0.128
-    half_w_top = 0.084
+    def _sample_belly(x: float, z: float) -> Tuple[Vector, Vector]:
+        """Query exact evaluated Outfit_Hoodie_Body front belly surface & horizontal outward normal."""
+        if body_bvh is not None and body_mw is not None and body_inv is not None:
+            ro_w = Vector((x, -0.50, z))
+            ro_l = body_inv @ ro_w
+            rd_l = (body_inv.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+            hit_loc, hit_nrm, _hi, _hd = body_bvh.ray_cast(ro_l, rd_l)
+            if hit_loc is not None:
+                pt_w = body_mw @ hit_loc
+                n_w = (body_mw.to_3x3().inverted_safe().transposed() @ hit_nrm).normalized()
+                # Project primarily along -Y (slight belly-normal blend) so rolled lip doesn't mask side openings!
+                out_xy = Vector((n_w.x * 0.12, -0.992, 0.0)).normalized()
+                return pt_w, out_xy
+        by = -0.157 * math.sqrt(max(0.15, 1.0 - (x / 0.196) ** 2))
+        nx_est = x / 0.196
+        out_xy = Vector((nx_est * 0.12, -0.992, 0.0)).normalized()
+        return Vector((x, by, z)), out_xy
+
+    bm = bmesh.new()
+    nx, ny, nz = 12, 4, 10
+    vmap, fmap = _build_grid_box(bm, nx, ny, nz)
+
+    # Vertical rows (iz=0..10): seated directly in waist-rib groove (0.768 m) up to soft top seam (0.923 m)
+    z_rows = [0.768, 0.779, 0.794, 0.812, 0.833, 0.854, 0.875, 0.894, 0.908, 0.917, 0.923]
+    half_w_rows = [0.135, 0.138, 0.137, 0.130, 0.122, 0.114, 0.106, 0.098, 0.091, 0.087, 0.084]
+    # Non-uniform horizontal u spacing adds support loops 6% from both slanted edges (crisp rolled hem + zero SubD collapse!)
+    u_cols = [-1.0, -0.935, -0.82, -0.66, -0.46, -0.24, 0.0, 0.24, 0.46, 0.66, 0.82, 0.935, 1.0]
+    # Soft plush lower-mid pouch belly (~11.5-12.0 mm evaluated post-SubD), flush at bottom waistband & sewn top seam
+    center_off_rows = [-0.0018, 0.0058, 0.0112, 0.0128, 0.0132, 0.0128, 0.0116, 0.0102, 0.0072, 0.0024, -0.0022]
+    # Hand-opening lift factor along left & right slanted edges (iz=2..8 clearly open with soft stitched corners)
+    open_fac_rows = [0.00, 0.00, 0.62, 0.96, 1.00, 1.00, 0.97, 0.86, 0.42, 0.00, 0.00]
 
     for (ix, iy, iz), v in vmap.items():
-        u = -1.0 + 2.0 * (ix / nx)
-        vv = -1.0 + 2.0 * (iy / ny)
-        w = -1.0 + 2.0 * (iz / nz)
+        u = u_cols[ix]
+        au = abs(u)
+        side_sign = 1.0 if u >= 0.0 else -1.0
+        z = z_rows[iz]
+        hw = half_w_rows[iz]
+        c_off = center_off_rows[iz]
+        op_f = open_fac_rows[iz]
 
-        su, sw = _spherify_square(u, w)
-        u_r = 0.72 * u + 0.28 * su
-        w_r = 0.76 * w + 0.24 * sw
+        # Rolled hem cuff (iy=1) rounds gently outward (+1.0 mm), while cavity mouth (iy=2..4) stays directly under lip!
+        x = u * hw
+        if ix in (0, nx) and op_f > 0.0:
+            if iy == 1:
+                x += side_sign * (0.0010 * op_f)
+            elif iy == 2:
+                x -= side_sign * (0.0005 * op_f)
+            elif iy == 3:
+                x += side_sign * (0.0000 * op_f)
+            elif iy == 4:
+                x += side_sign * (0.0006 * op_f)
 
-        tz = 0.5 * (w_r + 1.0)
-        slant_t = max(0.0, (tz - 0.24) / 0.76)
-        half_w = half_w_bot * (1.0 - slant_t) + half_w_top * slant_t
-        x = u_r * half_w
-        z = z_bot + (z_top - z_bot) * tz
+        belly_pt, out_dir = _sample_belly(x, z)
 
-        # Exact match to Hoodie_Body front belly curve (ry_front ~ 0.159, rx ~ 0.195)
-        belly_y = -0.157 * math.sqrt(max(0.15, 1.0 - (x / 0.196) ** 2))
+        # Front surface protrusion smoothly blends center pouch dome toward slanted rolled hem outer edge (~12.2 mm)
+        edge_outer_off = (0.0122 * op_f) + (c_off * 0.45 * (1.0 - op_f))
+        if iz in (0, 10):
+            edge_outer_off = c_off
+        h_blend = au ** 1.85
+        # Subtle +0.8 mm sewn hem welt along the support loop (au=0.935) for tactile Vinyl Toy cuff read!
+        hem_welt = 0.0008 * op_f if (ix in (1, nx - 1) and op_f > 0.0) else 0.0
+        front_off = c_off * (1.0 - h_blend) + edge_outer_off * h_blend + hem_welt
 
-        if vv < 0.0:
-            # Subtle, realistic ~7.5 mm sewn-on fleece pocket thickness tapering flush into bottom & top seams!
-            vert_taper = math.sin(math.pi * (0.06 + 0.88 * tz)) ** 0.75
-            horiz_taper = math.cos(0.42 * math.pi * abs(u_r))
-            pouch_dome = 0.0080 * horiz_taper * vert_taper
-            # Crisp raised side-opening welt trim along both angled hand openings!
-            side_welt = 0.0
-            if 0.22 < tz < 0.96 and abs(u_r) > 0.74:
-                side_welt = 0.0042 * math.exp(-((abs(u_r) - 0.90) / 0.10) ** 2)
-            y = belly_y - 0.0018 - (pouch_dome + side_welt) * (-vv)
+        # Inner rolled lip evaluates to ~6.0-6.5 mm real open air gap off hoodie belly after SubD L2 (5-7 mm target!)
+        lip_inner_off = 0.0078 * op_f if op_f > 0.0 else (front_off * 0.35)
+        if ix in (0, nx) and op_f > 0.35:
+            back_off = 0.0014
+        elif ix in (0, nx) and op_f > 0.0:
+            back_off = -0.0002
+        elif ix in (1, nx - 1) and op_f > 0.0:
+            back_off = -0.0018
         else:
-            y = belly_y + 0.012 * vv
+            back_off = -0.0055
 
-        v.co = Vector((x, y, z))
+        if iy == 0:
+            off = front_off
+        elif iy == 1:
+            if ix in (0, nx) and op_f > 0.0:
+                off = 0.52 * front_off + 0.48 * lip_inner_off + 0.0004 * op_f
+            else:
+                off = front_off * 0.72 + back_off * 0.28
+        elif iy == 2:
+            if ix in (0, nx) and op_f > 0.0:
+                off = lip_inner_off
+            else:
+                off = front_off * 0.35 + back_off * 0.65
+        elif iy == 3:
+            if ix in (0, nx) and op_f > 0.0:
+                off = 0.48 * lip_inner_off + 0.52 * back_off
+            else:
+                off = front_off * 0.12 + back_off * 0.88
+        else:
+            off = back_off
 
+        # Slight upward tuck at very bottom inner rows so pocket roots tightly into waist-rib groove
+        z_adj = z
+        if iz == 0 and iy >= 2:
+            z_adj += 0.0025
+
+        v.co = Vector((belly_pt.x, belly_pt.y, z_adj)) + out_dir * off
+
+    # Extrude deep recessed hand-entry cavities inward on BOTH left (+X) and right (-X) slanted openings!
+    for side_tag, side_sign in (("+X", 1.0), ("-X", -1.0)):
+        ix_side = nx if side_sign > 0.0 else 0
+        opening_faces = [fmap[(side_tag, iy, iz)] for iy in (2, 3) for iz in range(2, 8)]
+
+        # Track semantic (iy, iz) for every boundary/interior vertex of the opening patch
+        vert_meta: Dict[bmesh.types.BMVert, Tuple[int, int]] = {}
+        for iy in (2, 3, 4):
+            for iz in range(2, 9):
+                vert_meta[vmap[(ix_side, iy, iz)]] = (iy, iz)
+
+        def _cavity_target(iy_idx: int, iz_idx: int, depth_in: float) -> Vector:
+            z_val = z_rows[iz_idx]
+            hw_val = half_w_rows[iz_idx]
+            op_val = open_fac_rows[iz_idx]
+            x_in = side_sign * max(0.015, hw_val - depth_in)
+            b_pt, o_dir = _sample_belly(x_in, z_val)
+            # Keep ceiling ~4.2+ mm behind outer front wall & dark back lining ~1.6 mm proud of belly (0 belly kiss!)
+            ceil_off = max(0.0024, 0.0076 * op_val)
+            floor_off = 0.0016 if op_val > 0.35 else 0.0004
+            if iy_idx == 2:
+                off_c = ceil_off
+            elif iy_idx == 3:
+                off_c = 0.50 * (ceil_off + floor_off)
+            else:
+                off_c = floor_off
+            return Vector((b_pt.x, b_pt.y, z_val)) + o_dir * off_c
+
+        # Step 1: 7 mm inward right behind the overhanging rolled lip (sharp shadow drop-off)
+        cap_1, _walls_1, vmap_1 = _extrude_quad_patch(
+            bm,
+            opening_faces,
+            lambda co: co,
+            cap_mat_index=1,
+            wall_mat_index=1,
+        )
+        meta_1: Dict[bmesh.types.BMVert, Tuple[int, int]] = {}
+        for old_v, new_v in vmap_1.items():
+            iy_i, iz_i = vert_meta[old_v]
+            new_v.co = _cavity_target(iy_i, iz_i, depth_in=0.007)
+            meta_1[new_v] = (iy_i, iz_i)
+
+        # Step 2: +25 mm deeper into pocket interior (32 mm total real dark tunnel depth!)
+        _cap_2, _walls_2, vmap_2 = _extrude_quad_patch(
+            bm,
+            cap_1,
+            lambda co: co,
+            cap_mat_index=1,
+            wall_mat_index=1,
+        )
+        for old_v, new_v in vmap_2.items():
+            iy_i, iz_i = meta_1[old_v]
+            new_v.co = _cavity_target(iy_i, iz_i, depth_in=0.032)
+
+    inner_mat = materials.get("Mat_HoodiePocketInner", materials["Mat_Hoodie"])
     return _finalize_quad_object(
         bm=bm,
         name="Outfit_Hoodie_Pocket",
         collection=coll,
-        materials=[materials["Mat_Hoodie"]],
+        materials=[materials["Mat_Hoodie"], inner_mat],
         origin=(0.0, -0.158, 0.845),
         subd_viewport=outfit_spec.subd_viewport,
         subd_render=outfit_spec.subd_render,
@@ -449,9 +572,10 @@ def build_hoodie_basic(
 ) -> List[bpy.types.Object]:
     """Generate complete modular grey hoodie in collection 'Outfit_Hoodie_Basic'."""
     coll = _get_or_create_collection("Outfit_Hoodie_Basic")
+    hoodie_body = _build_hoodie_body_and_sleeves(char_spec, outfit_spec, coll, materials)
     return [
-        _build_hoodie_body_and_sleeves(char_spec, outfit_spec, coll, materials),
+        hoodie_body,
         _build_hoodie_hood(outfit_spec, coll, materials),
-        _build_kangaroo_pocket(outfit_spec, coll, materials),
+        _build_kangaroo_pocket(outfit_spec, coll, materials, hoodie_body_obj=hoodie_body),
         _build_hoodie_drawstrings(outfit_spec, coll, materials),
     ]

@@ -48,7 +48,7 @@ importlib.reload(_wardrobe_mod)
 from character_engine.config import CharacterSpec, OutfitSpec
 from character_engine.materials import build_character_materials, build_wardrobe_materials
 from character_engine.base_body import build_character_base
-from character_engine.preview_rig import build_lookdev_studio, render_turnaround_sheet
+from character_engine.preview_rig import build_lookdev_studio, render_pocket_closeup, render_turnaround_sheet
 from character_engine.wardrobe import build_wardrobe_outfit
 from character_engine.build_base_character import clear_scene
 
@@ -249,7 +249,8 @@ def inspect_hero_metrics_and_clipping(
 
 def build_and_render_hero(
     project_root: str,
-    prefix: str = "char_hero_v1",
+    prefix: str = "char_hero_v1b",
+    include_pocket_closeup: bool = True,
 ) -> Dict[str, Any]:
     """Build Character_Base + modular Grey Hoodie Hero Outfit, save .blend, and render sheet."""
     clear_scene()
@@ -279,6 +280,12 @@ def build_and_render_hero(
         face_target_z=1.40,
         face_dist=1.18,
     )
+    if include_pocket_closeup:
+        render_paths["pocket_closeup"] = render_pocket_closeup(
+            renders_dir=renders_dir,
+            prefix=prefix,
+            tile_size=800,
+        )
 
     bpy.ops.wm.save_as_mainfile(filepath=blend_path)
 
@@ -291,5 +298,5 @@ def build_and_render_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    result = build_and_render_hero(project_root=root_dir, prefix="char_hero_v1")
+    result = build_and_render_hero(project_root=root_dir, prefix="char_hero_v1b")
     print("HERO_BUILD_RESULT:", result)
