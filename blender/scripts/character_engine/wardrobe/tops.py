@@ -1,7 +1,7 @@
 """Modular grey hoodie (`hoodie_basic`): relaxed body/sleeves, sculpted 2-fold rear hood, flush kangaroo pocket, drawstrings."""
 
 import math
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import bpy
 import bmesh
 from mathutils import Vector
@@ -580,30 +580,131 @@ def _add_cord_tube(
             f2.material_index = mat_index
 
 
+def compute_hoodie_drawstring_spines(
+    hoodie_body_obj: Optional[bpy.types.Object] = None,
+    clearance_m: float = 0.0048,
+) -> Dict[str, Dict[str, Any]]:
+    """Compute BVH-offset drawstring spines (`L`, `R`) following the evaluated front chest of `Outfit_Hoodie_Body`.
+
+    Every spine point sits at least `radius + clearance_m` in front (`-Y`) of the evaluated hoodie chest surface
+    (including across the full cord diameter `x +/- r, z +/- 0.004`), guaranteeing `drawstring_clip_verts == 0`
+    and >= +4.5 mm real surface clearance along the entire cord down to the aglet tips.
+    """
+    body_bvh = None
+    body_mw = None
+    body_inv = None
+    if hoodie_body_obj is not None:
+        bpy.context.view_layer.update()
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        body_bvh = BVHTree.FromObject(hoodie_body_obj, depsgraph)
+        body_mw = hoodie_body_obj.matrix_world.copy()
+        body_inv = body_mw.inverted()
+
+    def _frontmost_chest_y(x_q: float, z_q: float, r_q: float) -> float:
+        """Return the minimum (most forward `-Y`) evaluated `Outfit_Hoodie_Body` Y across the cord footprint."""
+        if body_bvh is not None and body_mw is not None and body_inv is not None:
+            rd_l = (body_inv.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+            hits_y: List[float] = []
+            sample_offsets = (
+                (0.0, 0.0),
+                (-r_q, 0.0),
+                (r_q, 0.0),
+                (0.0, -0.0045),
+                (0.0, 0.0045),
+                (-r_q * 0.75, -0.0035),
+                (r_q * 0.75, -0.0035),
+            )
+            for dx, dz in sample_offsets:
+                ro_w = Vector((x_q + dx, -0.55, z_q + dz))
+                ro_l = body_inv @ ro_w
+                hit_loc, _hit_nrm, _hi, _hd = body_bvh.ray_cast(ro_l, rd_l)
+                if hit_loc is not None:
+                    pt_w = body_mw @ hit_loc
+                    hits_y.append(pt_w.y)
+            if hits_y:
+                return min(hits_y)
+        # Fallback analytical curve if no body_bvh provided
+        t_est = max(0.0, min(1.0, (1.152 - z_q) / 0.147))
+        return -0.128 - 0.036 * (t_est ** 0.65)
+
+    spines: Dict[str, Dict[str, Any]] = {}
+    for s_tag, side_sign, z_end in (("L", 1.0, 1.005), ("R", -1.0, 1.018)):
+        x_c = side_sign * 0.033
+        z_start = 1.162  # Root emerges directly from beneath the overhanging front V-lip of `Outfit_Hoodie_Hood`!
+        n_s = 10
+        raw_pts: List[Vector] = []
+        rads: List[float] = []
+        local_clrs: List[float] = []
+        for i in range(n_s + 1):
+            t = i / n_s
+            z = z_start + (z_end - z_start) * t
+            x = x_c + side_sign * 0.002 * math.sin(math.pi * t)
+            r = 0.0062 if t < 0.80 else (0.0070 if t < 0.94 else 0.0052)
+            # Smoothly emerge from collar eyelet (`+2.2 mm` under hood overhang at `t=0`) to full `clearance_m` (`+5.0 mm`) by `t >= 0.16`
+            t_clr = min(1.0, t / 0.16)
+            s_clr = t_clr * t_clr * (3.0 - 2.0 * t_clr)
+            clr_i = 0.0022 * (1.0 - s_clr) + clearance_m * s_clr
+            y_surf = _frontmost_chest_y(x, z, r)
+            y_center = y_surf - (r + clr_i)
+            raw_pts.append(Vector((x, y_center, z)))
+            rads.append(r)
+            local_clrs.append(clr_i)
+
+        # Smooth spine Y gently WITHOUT ever moving backward (+Y) closer to the chest surface!
+        pts = [p.copy() for p in raw_pts]
+        for _ in range(2):
+            nxt = [p.copy() for p in pts]
+            for i in range(1, n_s):
+                y_avg = 0.25 * pts[i - 1].y + 0.50 * pts[i].y + 0.25 * pts[i + 1].y
+                nxt[i].y = min(raw_pts[i].y, y_avg)
+            pts = nxt
+
+        # Final BVH radial-ring safety check: guarantee even angled rings clear surface by >= local_clrs[i]!
+        if body_bvh is not None and body_mw is not None and body_inv is not None:
+            for i in range(n_s + 1):
+                p = pts[i]
+                r = rads[i]
+                clr_req = local_clrs[i]
+                tang = (pts[min(n_s, i + 1)] - pts[max(0, i - 1)]).normalized()
+                ref = Vector((0.0, -1.0, 0.0)) if abs(tang.y) < 0.9 else Vector((1.0, 0.0, 0.0))
+                b1 = tang.cross(ref).normalized()
+                b2 = b1.cross(tang).normalized()
+                min_clear = 1e9
+                for k_ang in range(8):
+                    ang = 2.0 * math.pi * (k_ang / 8.0)
+                    v_w = p + (b1 * math.cos(ang) + b2 * math.sin(ang)) * r
+                    v_l = body_inv @ v_w
+                    loc_l, nrm_l, _hi, _hd = body_bvh.find_nearest(v_l)
+                    if loc_l is not None:
+                        loc_w = body_mw @ loc_l
+                        nrm_w = (body_mw.to_3x3().inverted_safe().transposed() @ nrm_l).normalized()
+                        sd = (v_w - loc_w).dot(nrm_w)
+                        min_clear = min(min_clear, sd)
+                if min_clear < clr_req:
+                    pts[i].y -= (clr_req - min_clear) + 0.0004
+
+        spines[s_tag] = {
+            "pts": pts,
+            "rads": rads,
+            "head": pts[0].copy(),
+            "mid": pts[n_s // 2].copy(),
+            "tail": pts[-1].copy(),
+        }
+    return spines
+
+
 def _build_hoodie_drawstrings(
     outfit_spec: OutfitSpec,
     coll: bpy.types.Collection,
     materials: Dict[str, bpy.types.Material],
+    hoodie_body_obj: Optional[bpy.types.Object] = None,
 ) -> bpy.types.Object:
-    """Build two vertical drawstrings hanging from front V-collar with aglet tips."""
+    """Build two BVH-offset drawstrings following the curved hoodie chest with >= +4.5 mm clearance."""
     bm = bmesh.new()
+    spines = compute_hoodie_drawstring_spines(hoodie_body_obj=hoodie_body_obj, clearance_m=0.0052)
 
-    for side_sign, z_end in ((1.0, 1.005), (-1.0, 1.018)):
-        x_c = side_sign * 0.033
-        z_start = 1.152
-        pts: List[Vector] = []
-        rads: List[float] = []
-        n_s = 8
-        for i in range(n_s + 1):
-            t = i / n_s
-            z = z_start + (z_end - z_start) * t
-            chest_y = -0.124 - 0.034 * (t ** 0.65)
-            if i == 0:
-                chest_y += 0.012
-            pts.append(Vector((x_c + side_sign * 0.002 * math.sin(math.pi * t), chest_y, z)))
-            r = 0.0062 if t < 0.80 else (0.0072 if t < 0.96 else 0.0052)
-            rads.append(r)
-        _add_cord_tube(bm, pts, rads, mat_index=0)
+    for s_tag in ("L", "R"):
+        _add_cord_tube(bm, spines[s_tag]["pts"], spines[s_tag]["rads"], mat_index=0)
 
     return _finalize_quad_object(
         bm=bm,
@@ -628,5 +729,5 @@ def build_hoodie_basic(
         hoodie_body,
         _build_hoodie_hood(outfit_spec, coll, materials),
         _build_kangaroo_pocket(outfit_spec, coll, materials, hoodie_body_obj=hoodie_body),
-        _build_hoodie_drawstrings(outfit_spec, coll, materials),
+        _build_hoodie_drawstrings(outfit_spec, coll, materials, hoodie_body_obj=hoodie_body),
     ]

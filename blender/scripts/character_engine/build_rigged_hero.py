@@ -25,6 +25,7 @@ import character_engine.materials as _mat_mod
 import character_engine.base_body as _body_mod
 import character_engine.face_features as _face_mod
 import character_engine.preview_rig as _rig_studio_mod
+import character_engine.fp_grip_presets as _fp_presets_mod
 import character_engine.wardrobe.hair as _w_hair
 import character_engine.wardrobe.hats as _w_hats
 import character_engine.wardrobe.tops as _w_tops
@@ -36,7 +37,7 @@ import character_engine.animations as _anim_mod
 import character_engine.exporter as _exp_mod
 
 for _m in (
-    _cfg_mod, _mat_mod, _body_mod, _face_mod, _rig_studio_mod,
+    _cfg_mod, _mat_mod, _body_mod, _face_mod, _fp_presets_mod, _rig_studio_mod,
     _w_hair, _w_hats, _w_tops, _w_bottoms, _w_shoes, _wardrobe_mod,
     _rig_mod, _anim_mod, _exp_mod,
 ):
@@ -48,7 +49,7 @@ from character_engine.base_body import build_character_base
 from character_engine.wardrobe import build_wardrobe_outfit
 from character_engine.preview_rig import _aim_object_at, build_lookdev_studio, render_first_person_lookdev
 from character_engine.build_base_character import clear_scene
-from character_engine.rig import build_character_rig
+from character_engine.rig import audit_drawstring_clearance, build_character_rig
 from character_engine.animations import (
     _orient_bone_world,
     apply_expression_shock,
@@ -301,6 +302,121 @@ def render_v1c_qa_sheet(
         tile_size=tile_size,
     )
     outputs["sheet"] = sheet_path
+    return outputs
+
+
+def render_v1h_qa_outputs(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    body_obj: bpy.types.Object,
+    char_objs: Dict[str, bpy.types.Object],
+    outfit_groups: Dict[str, List[bpy.types.Object]],
+    prefix: str = "char_rig_v1h",
+    tile_size: int = 800,
+) -> Dict[str, Any]:
+    """Render all Task #05g (`v1h`) QA outputs under strict Godot 4 LBS (`use_deform_preserve_volume = False`):
+      - `<prefix>_fp_card_16x9.png` (1280x720) – Palm-Cradle Cabo card `12` (`fp_ref_card.jpg`)
+      - `<prefix>_fp_phone_16x9.png` (1280x720) – Palm-Cradle Smartphone (`0fp_ref_phone.jpg`)
+      - `<prefix>_drawstrings_sheet.png` (1600x1600 2x2):
+          1. `drawstrings_sit_closeup` (chest & BVH-offset drawstrings in `Sit_Table`)
+          2. `drawstrings_walk_closeup` (chest, drawstrings & preserved smooth armpit in `Walk_Loop`)
+          3. `drawstrings_side_profile` (pure side profile in `Sit_Table` proving clean chest air gap)
+          4. `fp_card_palm_side` (oblique/side check of Palm-Cradle card grip proving 0% clipping)
+    """
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    fp_outputs = render_first_person_lookdev(
+        renders_dir=renders_dir,
+        arm_obj=arm_obj,
+        head_obj=head_obj,
+        body_obj=body_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+        prefix=prefix,
+    )
+    outputs: Dict[str, Any] = dict(fp_outputs)
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 78.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    # Tile 1 (TL): `drawstrings_sit_closeup` – 3/4 chest & drawstrings in `Sit_Table`
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_ds = math.radians(24.0)
+    ds_dist = 1.05
+    ds_sit_tgt = Vector((0.0, -0.17, 0.85))
+    _shoot(
+        "drawstrings_sit_closeup",
+        Vector((ds_sit_tgt.x + math.sin(az_ds) * ds_dist, ds_sit_tgt.y - math.cos(az_ds) * ds_dist, 0.90)),
+        ds_sit_tgt,
+        80.0,
+    )
+
+    # Tile 3 (BL): `drawstrings_side_profile` – pure side profile in `Sit_Table` showing clean chest air gap!
+    _shoot(
+        "drawstrings_side_profile",
+        Vector((1.02, -0.17, 0.86)),
+        Vector((0.0, -0.17, 0.85)),
+        85.0,
+    )
+
+    # Tile 2 (TR): `drawstrings_walk_closeup` – chest, drawstrings & smooth front-left armpit in `Walk_Loop`
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    az_wa = math.radians(30.0)
+    wa_dist = 1.18
+    wa_tgt = Vector((0.06, -0.08, 1.03))
+    _shoot(
+        "drawstrings_walk_closeup",
+        Vector((wa_tgt.x + math.sin(az_wa) * wa_dist, wa_tgt.y - math.cos(az_wa) * wa_dist, 1.07)),
+        wa_tgt,
+        78.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    az_3q = math.radians(36.0)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    ds_sheet_path = os.path.join(renders_dir, f"{prefix}_drawstrings_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("drawstrings_sit_closeup", "drawstrings_walk_closeup", "drawstrings_side_profile", "fp_card_palm_side"),
+        ds_sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["drawstrings_sheet"] = ds_sheet_path
     return outputs
 
 
@@ -1146,8 +1262,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1g",
-    qa_mode: str = "v1g",
+    prefix: str = "char_rig_v1h",
+    qa_mode: str = "v1h",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -1169,11 +1285,32 @@ def build_rig_and_export_hero(
 
     actions = build_core_animations(arm_obj, head_obj)
 
+    top_map = {o.name: o for o in outfit_groups.get("top", [])}
+    drawstring_audit: Dict[str, Dict[str, float]] = {}
+    if "Outfit_Hoodie_Body" in top_map and "Outfit_Hoodie_Drawstrings" in top_map:
+        drawstring_audit = audit_drawstring_clearance(
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            hoodie_body_obj=top_map["Outfit_Hoodie_Body"],
+            strings_obj=top_map["Outfit_Hoodie_Drawstrings"],
+        )
+
     renders_dir = os.path.join(project_root, "blender", "renders")
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1g":
+    if qa_mode == "v1h":
+        render_paths = render_v1h_qa_outputs(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            body_obj=body_obj,
+            char_objs=char_objs,
+            outfit_groups=outfit_groups,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1g":
         render_paths = render_v1g_qa_outputs(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -1258,10 +1395,11 @@ def build_rig_and_export_hero(
             "actions": list(actions.keys()),
         },
         "glb_audit": glb_audit,
+        "drawstring_audit": drawstring_audit,
     }
 
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1g", qa_mode="v1g")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1h", qa_mode="v1h")
     print("RIGGED_HERO_BUILD_RESULT:", out)

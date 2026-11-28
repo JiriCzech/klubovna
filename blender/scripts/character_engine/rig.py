@@ -59,6 +59,9 @@ SPRING_BONES: Tuple[str, ...] = (
 
 def normalize_mesh_transforms(objects: Iterable[bpy.types.Object]) -> None:
     """Bake object-level transforms into mesh data so every rigged mesh has Origin=(0,0,0), Rot=0, Scale=1."""
+    # Force depsgraph evaluation first so freshly created objects (e.g. `Outfit_Hoodie_Drawstrings`)
+    # have up-to-date `matrix_world` reflecting their `location`/`rotation`/`scale`!
+    bpy.context.view_layer.update()
     ident = Matrix.Identity(4)
     for obj in objects:
         if obj is None or obj.type != "MESH":
@@ -68,6 +71,7 @@ def normalize_mesh_transforms(objects: Iterable[bpy.types.Object]) -> None:
             obj.data.transform(mw)
             obj.data.update()
             obj.matrix_world = ident.copy()
+    bpy.context.view_layer.update()
 
 
 def _select_only(active_obj: bpy.types.Object, extra_objs: Sequence[bpy.types.Object] = ()) -> None:
@@ -146,7 +150,11 @@ def _attach_armature_modifier(obj: bpy.types.Object, arm_obj: bpy.types.Object) 
         bpy.ops.object.modifier_move_to_index(modifier=arm_mod.name, index=0)
 
 
-def create_char_armature(spec: CharacterSpec, collection: bpy.types.Collection) -> bpy.types.Object:
+def create_char_armature(
+    spec: CharacterSpec,
+    collection: bpy.types.Collection,
+    drawstring_spines: Optional[Dict[str, Dict[str, Vector]]] = None,
+) -> bpy.types.Object:
     """Create `Char_Armature` at (0,0,0) with SkeletonProfileHumanoid + Facial + Spring bones."""
     if bpy.context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -203,11 +211,18 @@ def create_char_armature(spec: CharacterSpec, collection: bpy.types.Collection) 
         _add_bone(f"{side_tag}Eyebrow", (bx, by, bz), (bx, by, bz + 0.030), (0.0, -1.0, 0.0), "Head", False)
 
     # --- 3. Secondary Spring Bones for Godot `SpringBoneSimulator3D` (parented to Chest) ---
+    # Align `Drawstring_L/R_01 -> 02` dead-center onto the BVH-offset curved drawstring spine!
     _add_bone("Hood_Back", (0.0, 0.095, 1.168), (0.0, 0.205, 1.148), (0.0, 0.0, 1.0), "Chest", False)
-    _add_bone("Drawstring_L_01", (0.033, -0.126, 1.150), (0.035, -0.148, 1.078), (0.0, -1.0, 0.0), "Chest", False)
-    _add_bone("Drawstring_L_02", (0.035, -0.148, 1.078), (0.033, -0.158, 1.005), (0.0, -1.0, 0.0), "Drawstring_L_01", True)
-    _add_bone("Drawstring_R_01", (-0.033, -0.126, 1.150), (-0.035, -0.148, 1.084), (0.0, -1.0, 0.0), "Chest", False)
-    _add_bone("Drawstring_R_02", (-0.035, -0.148, 1.084), (-0.033, -0.158, 1.018), (0.0, -1.0, 0.0), "Drawstring_R_01", True)
+    if drawstring_spines is not None and "L" in drawstring_spines and "R" in drawstring_spines:
+        l_h, l_m, l_t = drawstring_spines["L"]["head"], drawstring_spines["L"]["mid"], drawstring_spines["L"]["tail"]
+        r_h, r_m, r_t = drawstring_spines["R"]["head"], drawstring_spines["R"]["mid"], drawstring_spines["R"]["tail"]
+    else:
+        l_h, l_m, l_t = Vector((0.033, -0.146, 1.152)), Vector((0.035, -0.172, 1.0785)), Vector((0.033, -0.180, 1.005))
+        r_h, r_m, r_t = Vector((-0.033, -0.146, 1.152)), Vector((-0.035, -0.172, 1.085)), Vector((-0.033, -0.180, 1.018))
+    _add_bone("Drawstring_L_01", tuple(l_h), tuple(l_m), (0.0, -1.0, 0.0), "Chest", False)
+    _add_bone("Drawstring_L_02", tuple(l_m), tuple(l_t), (0.0, -1.0, 0.0), "Drawstring_L_01", True)
+    _add_bone("Drawstring_R_01", tuple(r_h), tuple(r_m), (0.0, -1.0, 0.0), "Chest", False)
+    _add_bone("Drawstring_R_02", tuple(r_m), tuple(r_t), (0.0, -1.0, 0.0), "Drawstring_R_01", True)
 
     # --- 4. Arms & 5-Fingered Hands (exact match to base_body.py arm & finger centerlines) ---
     ang_rad = math.radians(spec.arm_angle_deg)
@@ -660,7 +675,7 @@ def _weight_hood_and_drawstrings(
         co = v.co
         is_left = co.x >= 0.0
         z_bot = 1.005 if is_left else 1.018
-        z_top = 1.152
+        z_top = 1.162
         t = max(0.0, min(1.0, (z_top - co.z) / (z_top - z_bot)))  # 0 at collar root, 1 at aglet tip
         if t < 0.14:
             s_root = t / 0.14
@@ -787,9 +802,32 @@ def build_character_rig(
     # 1b. Calibrate hidden eyelid shells coaxially around eyeball X-hinge for crisp notch-free blink & squint
     _calibrate_eyelids_for_rotational_blink(char_objs, spec)
 
-    # 2. Create `Char_Armature` inside `Character_Base` collection
+    # 2. Create `Char_Armature` inside `Character_Base` collection (aligning Drawstring_L/R onto actual BVH spine!)
     char_coll = bpy.data.collections.get("Character_Base") or bpy.context.scene.collection
-    arm_obj = create_char_armature(spec, char_coll)
+    top_lookup = {o.name: o for o in outfit_groups.get("top", [])}
+    ds_spines: Optional[Dict[str, Dict[str, Vector]]] = None
+    if "Outfit_Hoodie_Drawstrings" in top_lookup:
+        ds_obj = top_lookup["Outfit_Hoodie_Drawstrings"]
+        ds_spines = {}
+        for s_tag, is_l in (("L", True), ("R", False)):
+            side_vs = [v.co.copy() for v in ds_obj.data.vertices if (v.co.x >= 0.0) == is_l]
+            if side_vs:
+                z_max = max(p.z for p in side_vs)
+                z_min = min(p.z for p in side_vs)
+                z_mid = 0.5 * (z_max + z_min)
+
+                def _slice_center(z_tgt: float) -> Vector:
+                    band = [p for p in side_vs if abs(p.z - z_tgt) <= 0.012]
+                    if not band:
+                        band = sorted(side_vs, key=lambda p: abs(p.z - z_tgt))[:8]
+                    return sum(band, Vector((0.0, 0.0, 0.0))) / len(band)
+
+                ds_spines[s_tag] = {
+                    "head": _slice_center(z_max - 0.004),
+                    "mid": _slice_center(z_mid),
+                    "tail": _slice_center(z_min + 0.004),
+                }
+    arm_obj = create_char_armature(spec, char_coll, drawstring_spines=ds_spines)
 
     # 3. Add Mouth Shape Keys on `Char_Head` (`Basis`, `Mouth_Smile`, `Mouth_Shock`, `Mouth_Frown`)
     shape_keys = add_mouth_shape_keys(char_objs["Char_Head"], spec)
@@ -1173,3 +1211,85 @@ def build_character_rig(
         "bone_count": len(bone_names),
         "shape_keys": shape_keys,
     }
+
+
+def audit_drawstring_clearance(
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    hoodie_body_obj: bpy.types.Object,
+    strings_obj: bpy.types.Object,
+) -> Dict[str, Dict[str, float]]:
+    """Verify under strict Godot 4 LBS (`use_deform_preserve_volume = False`) that `Outfit_Hoodie_Drawstrings`
+    has ZERO vertices penetrating `Outfit_Hoodie_Body` across Rest A-pose, `Idle_Stand`, `Sit_Table`, and `Walk_Loop`.
+    """
+    from mathutils.bvhtree import BVHTree
+    from .animations import (
+        apply_idle_stand_pose,
+        apply_sit_table_pose,
+        apply_walk_loop_pose,
+        reset_rig_and_expressions,
+    )
+
+    for obj in (hoodie_body_obj, strings_obj):
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    def _measure_current_pose() -> Tuple[int, float]:
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        body_bvh = BVHTree.FromObject(hoodie_body_obj, deps)
+        mw_b = hoodie_body_obj.matrix_world
+        inv_b = mw_b.inverted()
+        nrm_mat_b = mw_b.to_3x3().inverted_safe().transposed()
+
+        ev_s = strings_obj.evaluated_get(deps)
+        me_s = ev_s.to_mesh()
+        mw_s = ev_s.matrix_world
+        clip_cnt = 0
+        min_sd = 1e9
+        for v in me_s.vertices:
+            wco = mw_s @ v.co
+            loc_l, nrm_l, _hi, _hd = body_bvh.find_nearest(inv_b @ wco)
+            if loc_l is None:
+                continue
+            loc_w = mw_b @ loc_l
+            nrm_w = (nrm_mat_b @ nrm_l).normalized()
+            sd = (wco - loc_w).dot(nrm_w)
+            min_sd = min(min_sd, sd)
+            if sd <= 0.0:
+                clip_cnt += 1
+        ev_s.to_mesh_clear()
+        return clip_cnt, min_sd * 1000.0
+
+    results: Dict[str, Dict[str, float]] = {}
+
+    # 1. Rest A-pose
+    reset_rig_and_expressions(arm_obj, head_obj)
+    c_rest, min_rest = _measure_current_pose()
+    results["Rest_APose"] = {"clip_verts": int(c_rest), "min_clearance_mm": round(min_rest, 3)}
+
+    # 2. Cyclic poses sampled across 4 key phases (0, pi/2, pi, 3pi/2)
+    pose_fns = (
+        ("Idle_Stand", lambda ph: apply_idle_stand_pose(arm_obj, phase_rad=ph, blink_w=0.0)),
+        ("Sit_Table", lambda ph: apply_sit_table_pose(arm_obj, phase_rad=ph)),
+        ("Walk_Loop", lambda ph: apply_walk_loop_pose(arm_obj, phase_rad=ph)),
+    )
+    for pname, fn in pose_fns:
+        worst_clip = 0
+        worst_min_mm = 1e9
+        for ph in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+            reset_rig_and_expressions(arm_obj, head_obj)
+            fn(ph)
+            c_p, min_p = _measure_current_pose()
+            worst_clip = max(worst_clip, c_p)
+            worst_min_mm = min(worst_min_mm, min_p)
+        results[pname] = {"clip_verts": int(worst_clip), "min_clearance_mm": round(worst_min_mm, 3)}
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    return results

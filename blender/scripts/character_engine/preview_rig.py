@@ -2,7 +2,7 @@
 
 import math
 import os
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -791,173 +791,287 @@ def render_first_person_lookdev(
         temp_objs.append(fill_obj)
         temp_lights.append(fill_data)
 
-        # Seated player eye camera (`1280x720`, 26.8 mm lens = ~67.8 deg horizontal FOV, looking forward & gently down at table)
-        fp_eye_pos = Vector((-0.01, -0.02, 1.095))
-        fp_look_tgt = Vector((-0.03, -0.88, 0.720))
+        # Seated player eye camera (`1280x720`, 28.0 mm lens = ~65.5 deg horizontal FOV, close & readable Palm-Cradle!)
+        from .fp_grip_presets import (
+            FP_CAMERA_PRESET,
+            FP_GRIP_PRESETS,
+            FP_PALM_CRADLE_WORLD_BASIS,
+            compute_hand_local_socket,
+            extract_right_arm_rotations_deg,
+        )
+
+        fp_eye_pos = Vector(FP_CAMERA_PRESET["eye_location_m"])
+        fp_look_tgt = Vector(FP_CAMERA_PRESET["look_target_m"])
+        fp_lens_mm = float(FP_CAMERA_PRESET["lens_mm"])
+
+        hoodie_body_obj = next((o for o in outfit_groups.get("top", []) if o.name == "Outfit_Hoodie_Body"), None)
+
+        def _count_obb_clipping(
+            target_obj: Optional[bpy.types.Object],
+            center: Vector,
+            ax_x: Vector,
+            ax_y: Vector,
+            ax_z: Vector,
+            w: float,
+            h: float,
+            t: float,
+            pad: float = 0.00025,
+        ) -> int:
+            if target_obj is None:
+                return 0
+            deps_c = bpy.context.evaluated_depsgraph_get()
+            ev_c = target_obj.evaluated_get(deps_c)
+            me_c = ev_c.to_mesh()
+            mw_c = ev_c.matrix_world
+            cnt = 0
+            hx, hy, hz = w * 0.5 + pad, h * 0.5 + pad, t * 0.5 + pad
+            for vv in me_c.vertices:
+                rc = (mw_c @ vv.co) - center
+                if abs(rc.dot(ax_x)) < hx and abs(rc.dot(ax_y)) < hy and abs(rc.dot(ax_z)) < hz:
+                    cnt += 1
+            ev_c.to_mesh_clear()
+            return cnt
+
+        def _solve_palm_cradle_pose(
+            preset_key: str,
+            item_w: float,
+            item_h: float,
+            item_t: float,
+            up_tilt_x: float,
+            y_shift_from_mid: float,
+            x_shift_from_left_tips: float,
+            target_thumb_tip_y: float,
+            thumb_distal_curl_deg: float,
+        ) -> Tuple[Vector, Vector, Vector, Vector, Dict[str, Any]]:
+            """Solve unified Open-Palm Cradle pose matching `fp_ref_card.jpg` & `0fp_ref_phone.jpg` with 0% clipping!
+            - Right forearm & grey cuff enter diagonally from bottom-right; open palm faces player's eyes.
+            - Index/Middle/Ring wrap cleanly around LEFT edge (`-item_w/2`), Little supports bottom-left corner.
+            - Right Thumb is adducted tightly along RIGHT edge (`+item_w/2`, ~1.2 mm snug contact, zero outward splay!).
+            """
+            reset_rig_and_expressions(arm_obj, head_obj)
+            apply_sit_table_pose(arm_obj, phase_rad=0.0)
+            pbs = arm_obj.pose.bones
+
+            for bname in ("LeftUpperArm", "LeftLowerArm"):
+                wb = FP_PALM_CRADLE_WORLD_BASIS[bname]
+                _orient_bone_world(arm_obj, bname, Vector(wb["dir"]), Vector(wb["dorsal"]))
+
+            arm_basis = FP_GRIP_PRESETS[preset_key]["arm_world_basis"]
+            for bname in ("RightUpperArm", "RightLowerArm", "RightHand"):
+                wb = arm_basis[bname]
+                _orient_bone_world(arm_obj, bname, Vector(wb["dir"]), Vector(wb["dorsal"]))
+
+            finger_rots = FP_GRIP_PRESETS[preset_key]["bone_rotations_deg"]
+            for fn in ("Index", "Middle", "Ring", "Little"):
+                for ph in ("Proximal", "Intermediate"):
+                    bn = f"Right{fn}{ph}"
+                    rx, ry, rz = finger_rots[bn]
+                    pbs[bn].rotation_euler = Euler((math.radians(rx), math.radians(ry), math.radians(rz)), "XYZ")
+
+            # Temporarily move thumb slightly clear while measuring pure 4-finger/palm cradle frame
+            pbs["RightThumbProximal"].rotation_euler = Euler((math.radians(-6.0), 0.0, math.radians(-18.0)), "XYZ")
+            pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(thumb_distal_curl_deg), 0.0, 0.0), "XYZ")
+            bpy.context.view_layer.update()
+
+            hand_h = arm_obj.matrix_world @ pbs["RightHand"].head
+            hand_t = arm_obj.matrix_world @ pbs["RightHand"].tail
+            palm_mid = hand_h.lerp(hand_t, 0.68)
+
+            # Build clean upright item basis perpendicular to player's gaze (`fp_eye_pos`) with gentle ergonomic tilt
+            to_eye = (fp_eye_pos - palm_mid).normalized()
+            up_ref = Vector((up_tilt_x, -0.34, 0.94)).normalized()
+            ax_z = (to_eye - up_ref * (to_eye.dot(up_ref) * 0.88)).normalized()
+            ax_y = (up_ref - ax_z * up_ref.dot(ax_z)).normalized()
+            ax_x = ax_y.cross(ax_z).normalized()
+            if ax_x.x > 0.0:
+                ax_x = -ax_x
+                ax_z = ax_x.cross(ax_y).normalized()
+
+            # Compute left-edge fingertip anchor from Index, Middle, Ring tips so their rounded pads peek visibly on LEFT edge!
+            ix_b = arm_obj.matrix_world @ pbs["RightIndexProximal"].head
+            lt_b = arm_obj.matrix_world @ pbs["RightLittleProximal"].head
+            ix_t = arm_obj.matrix_world @ pbs["RightIndexIntermediate"].tail
+            md_t = arm_obj.matrix_world @ pbs["RightMiddleIntermediate"].tail
+            rg_t = arm_obj.matrix_world @ pbs["RightRingIntermediate"].tail
+            lt_t = arm_obj.matrix_world @ pbs["RightLittleIntermediate"].tail
+            left_tips_mid = (ix_t + md_t + rg_t) / 3.0
+            knuckle_mid = 0.5 * (ix_b + lt_b)
+
+            # Place left border (`-item_w/2`) right inside the curled Index/Middle/Ring fingertips so rounded bulbs wrap edge!
+            anchor_ref = knuckle_mid
+            left_tip_x = min((p - anchor_ref).dot(ax_x) for p in (ix_t, md_t, rg_t))
+            center_x = left_tip_x + item_w * 0.5 + x_shift_from_left_tips
+            center_y = ((left_tips_mid - anchor_ref).dot(ax_y) + (lt_t - anchor_ref).dot(ax_y)) * 0.5 + y_shift_from_mid
+            anchor_xy = anchor_ref + ax_x * center_x + ax_y * center_y
+
+            # Measure palm/back-of-fingers surface under inner footprint (excluding outer curled fingertips & thumb)
+            # so back of card/phone sits flush (`+0.8 mm`) on the open palm & curled finger shafts with 0 poke-through!
+            deps_0 = bpy.context.evaluated_depsgraph_get()
+            ev_0 = body_obj.evaluated_get(deps_0)
+            me_0 = ev_0.to_mesh()
+            mw_0 = ev_0.matrix_world
+
+            tp_h0 = arm_obj.matrix_world @ pbs["RightThumbProximal"].head
+            td_h0 = arm_obj.matrix_world @ pbs["RightThumbDistal"].head
+            td_t0 = arm_obj.matrix_world @ pbs["RightThumbDistal"].tail
+
+            def _dist_seg(pt: Vector, a: Vector, b: Vector) -> float:
+                ab = b - a
+                u = max(0.0, min(1.0, (pt - a).dot(ab) / max(1e-8, ab.length_squared)))
+                return (pt - (a + ab * u)).length
+
+            max_back_z = -1e9
+            for v in me_0.vertices:
+                wco = mw_0 @ v.co
+                # Ignore thumb distal/proximal shaft during back-palm depth query (thumb will be tucked cleanly alongside +X!)
+                if min(_dist_seg(wco, tp_h0, td_h0), _dist_seg(wco, td_h0, td_t0)) < 0.017:
+                    continue
+                rel = wco - anchor_xy
+                xp, yp, zp = rel.dot(ax_x), rel.dot(ax_y), rel.dot(ax_z)
+                if -item_w * 0.5 - 0.0004 <= xp <= item_w * 0.5 + 0.0004 and abs(yp) <= item_h * 0.5 + 0.0004 and abs(zp) < 0.06:
+                    max_back_z = max(max_back_z, zp)
+            ev_0.to_mesh_clear()
+
+            if max_back_z < -0.5:
+                max_back_z = 0.015
+            item_center = anchor_xy + ax_z * (max_back_z + item_t * 0.5 + 0.00085)
+
+            # Snug Right-Edge Thumb Optimizer: adduct RightThumbProximal (`rot_z` negative!) tightly alongside `+item_w/2`
+            # so thumb runs upward along the right border/bezel (1-2 mm flush contact, ZERO outward splay, ZERO screen block!)
+            best_score = 1e9
+            best_th = (-8.0, -24.0, thumb_distal_curl_deg)
+            best_gap_mm = 99.0
+
+            def _eval_thumb(tx_d: float, tz_d: float, tdx_d: float) -> Tuple[int, int, float, float, float]:
+                pbs["RightThumbProximal"].rotation_euler = Euler(
+                    (math.radians(tx_d), 0.0, math.radians(tz_d)), "XYZ"
+                )
+                pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(tdx_d), 0.0, 0.0), "XYZ")
+                bpy.context.view_layer.update()
+
+                deps_t = bpy.context.evaluated_depsgraph_get()
+                ev_t = body_obj.evaluated_get(deps_t)
+                me_t = ev_t.to_mesh()
+                mw_t = ev_t.matrix_world
+
+                tp_h = arm_obj.matrix_world @ pbs["RightThumbProximal"].head
+                td_h = arm_obj.matrix_world @ pbs["RightThumbDistal"].head
+                td_t = arm_obj.matrix_world @ pbs["RightThumbDistal"].tail
+                td_mid = td_h.lerp(td_t, 0.55)
+                tip_y = (td_t - item_center).dot(ax_y)
+                tip_z = (td_mid - item_center).dot(ax_z)
+
+                clip_t = 0
+                front_occl = 0
+                min_right_gap = 1e9
+                hx_p, hy_p, hz_p = item_w * 0.5 + 0.0005, item_h * 0.5 + 0.0005, item_t * 0.5 + 0.0005
+                for vv in me_t.vertices:
+                    wco = mw_t @ vv.co
+                    if min(_dist_seg(wco, tp_h, td_h), _dist_seg(wco, td_h, td_t)) < 0.0195:
+                        rc = wco - item_center
+                        xv, yv, zv = rc.dot(ax_x), rc.dot(ax_y), rc.dot(ax_z)
+                        if abs(xv) < hx_p and abs(yv) < hy_p and abs(zv) < hz_p:
+                            clip_t += 1
+                        # Penalize any thumb vertex covering the readable front face (`xv < item_w/2 - 1.5 mm` & `zv > 0`)
+                        if abs(yv) < item_h * 0.5 and zv > 0.0 and xv < item_w * 0.5 - 0.0015:
+                            front_occl += 1
+                        # Measure closest lateral clearance of distal thumb shaft to the right edge (`+item_w/2`)
+                        if _dist_seg(wco, td_h, td_t) < 0.0165 and abs(yv) <= item_h * 0.55:
+                            min_right_gap = min(min_right_gap, xv - item_w * 0.5)
+                ev_t.to_mesh_clear()
+                return clip_t, front_occl, min_right_gap, tip_y, tip_z
+
+            # Coarse grid across strictly adducted (`tz <= -6 deg`) thumb poses + gentle pitch/curl
+            for tz_try in (-42.0, -36.0, -30.0, -24.0, -18.0, -12.0, -6.0):
+                for tx_try in (-22.0, -14.0, -6.0, 2.0, 10.0, 18.0):
+                    c_t, f_o, rg, ty, tz_val = _eval_thumb(tx_try, tz_try, thumb_distal_curl_deg)
+                    # Target: 0 clip, 0 front occlusion, 1.0 mm right-edge hug, natural upper-right thumb height & plane!
+                    sc = (
+                        c_t * 100.0
+                        + f_o * 18.0
+                        + abs(rg - 0.0010) * 60.0
+                        + (0.0 if rg >= 0.0004 else (0.0004 - rg) * 400.0)
+                        + abs(ty - target_thumb_tip_y) * 6.0
+                        + abs(tz_val - 0.004) * 14.0
+                    )
+                    if sc < best_score:
+                        best_score = sc
+                        best_th = (tx_try, tz_try, thumb_distal_curl_deg)
+                        best_gap_mm = rg * 1000.0
+
+            # Fine local refinement (+/- 6 deg in 2 deg steps) around best adducted thumb pose
+            bx0, bz0, bdx0 = best_th
+            for dz in (-6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0):
+                for dx in (-6.0, -3.0, 0.0, 3.0, 6.0):
+                    for ddx in (-4.0, 0.0, 4.0):
+                        tx_c, tz_c, tdx_c = bx0 + dx, min(-4.0, bz0 + dz), bdx0 + ddx
+                        c_t, f_o, rg, ty, tz_val = _eval_thumb(tx_c, tz_c, tdx_c)
+                        sc = (
+                            c_t * 100.0
+                            + f_o * 18.0
+                            + abs(rg - 0.0010) * 60.0
+                            + (0.0 if rg >= 0.0004 else (0.0004 - rg) * 400.0)
+                            + abs(ty - target_thumb_tip_y) * 6.0
+                            + abs(tz_val - 0.004) * 14.0
+                        )
+                        if sc < best_score:
+                            best_score = sc
+                            best_th = (tx_c, tz_c, tdx_c)
+                            best_gap_mm = rg * 1000.0
+
+            # Apply winning snugly-tucked thumb pose!
+            pbs["RightThumbProximal"].rotation_euler = Euler(
+                (math.radians(best_th[0]), 0.0, math.radians(best_th[1])), "XYZ"
+            )
+            pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(best_th[2]), 0.0, 0.0), "XYZ")
+            bpy.context.view_layer.update()
+
+            # Final unfiltered safety guard across ALL `Char_Body` vertices: if any vertex still touches < 0.25 mm,
+            # lift item by tiny +0.4 mm steps along `+ax_z` until strictly 0 clipping vertices!
+            clip_all = _count_obb_clipping(body_obj, item_center, ax_x, ax_y, ax_z, item_w, item_h, item_t)
+            for _ in range(12):
+                if clip_all == 0:
+                    break
+                item_center = item_center + ax_z * 0.00045
+                clip_all = _count_obb_clipping(body_obj, item_center, ax_x, ax_y, ax_z, item_w, item_h, item_t)
+
+            cuff_clip = _count_obb_clipping(hoodie_body_obj, item_center, ax_x, ax_y, ax_z, item_w, item_h, item_t)
+
+            item_rot_mat = Matrix((ax_x, ax_y, ax_z)).transposed().to_4x4()
+            item_rot_mat.translation = item_center
+            socket_info = compute_hand_local_socket(arm_obj, item_rot_mat, "RightHand")
+            bone_rots_deg = extract_right_arm_rotations_deg(arm_obj)
+
+            audit = {
+                "preset": preset_key,
+                "clip_verts": int(clip_all),
+                "cuff_clip_verts": int(cuff_clip),
+                "thumb_rot_deg": (round(best_th[0], 2), round(best_th[1], 2), round(best_th[2], 2)),
+                "thumb_right_edge_gap_mm": round(best_gap_mm, 2),
+                "bone_rotations_deg": bone_rots_deg,
+                "socket_in_hand": socket_info,
+            }
+            return item_center, ax_x, ax_y, ax_z, audit
 
         for ho in local_head_parts:
             ho.hide_render = True
 
         # =====================================================================
-        # SHOT A: `fp_card_16x9` (1280x720) + `fp_card_side_check` (800x800)
+        # SHOT A: `fp_card_16x9` (1280x720) + `fp_card_palm_side` (800x800) – `fp_ref_card.jpg` Palm-Cradle!
         # =====================================================================
-        reset_rig_and_expressions(arm_obj, head_obj)
-        apply_sit_table_pose(arm_obj, phase_rad=0.0)
-        pbs = arm_obj.pose.bones
-
-        # Keep Left arm resting calmly out of frame on left lap so only Right hand enters cleanly from bottom-right!
-        _orient_bone_world(arm_obj, "LeftUpperArm", Vector((0.28, -0.10, -0.95)), Vector((0.86, -0.48, 0.16)))
-        _orient_bone_world(arm_obj, "LeftLowerArm", Vector((0.05, -0.82, -0.57)), Vector((0.65, 0.0, 0.76)))
-
-        # Right forearm & grey cuff enter diagonally from bottom-right (`u ~ 0.76..0.99, v ~ 0.00..0.24`) up-left:
-        # Orthogonal radial-toward-player orientation (`-X_local = Z x Y -> (+0.02, +0.76, +0.65)`) places the Right Thumb
-        # naturally `+3 cm` on the PLAYER-FACING front side of the card while all 4 fingers (`Index..Little`) curl
-        # horizontally leftward BEHIND the back of the card (`target_lookdev.jpg` 1:1, 0 deg wrist twist!)
-        _orient_bone_world(arm_obj, "RightUpperArm", Vector((-0.24, -0.78, -0.58)), Vector((-0.92, 0.06, 0.38)))
-        _orient_bone_world(arm_obj, "RightLowerArm", Vector((0.36, -0.87, 0.34)), Vector((-0.80, -0.44, 0.41)))
-        _orient_bone_world(arm_obj, "RightHand", Vector((0.66, -0.58, 0.48)), Vector((-0.72, -0.42, 0.55)))
-
-        # ~32-48 deg curl brings the 4 fingers leftward (`+X_world`) smoothly supporting the BACK (`-card_z_front`) of the card!
-        pbs["RightIndexProximal"].rotation_euler = Euler((math.radians(-24.0), 0.0, 0.0), "XYZ")
-        pbs["RightIndexIntermediate"].rotation_euler = Euler((math.radians(-30.0), 0.0, 0.0), "XYZ")
-        pbs["RightMiddleProximal"].rotation_euler = Euler((math.radians(-28.0), 0.0, 0.0), "XYZ")
-        pbs["RightMiddleIntermediate"].rotation_euler = Euler((math.radians(-34.0), 0.0, 0.0), "XYZ")
-        pbs["RightRingProximal"].rotation_euler = Euler((math.radians(-32.0), 0.0, 0.0), "XYZ")
-        pbs["RightRingIntermediate"].rotation_euler = Euler((math.radians(-38.0), 0.0, 0.0), "XYZ")
-        pbs["RightLittleProximal"].rotation_euler = Euler((math.radians(-36.0), 0.0, 0.0), "XYZ")
-        pbs["RightLittleIntermediate"].rotation_euler = Euler((math.radians(-42.0), 0.0, 0.0), "XYZ")
-
         card_w, card_h, card_t = 0.063, 0.088, 0.0012
-
-        # Calibrate Right Thumb `(tx_deg, tz_deg)`: POSITIVE `rot_x` opens the opposed thumb onto `+c_z_front`
-        # (player-facing front-right margin of the card, `x_card = +0.0270 m` so both '1' and '2' of center '12' stay 100% uncovered!),
-        # while all 4 fingers (`Index..Little`) support `-c_z_front` (back of card) with 0 clipping vertices!
-        def _eval_fp_card_pinch(tx_deg: float, tz_deg: float):
-            pbs["RightThumbProximal"].rotation_euler = Euler(
-                (math.radians(tx_deg), 0.0, math.radians(tz_deg)), "XYZ"
-            )
-            pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(-24.0), 0.0, 0.0), "XYZ")
-            bpy.context.view_layer.update()
-
-            deps = bpy.context.evaluated_depsgraph_get()
-            ev_b = body_obj.evaluated_get(deps)
-            me_e = ev_b.to_mesh()
-            mw_b = ev_b.matrix_world
-
-            tp_h = arm_obj.matrix_world @ pbs["RightThumbProximal"].head
-            td_h = arm_obj.matrix_world @ pbs["RightThumbDistal"].head
-            td_t = arm_obj.matrix_world @ pbs["RightThumbDistal"].tail
-            td_p = td_h.lerp(td_t, 0.60)
-
-            # Precompute 4-finger bone segments (`Index..Little`) so we classify Thumb vs 4-Fingers with 100% precision
-            fg_segs = []
-            for fn in ("Index", "Middle", "Ring", "Little"):
-                for ph in ("Proximal", "Intermediate"):
-                    b_f = pbs[f"Right{fn}{ph}"]
-                    fg_segs.append((arm_obj.matrix_world @ b_f.head, arm_obj.matrix_world @ b_f.tail))
-
-            # Upright Cabo card facing `fp_eye_pos` with subtle ~9 deg leftward ergonomic tilt (`target_lookdev.jpg`!)
-            up_card_ref = Vector((0.16, -0.34, 0.93)).normalized()
-            to_eye = (fp_eye_pos - td_p).normalized()
-            c_z_front = (to_eye - up_card_ref * (to_eye.dot(up_card_ref) * 0.85)).normalized()
-            c_y_ax = (up_card_ref - c_z_front * up_card_ref.dot(c_z_front)).normalized()
-            c_x_right = c_y_ax.cross(c_z_front).normalized()
-            if c_x_right.x > 0.0:
-                c_x_right = -c_x_right
-                c_z_front = c_x_right.cross(c_y_ax).normalized()
-
-            # Anchor card XY so thumb pad (`td_p`) grips the outer right margin (`x_card = +0.0272 m, y_card = -0.002 m`),
-            # leaving Top-Left '12', BOTH digits of Giant Center '12', and Bottom-Right '12' 100% uncovered (`target_lookdev.jpg`!)
-            card_xy_origin = td_p - c_x_right * 0.0272 + c_y_ax * 0.002
-
-            def _seg_dist(pt: Vector, a: Vector, b: Vector) -> float:
-                ab = b - a
-                t = max(0.0, min(1.0, (pt - a).dot(ab) / max(1e-8, ab.length_squared)))
-                return (pt - (a + ab * t)).length
-
-            thumb_min_front = 1e9
-            finger_max_back = -1e9
-            for v in me_e.vertices:
-                wco = mw_b @ v.co
-                rel = wco - card_xy_origin
-                xc = rel.dot(c_x_right)
-                yc = rel.dot(c_y_ax)
-                zc = rel.dot(c_z_front)
-                if abs(xc) <= card_w * 0.5 + 0.0008 and abs(yc) <= card_h * 0.5 + 0.0008 and abs(zc) < 0.065:
-                    d_th = min(_seg_dist(wco, tp_h, td_h), _seg_dist(wco, td_h, td_t))
-                    d_fg = min(_seg_dist(wco, sa, sb) for sa, sb in fg_segs)
-                    if d_th <= d_fg:
-                        thumb_min_front = min(thumb_min_front, zc)
-                    else:
-                        finger_max_back = max(finger_max_back, zc)
-            ev_b.to_mesh_clear()
-            return td_p, card_xy_origin, c_x_right, c_y_ax, c_z_front, thumb_min_front, finger_max_back
-
-        target_span = card_t + 0.0010
-        best_c = None
-        best_err = 1e9
-        best_pair = (36.0, 6.0)
-        for tz_try in (-6.0, 2.0, 10.0, 18.0):
-            for tx_try in (12.0, 22.0, 32.0, 42.0, 52.0, 60.0):
-                rc = _eval_fp_card_pinch(tx_try, tz_try)
-                if rc[5] < 1e8 and rc[6] > -1e8:
-                    sp = rc[5] - rc[6]
-                    err = abs(sp - target_span) + (0.80 if sp < card_t + 0.0006 else 0.0)
-                    if err < best_err:
-                        best_err = err
-                        best_c = rc
-                        best_pair = (tx_try, tz_try)
-
-        tx_lo, tx_hi = best_pair[0] - 8.0, best_pair[0] + 8.0
-        for _ in range(7):
-            t_m1 = tx_lo + 0.382 * (tx_hi - tx_lo)
-            t_m2 = tx_lo + 0.618 * (tx_hi - tx_lo)
-            r1 = _eval_fp_card_pinch(t_m1, best_pair[1])
-            r2 = _eval_fp_card_pinch(t_m2, best_pair[1])
-            sp1 = r1[5] - r1[6]
-            sp2 = r2[5] - r2[6]
-            e1 = abs(sp1 - target_span) + (0.80 if sp1 < card_t + 0.0006 else 0.0)
-            e2 = abs(sp2 - target_span) + (0.80 if sp2 < card_t + 0.0006 else 0.0)
-            if e1 <= e2:
-                tx_hi = t_m2
-                if e1 < best_err:
-                    best_err, best_c, best_pair = e1, r1, (t_m1, best_pair[1])
-            else:
-                tx_lo = t_m1
-                if e2 < best_err:
-                    best_err, best_c, best_pair = e2, r2, (t_m2, best_pair[1])
-
-        best_c = _eval_fp_card_pinch(best_pair[0], best_pair[1])
-        td_p, card_xy_origin, card_x_ax, card_y_ax, card_z_front, th_min_f, fg_max_b = best_c
-        # Place card right in front of the supporting back fingers (`fg_max_b + 0.5*card_t + 0.45 mm`),
-        # or centered in the pinch gap when `th_min_f - fg_max_b` is tight, guaranteeing 0% clipping on BOTH faces!
-        if th_min_f - fg_max_b >= card_t + 0.0008:
-            mid_z_off = max(fg_max_b + 0.5 * card_t + 0.00045, th_min_f - 0.5 * card_t - 0.00065)
-        else:
-            mid_z_off = 0.5 * (th_min_f + fg_max_b)
-        card_center = card_xy_origin + card_z_front * mid_z_off
-        pinch_plane_pt = card_center + card_x_ax * 0.0272 - card_y_ax * 0.002
-
-        # Unfiltered full-mesh clipping count check against the 3D card volume!
-        deps_v = bpy.context.evaluated_depsgraph_get()
-        ev_bv = body_obj.evaluated_get(deps_v)
-        me_ev = ev_bv.to_mesh()
-        mw_bv = ev_bv.matrix_world
-        card_clip_verts = 0
-        for vv in me_ev.vertices:
-            rc_v = (mw_bv @ vv.co) - card_center
-            if (
-                abs(rc_v.dot(card_x_ax)) < card_w * 0.5 + 0.0002
-                and abs(rc_v.dot(card_y_ax)) < card_h * 0.5 + 0.0002
-                and abs(rc_v.dot(card_z_front)) < card_t * 0.5 + 0.0002
-            ):
-                card_clip_verts += 1
-        ev_bv.to_mesh_clear()
-        print(
-            f"FP_CARD_PINCH_AUDIT: tx={best_pair[0]:.2f} tz={best_pair[1]:.2f} "
-            f"span_mm={(th_min_f - fg_max_b)*1000.0:.2f} front_clr_mm={(th_min_f - mid_z_off - 0.5*card_t)*1000.0:.2f} "
-            f"back_clr_mm={(mid_z_off - 0.5*card_t - fg_max_b)*1000.0:.2f} card_clip_verts={card_clip_verts}"
+        card_center, card_x_ax, card_y_ax, card_z_front, card_audit = _solve_palm_cradle_pose(
+            preset_key="palm_cradle_card",
+            item_w=card_w,
+            item_h=card_h,
+            item_t=card_t,
+            up_tilt_x=0.07,
+            y_shift_from_mid=0.011,
+            x_shift_from_left_tips=0.0105,
+            target_thumb_tip_y=0.026,
+            thumb_distal_curl_deg=-12.0,
         )
+        print("FP_PALM_CRADLE_CARD_AUDIT:", card_audit)
 
         img_card = _create_cabo_card_12_image()
         temp_imgs.append(img_card)
@@ -978,129 +1092,49 @@ def render_first_person_lookdev(
         obj_card.matrix_world = rot_card
         bpy.context.view_layer.update()
 
-        # Render 1: `fp_card_16x9.png` (`1280x720`, FOV ~68 deg)
+        # Render 1: `fp_card_16x9.png` (`1280x720`, FOV ~65.5 deg)
         scene.render.resolution_x = 1280
         scene.render.resolution_y = 720
         cam_obj.location = fp_eye_pos
-        cam_obj.data.lens = 26.8
+        cam_obj.data.lens = fp_lens_mm
         _aim_object_at(cam_obj, fp_look_tgt)
         out_fp_card = os.path.join(renders_dir, f"{prefix}_fp_card_16x9.png")
         scene.render.filepath = out_fp_card
         bpy.ops.render.render(write_still=True)
         outputs["fp_card_16x9"] = out_fp_card
 
-        # Render 1b: `fp_card_side_check.png` (`800x800` edge-on clipping proof of this EXACT 1st-person card grip!)
+        # Render 1b: `fp_card_palm_side.png` (`800x800` oblique/side proof of 0% clipping of card in palm & fingers!)
         scene.render.resolution_x = 800
         scene.render.resolution_y = 800
-        side_tgt = pinch_plane_pt + card_y_ax * 0.004
-        # Shoot edge-on from the top-right (`+card_x_ax` + slight `+card_y_ax`) so thumb pad (left) & index/middle (right) sandwich the card!
-        cam_side_pos = side_tgt + (card_x_ax * 0.93 + card_y_ax * 0.30 + card_z_front * 0.14).normalized() * 0.34
+        side_tgt = card_center - card_y_ax * 0.004
+        cam_side_pos = side_tgt + (-card_x_ax * 0.78 + card_y_ax * 0.34 + card_z_front * 0.52).normalized() * 0.34
         cam_obj.location = cam_side_pos
-        cam_obj.data.lens = 80.0
+        cam_obj.data.lens = 75.0
         _aim_object_at(cam_obj, side_tgt)
-        out_fp_side = os.path.join(renders_dir, f"{prefix}_fp_card_side_check.png")
+        out_fp_side = os.path.join(renders_dir, f"{prefix}_fp_card_palm_side.png")
         scene.render.filepath = out_fp_side
         bpy.ops.render.render(write_still=True)
+        outputs["fp_card_palm_side"] = out_fp_side
         outputs["fp_card_side_check"] = out_fp_side
 
-        # Hide card before rendering smartphone shot
         obj_card.hide_render = True
 
         # =====================================================================
-        # SHOT B: `fp_phone_16x9.png` (1280x720) – Smartphone in Right Palm
+        # SHOT B: `fp_phone_16x9.png` (1280x720) – `0fp_ref_phone.jpg` Palm-Cradle!
         # =====================================================================
-        reset_rig_and_expressions(arm_obj, head_obj)
-        apply_sit_table_pose(arm_obj, phase_rad=0.0)
-        pbs = arm_obj.pose.bones
-
-        _orient_bone_world(arm_obj, "LeftUpperArm", Vector((0.28, -0.10, -0.95)), Vector((0.86, -0.48, 0.16)))
-        _orient_bone_world(arm_obj, "LeftLowerArm", Vector((0.05, -0.82, -0.57)), Vector((0.65, 0.0, 0.76)))
-
-        # Right forearm & grey cuff enter from bottom-right (`v ~ 0.00..0.18`); upward-cupped palm cradles the phone
-        # so the ENTIRE 74x152 mm smartphone (status bar + 3x3 icons + bottom dock) sits cleanly inside the 16:9 frame!
-        _orient_bone_world(arm_obj, "RightUpperArm", Vector((-0.24, -0.78, -0.58)), Vector((-0.92, 0.08, 0.38)))
-        _orient_bone_world(arm_obj, "RightLowerArm", Vector((0.36, -0.84, 0.40)), Vector((-0.52, -0.68, -0.51)))
-        _orient_bone_world(arm_obj, "RightHand", Vector((0.52, -0.46, 0.72)), Vector((-0.28, -0.78, -0.56)))
-
-        # 4 fingers wrap smoothly around the back & LEFT bezel of the smartphone (tips hug side edge, zero screen occlusion!)
-        pbs["RightIndexProximal"].rotation_euler = Euler((math.radians(-22.0), 0.0, 0.0), "XYZ")
-        pbs["RightIndexIntermediate"].rotation_euler = Euler((math.radians(-46.0), 0.0, 0.0), "XYZ")
-        pbs["RightMiddleProximal"].rotation_euler = Euler((math.radians(-26.0), 0.0, 0.0), "XYZ")
-        pbs["RightMiddleIntermediate"].rotation_euler = Euler((math.radians(-50.0), 0.0, 0.0), "XYZ")
-        pbs["RightRingProximal"].rotation_euler = Euler((math.radians(-30.0), 0.0, 0.0), "XYZ")
-        pbs["RightRingIntermediate"].rotation_euler = Euler((math.radians(-54.0), 0.0, 0.0), "XYZ")
-        pbs["RightLittleProximal"].rotation_euler = Euler((math.radians(-36.0), 0.0, 0.0), "XYZ")
-        pbs["RightLittleIntermediate"].rotation_euler = Euler((math.radians(-56.0), 0.0, 0.0), "XYZ")
-
-        # Right Thumb poised naturally along the lower-right edge/bezel, ready to tap without blocking the screen or clipping!
-        pbs["RightThumbProximal"].rotation_euler = Euler((math.radians(-6.0), 0.0, math.radians(10.0)), "XYZ")
-        pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(-18.0), 0.0, 0.0), "XYZ")
-        bpy.context.view_layer.update()
-
         phone_w, phone_h, phone_t = 0.074, 0.152, 0.009
-        deps_p = bpy.context.evaluated_depsgraph_get()
-        ev_bp = body_obj.evaluated_get(deps_p)
-        me_ep = ev_bp.to_mesh()
-        mw_bp = ev_bp.matrix_world
-
-        hand_h = arm_obj.matrix_world @ pbs["RightHand"].head
-        hand_t = arm_obj.matrix_world @ pbs["RightHand"].tail
-        palm_mid = hand_h.lerp(hand_t, 0.72)
-
-        ix_b_p = arm_obj.matrix_world @ pbs["RightIndexProximal"].head
-        lt_b_p = arm_obj.matrix_world @ pbs["RightLittleProximal"].head
-        # Phone vertical axis (`0.152 m`) rises perpendicular to view ray with subtle ~7 deg ergonomic tilt
-        to_eye_p = (fp_eye_pos - palm_mid).normalized()
-        up_phone_raw = Vector((0.12, -0.34, 0.93)).normalized()
-        phone_z_front = (to_eye_p - up_phone_raw * (to_eye_p.dot(up_phone_raw) * 0.85)).normalized()
-        phone_y_ax = (up_phone_raw - phone_z_front * up_phone_raw.dot(phone_z_front)).normalized()
-        phone_x_ax = phone_y_ax.cross(phone_z_front).normalized()
-        if phone_x_ax.x > 0.0:
-            phone_x_ax = -phone_x_ax
-            phone_z_front = phone_x_ax.cross(phone_y_ax).normalized()
-
-        # Find frontmost (`+phone_z_front`) palm/finger vertex under the phone footprint so back of phone rests flush
-        # against the palm & supporting fingers with ZERO skin poke-through onto the screen or chassis!
-        anchor_xy = 0.5 * (ix_b_p + lt_b_p) + phone_y_ax * 0.032 - phone_x_ax * 0.005
-        max_palm_z = -1e9
-        for v in me_ep.vertices:
-            wco = mw_bp @ v.co
-            rel_p = wco - anchor_xy
-            xp = rel_p.dot(phone_x_ax)
-            yp = rel_p.dot(phone_y_ax)
-            zp = rel_p.dot(phone_z_front)
-            # Exclude outer thumb tip (`xp > 0.029`) & wrapped left fingertips (`xp < -0.032`) which hug the side bezels!
-            if -0.031 <= xp <= 0.028 and -0.075 <= yp <= 0.075 and abs(zp) < 0.055:
-                max_palm_z = max(max_palm_z, zp)
-        ev_bp.to_mesh_clear()
-
-        if max_palm_z < -0.5:
-            max_palm_z = 0.018
-        phone_center = anchor_xy + phone_z_front * (max_palm_z + phone_t * 0.5 + 0.0010)
-
-        # Guarantee Right Thumb hugs gently alongside the lower-right bezel (`xp > +0.0375` or `zp > +0.0048`) with 0.0 mm clipping!
-        for open_deg in (-4.0, -1.0, 2.0, 5.0, 8.0, 12.0, 16.0):
-            pbs["RightThumbProximal"].rotation_euler = Euler((math.radians(-10.0), 0.0, math.radians(open_deg)), "XYZ")
-            pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(-22.0), 0.0, 0.0), "XYZ")
-            bpy.context.view_layer.update()
-            deps_chk = bpy.context.evaluated_depsgraph_get()
-            ev_chk = body_obj.evaluated_get(deps_chk)
-            me_chk = ev_chk.to_mesh()
-            td_hp = arm_obj.matrix_world @ pbs["RightThumbDistal"].head
-            td_tp = arm_obj.matrix_world @ pbs["RightThumbDistal"].tail
-            thumb_overlap = 0.0
-            for v in me_chk.vertices:
-                wco = mw_bp @ v.co
-                if min((wco - td_hp).length, (wco - td_tp).length) < 0.022:
-                    rel_c = wco - phone_center
-                    ox = (phone_w * 0.5 + 0.0006) - abs(rel_c.dot(phone_x_ax))
-                    oy = (phone_h * 0.5 + 0.0006) - abs(rel_c.dot(phone_y_ax))
-                    oz = (phone_t * 0.5 + 0.0006) - abs(rel_c.dot(phone_z_front))
-                    if ox > 0.0 and oy > 0.0 and oz > 0.0:
-                        thumb_overlap = max(thumb_overlap, min(ox, oz))
-            ev_chk.to_mesh_clear()
-            if thumb_overlap <= 0.0:
-                break
+        phone_center, phone_x_ax, phone_y_ax, phone_z_front, phone_audit = _solve_palm_cradle_pose(
+            preset_key="palm_cradle_phone",
+            item_w=phone_w,
+            item_h=phone_h,
+            item_t=phone_t,
+            up_tilt_x=0.06,
+            y_shift_from_mid=0.022,
+            x_shift_from_left_tips=0.0095,
+            target_thumb_tip_y=0.020,
+            thumb_distal_curl_deg=-14.0,
+        )
+        print("FP_PALM_CRADLE_PHONE_AUDIT:", phone_audit)
 
         img_phone = _create_smartphone_ui_image()
         temp_imgs.append(img_phone)
@@ -1128,12 +1162,13 @@ def render_first_person_lookdev(
         scene.render.resolution_x = 1280
         scene.render.resolution_y = 720
         cam_obj.location = fp_eye_pos
-        cam_obj.data.lens = 26.8
+        cam_obj.data.lens = fp_lens_mm
         _aim_object_at(cam_obj, fp_look_tgt)
         out_fp_phone = os.path.join(renders_dir, f"{prefix}_fp_phone_16x9.png")
         scene.render.filepath = out_fp_phone
         bpy.ops.render.render(write_still=True)
         outputs["fp_phone_16x9"] = out_fp_phone
+        outputs["fp_audits"] = {"card": card_audit, "phone": phone_audit}
 
     finally:
         if fp_arm_mask is not None and fp_arm_mask.name in body_obj.modifiers:
