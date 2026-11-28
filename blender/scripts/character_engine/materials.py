@@ -1,8 +1,8 @@
-"""PBR Vinyl Toy / Soft Clay materials for Blender 5.3 (Principled BSDF)."""
+"""PBR Vinyl Toy / Soft Clay & Fabric materials for Blender 5.3 (Principled BSDF)."""
 
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 import bpy
-from .config import CharacterSpec
+from .config import CharacterSpec, OutfitSpec
 
 
 def _channel_srgb_to_linear(c: float) -> float:
@@ -39,6 +39,27 @@ def _get_or_reset_material(name: str) -> Tuple[bpy.types.Material, bpy.types.Nod
     return mat, bsdf
 
 
+def _make_pbr_mat(
+    name: str,
+    srgb: Tuple[float, float, float],
+    roughness: float,
+    spec_ior: float = 0.38,
+    sheen_weight: float = 0.0,
+    sheen_roughness: float = 0.55,
+) -> bpy.types.Material:
+    mat, bsdf = _get_or_reset_material(name)
+    lin = srgb_to_linear(srgb)
+    bsdf.inputs["Base Color"].default_value = lin
+    bsdf.inputs["Metallic"].default_value = 0.0
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Specular IOR Level"].default_value = spec_ior
+    if sheen_weight > 0.0:
+        bsdf.inputs["Sheen Weight"].default_value = sheen_weight
+        bsdf.inputs["Sheen Roughness"].default_value = sheen_roughness
+    mat.diffuse_color = lin
+    return mat
+
+
 def build_character_materials(spec: CharacterSpec) -> Dict[str, bpy.types.Material]:
     """Create or update all base character PBR materials verified for Blender 5.3."""
     materials: Dict[str, bpy.types.Material] = {}
@@ -56,39 +77,56 @@ def build_character_materials(spec: CharacterSpec) -> Dict[str, bpy.types.Materi
     materials["Mat_Skin"] = mat_skin
 
     # 2. Mat_EyeWhite - Glossy warm-white sclera for lively catchlights
-    mat_eye_w, bsdf_eye_w = _get_or_reset_material("Mat_EyeWhite")
-    bsdf_eye_w.inputs["Base Color"].default_value = srgb_to_linear(spec.eye_white_srgb)
-    bsdf_eye_w.inputs["Metallic"].default_value = 0.0
-    bsdf_eye_w.inputs["Roughness"].default_value = 0.12
-    bsdf_eye_w.inputs["Specular IOR Level"].default_value = 0.50
-    mat_eye_w.diffuse_color = srgb_to_linear(spec.eye_white_srgb)
-    materials["Mat_EyeWhite"] = mat_eye_w
+    materials["Mat_EyeWhite"] = _make_pbr_mat("Mat_EyeWhite", spec.eye_white_srgb, roughness=0.12, spec_ior=0.50)
 
     # 3. Mat_EyePupil - Deep glossy dark espresso-black pupil/iris
-    mat_pupil, bsdf_pupil = _get_or_reset_material("Mat_EyePupil")
-    bsdf_pupil.inputs["Base Color"].default_value = srgb_to_linear(spec.eye_pupil_srgb)
-    bsdf_pupil.inputs["Metallic"].default_value = 0.0
-    bsdf_pupil.inputs["Roughness"].default_value = 0.08
-    bsdf_pupil.inputs["Specular IOR Level"].default_value = 0.55
-    mat_pupil.diffuse_color = srgb_to_linear(spec.eye_pupil_srgb)
-    materials["Mat_EyePupil"] = mat_pupil
+    materials["Mat_EyePupil"] = _make_pbr_mat("Mat_EyePupil", spec.eye_pupil_srgb, roughness=0.08, spec_ior=0.55)
 
     # 4. Mat_Brow - Soft matte dark brown eyebrow clay
-    mat_brow, bsdf_brow = _get_or_reset_material("Mat_Brow")
-    bsdf_brow.inputs["Base Color"].default_value = srgb_to_linear(spec.brow_srgb)
-    bsdf_brow.inputs["Metallic"].default_value = 0.0
-    bsdf_brow.inputs["Roughness"].default_value = 0.65
-    bsdf_brow.inputs["Specular IOR Level"].default_value = 0.38
-    mat_brow.diffuse_color = srgb_to_linear(spec.brow_srgb)
-    materials["Mat_Brow"] = mat_brow
+    materials["Mat_Brow"] = _make_pbr_mat("Mat_Brow", spec.brow_srgb, roughness=0.65, spec_ior=0.38)
 
     # 5. Mat_MouthInner - Subtle dark warm interior for clean mouth readability
-    mat_mouth, bsdf_mouth = _get_or_reset_material("Mat_MouthInner")
-    bsdf_mouth.inputs["Base Color"].default_value = srgb_to_linear(spec.mouth_inner_srgb)
-    bsdf_mouth.inputs["Metallic"].default_value = 0.0
-    bsdf_mouth.inputs["Roughness"].default_value = 0.68
-    bsdf_mouth.inputs["Specular IOR Level"].default_value = 0.35
-    mat_mouth.diffuse_color = srgb_to_linear(spec.mouth_inner_srgb)
-    materials["Mat_MouthInner"] = mat_mouth
+    materials["Mat_MouthInner"] = _make_pbr_mat("Mat_MouthInner", spec.mouth_inner_srgb, roughness=0.68, spec_ior=0.35)
+
+    return materials
+
+
+def build_wardrobe_materials(
+    outfit: Optional[OutfitSpec] = None,
+    materials: Optional[Dict[str, bpy.types.Material]] = None,
+) -> Dict[str, bpy.types.Material]:
+    """Create or update all modular wardrobe PBR materials for Blender 5.3."""
+    if outfit is None:
+        outfit = OutfitSpec()
+    if materials is None:
+        materials = {}
+
+    materials["Mat_Hoodie"] = _make_pbr_mat(
+        "Mat_Hoodie", outfit.hoodie_srgb, roughness=0.80, spec_ior=0.35, sheen_weight=0.30, sheen_roughness=0.55
+    )
+    materials["Mat_HoodieDrawstring"] = _make_pbr_mat(
+        "Mat_HoodieDrawstring", outfit.hoodie_drawstring_srgb, roughness=0.72, spec_ior=0.36, sheen_weight=0.20
+    )
+    materials["Mat_Sweatpants"] = _make_pbr_mat(
+        "Mat_Sweatpants", outfit.sweatpants_srgb, roughness=0.82, spec_ior=0.32, sheen_weight=0.28, sheen_roughness=0.58
+    )
+    materials["Mat_CapFront"] = _make_pbr_mat(
+        "Mat_CapFront", outfit.cap_front_srgb, roughness=0.74, spec_ior=0.36, sheen_weight=0.22
+    )
+    materials["Mat_CapDark"] = _make_pbr_mat(
+        "Mat_CapDark", outfit.cap_dark_srgb, roughness=0.75, spec_ior=0.36, sheen_weight=0.22
+    )
+    materials["Mat_Hair"] = _make_pbr_mat(
+        "Mat_Hair", outfit.hair_srgb, roughness=0.68, spec_ior=0.36
+    )
+    materials["Mat_SneakerUpper"] = _make_pbr_mat(
+        "Mat_SneakerUpper", outfit.sneaker_upper_srgb, roughness=0.72, spec_ior=0.36, sheen_weight=0.20
+    )
+    materials["Mat_SneakerSole"] = _make_pbr_mat(
+        "Mat_SneakerSole", outfit.sneaker_sole_srgb, roughness=0.58, spec_ior=0.42
+    )
+    materials["Mat_Socks"] = _make_pbr_mat(
+        "Mat_Socks", outfit.socks_srgb, roughness=0.78, spec_ior=0.34, sheen_weight=0.25
+    )
 
     return materials

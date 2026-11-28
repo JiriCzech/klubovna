@@ -122,3 +122,33 @@ class CharacterSpec:
     @property
     def head_ratio(self) -> float:
         return self.total_height / self.head_height
+
+
+@dataclass
+class OutfitSpec:
+    """Modular wardrobe slot IDs and sRGB colors aligned with Godot CharacterAppearance."""
+
+    preset_name: str = "preset_grey_hoodie"
+
+    # Slot IDs (aligned 1:1 with Godot CharacterAppearance resource fields)
+    hair_id: str = "hair_short_cap"
+    hat_id: str = "cap_classic"
+    hoodie_id: str = "hoodie_basic"
+    bottoms_id: str = "sweatpants_relaxed"
+    shoes_id: str = "sneakers_chunky"
+
+    # sRGB colors calibrated to character_turnaround_ref.webp, target_lookdev.jpg & preset_grey_hoodie.tres
+    hoodie_srgb: Tuple[float, float, float] = (0.34, 0.37, 0.42)
+    hoodie_drawstring_srgb: Tuple[float, float, float] = (0.64, 0.65, 0.66)
+    sweatpants_srgb: Tuple[float, float, float] = (0.21, 0.21, 0.22)
+    cap_front_srgb: Tuple[float, float, float] = (0.85, 0.84, 0.80)
+    cap_dark_srgb: Tuple[float, float, float] = (0.27, 0.29, 0.33)
+    hair_srgb: Tuple[float, float, float] = (0.35, 0.22, 0.14)
+    sneaker_upper_srgb: Tuple[float, float, float] = (0.37, 0.38, 0.39)
+    sneaker_sole_srgb: Tuple[float, float, float] = (0.84, 0.82, 0.76)
+    socks_srgb: Tuple[float, float, float] = (0.78, 0.77, 0.73)
+
+    # Subdivision levels for wardrobe meshes
+    subd_viewport: int = 2
+    subd_render: int = 2
+

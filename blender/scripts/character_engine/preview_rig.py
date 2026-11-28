@@ -186,6 +186,8 @@ def render_turnaround_sheet(
     renders_dir: str,
     prefix: str = "char_base_v1",
     tile_size: int = 800,
+    face_target_z: float = 1.38,
+    face_dist: float = 1.05,
 ) -> Dict[str, str]:
     """Render front, three_quarter, side, face_closeup (800x800) + 1600x1600 contact sheet."""
     os.makedirs(renders_dir, exist_ok=True)
@@ -207,8 +209,7 @@ def render_turnaround_sheet(
     body_dist = 3.70
     tq_rad = math.radians(34.0)
 
-    face_target = Vector((0.0, -0.02, 1.38))
-    face_dist = 1.05
+    face_target = Vector((0.0, -0.02, face_target_z))
     face_rad = math.radians(14.0)
 
     views: List[Tuple[str, Vector, Vector, float]] = [
@@ -222,7 +223,7 @@ def render_turnaround_sheet(
         ("side", Vector((body_dist, 0.0, 0.84)), body_target, 70.0),
         (
             "face_closeup",
-            Vector((math.sin(face_rad) * face_dist, -math.cos(face_rad) * face_dist, 1.40)),
+            Vector((math.sin(face_rad) * face_dist, -math.cos(face_rad) * face_dist, face_target_z + 0.02)),
             face_target,
             80.0,
         ),
