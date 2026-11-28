@@ -304,6 +304,275 @@ def render_v1c_qa_sheet(
     return outputs
 
 
+def render_v1f_qa_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    body_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1f",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render dedicated 4-view v1f Armpit LBS & Readable Card-Pinch QA sheet:
+    1. `walk_armpit_closeup`: tight 3/4 front-armpit closeup at peak Left arm backswing in `Walk_Loop` under Godot LBS
+    2. `sit_flank_regression`: tight 3/4 `Sit_Table` flank & armpit regression test (zero dent return!)
+    3. `card_pinch_front`: readable 1st-person Cabo card view from the thumb side (matching `target_lookdev.jpg`!)
+    4. `card_pinch_side`: crisp edge-on profile view proving clean thumb-vs-index/middle pinch with zero clipping!
+    """
+    import bmesh
+    from mathutils import Euler, Matrix
+    from character_engine.materials import _make_pbr_mat
+
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    # Enforce Godot 4 Linear Blend Skinning parity (`use_deform_preserve_volume = False` on all Armature modifiers!)
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 70.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    az_3q = math.radians(36.0)
+
+    # 1. `walk_armpit_closeup`: Peak Left-arm backswing (`phase_rad = 0.0`, `Left arm_cp = -1`) tight 3/4 closeup
+    #    directly on the front-left armpit & chest transition under LBS!
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    az_wa = math.radians(34.0)
+    wa_dist = 1.24
+    wa_tgt = Vector((0.12, -0.02, 0.99))
+    _shoot(
+        "walk_armpit_closeup",
+        Vector((wa_tgt.x + math.sin(az_wa) * wa_dist, wa_tgt.y - math.cos(az_wa) * wa_dist, 1.04)),
+        wa_tgt,
+        78.0,
+    )
+
+    # 2. `sit_flank_regression`: Exact 1:1 regression closeup on `Sit_Table` flank, armpit, pocket & wrists!
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_fl = math.radians(38.0)
+    fl_dist = 1.32
+    fl_tgt = Vector((0.03, -0.11, 0.70))
+    _shoot(
+        "sit_flank_regression",
+        Vector((0.03 + math.sin(az_fl) * fl_dist, -0.11 - math.cos(az_fl) * fl_dist, 0.77)),
+        fl_tgt,
+        75.0,
+    )
+
+    # 3 & 4. `card_pinch_front` & `card_pinch_side`:
+    #    Pose Right hand raised cleanly forward-outward (matching 1st-person Cabo hand in `target_lookdev.jpg`),
+    #    with a temporary `0.063 x 0.088 m` card pinched cleanly between thumb pad & index/middle pads!
+    #    Cleaned up immediately in `finally:` -> ZERO trace in `.blend` or `.glb`!
+    temp_card_obj = None
+    temp_card_mesh = None
+    temp_card_mat = None
+    try:
+        reset_rig_and_expressions(arm_obj, head_obj)
+        apply_idle_stand_pose(arm_obj, phase_rad=0.0, blink_w=0.0)
+
+        # Raise Right arm out into wide-open front-right studio space so the THUMB-PAD face (`-pinch_nrm`)
+        # of the pinched Cabo card catches the warm studio Key light cleanly — 100% unobstructed by torso!
+        _orient_bone_world(arm_obj, "RightUpperArm", Vector((-0.52, -0.45, -0.73)), Vector((-0.72, -0.55, 0.42)))
+        _orient_bone_world(arm_obj, "RightLowerArm", Vector((-0.18, -0.78, 0.60)), Vector((-0.42, -0.68, -0.60)))
+        _orient_bone_world(arm_obj, "RightHand",     Vector((-0.06, -0.50, 0.86)), Vector((-0.34, -0.82, -0.46)))
+
+        pbs = arm_obj.pose.bones
+        # Index & Middle gently curled so their distal pads press cleanly against the back (+pinch_nrm) face
+        # well clear of the lower card edge; Ring & Little tuck comfortably lower!
+        pbs["RightIndexProximal"].rotation_euler = Euler((math.radians(-30.0), 0.0, 0.0), "XYZ")
+        pbs["RightIndexIntermediate"].rotation_euler = Euler((math.radians(-36.0), 0.0, 0.0), "XYZ")
+        pbs["RightMiddleProximal"].rotation_euler = Euler((math.radians(-34.0), 0.0, 0.0), "XYZ")
+        pbs["RightMiddleIntermediate"].rotation_euler = Euler((math.radians(-40.0), 0.0, 0.0), "XYZ")
+        pbs["RightRingProximal"].rotation_euler = Euler((math.radians(-54.0), 0.0, 0.0), "XYZ")
+        pbs["RightRingIntermediate"].rotation_euler = Euler((math.radians(-60.0), 0.0, 0.0), "XYZ")
+        pbs["RightLittleProximal"].rotation_euler = Euler((math.radians(-60.0), 0.0, 0.0), "XYZ")
+        pbs["RightLittleIntermediate"].rotation_euler = Euler((math.radians(-66.0), 0.0, 0.0), "XYZ")
+
+        def _measure_pinch(tx_deg: float, tz_deg: float, tdx_deg: float):
+            pbs["RightThumbProximal"].rotation_euler = Euler(
+                (math.radians(tx_deg), 0.0, math.radians(tz_deg)), "XYZ"
+            )
+            pbs["RightThumbDistal"].rotation_euler = Euler((math.radians(tdx_deg), 0.0, 0.0), "XYZ")
+            bpy.context.view_layer.update()
+
+            deps = bpy.context.evaluated_depsgraph_get()
+            ev_b = body_obj.evaluated_get(deps)
+            me_e = ev_b.to_mesh()
+            mw_b = ev_b.matrix_world
+
+            td_h = arm_obj.matrix_world @ pbs["RightThumbDistal"].head
+            td_t = arm_obj.matrix_world @ pbs["RightThumbDistal"].tail
+            td_p = td_h.lerp(td_t, 0.65)
+
+            ix_h = arm_obj.matrix_world @ pbs["RightIndexIntermediate"].head
+            ix_t = arm_obj.matrix_world @ pbs["RightIndexIntermediate"].tail
+            md_h = arm_obj.matrix_world @ pbs["RightMiddleIntermediate"].head
+            md_t = arm_obj.matrix_world @ pbs["RightMiddleIntermediate"].tail
+            fg_p = 0.68 * ix_h.lerp(ix_t, 0.78) + 0.32 * md_h.lerp(md_t, 0.74)
+
+            p_vec = fg_p - td_p
+            p_nrm = p_vec.normalized() if p_vec.length > 1e-5 else Vector((0.0, 1.0, 0.0))
+
+            t_max = -1e9
+            f_min = 1e9
+            for v in me_e.vertices:
+                wco = mw_b @ v.co
+                if (wco - td_p).length < 0.019:
+                    t_max = max(t_max, (wco - td_p).dot(p_nrm))
+                if (wco - fg_p).length < 0.020:
+                    f_min = min(f_min, (wco - td_p).dot(p_nrm))
+            ev_b.to_mesh_clear()
+            return td_p, fg_p, p_nrm, t_max, f_min
+
+        card_thick = 0.0015
+        target_gap = card_thick + 0.0012  # 0.6 mm clean visual clearance per side -> zero skin clipping!
+        # Binary search `tz_deg` (`-2 deg` open -> `-36 deg` closed) with smooth opposable `tx = -22 deg`, `tdx = -12 deg`
+        lo_tz, hi_tz = -2.0, -36.0
+        best_res = _measure_pinch(-22.0, -18.0, -12.0)
+        for _ in range(7):
+            mid_tz = 0.5 * (lo_tz + hi_tz)
+            res = _measure_pinch(-22.0, mid_tz, -12.0)
+            gap = res[4] - res[3]
+            best_res = res
+            if abs(gap - target_gap) <= 0.00025:
+                break
+            if gap > target_gap:
+                lo_tz = mid_tz
+            else:
+                hi_tz = mid_tz
+
+        td_pad_pt, finger_pad_pt, pinch_nrm, thumb_max_s, finger_min_s = best_res
+        pinch_contact_mid = td_pad_pt + pinch_nrm * (0.5 * (thumb_max_s + finger_min_s))
+
+        # Align card plane cleanly TANGENT to the Index/Middle finger pads (`card_y_ax` parallel to Index shaft!)
+        # so the card sits flat between the plump thumb pad and index/middle pads with ZERO diagonal slicing through Index!
+        ix_base_w = arm_obj.matrix_world @ pbs["RightIndexProximal"].head
+        ix_tip_w = arm_obj.matrix_world @ pbs["RightIndexIntermediate"].tail
+        card_y_ax = (ix_tip_w - ix_base_w).normalized()
+        # Orthogonalize `pinch_nrm` perpendicular to `card_y_ax` (true tangent normal between thumb pad & index pad!)
+        p_nrm_tan = (pinch_nrm - card_y_ax * pinch_nrm.dot(card_y_ax)).normalized()
+        pinch_nrm = p_nrm_tan
+
+        # Re-sample exact skin extremes along the true tangent normal `pinch_nrm` so BOTH faces kiss cleanly (0 clipping!)
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev_b = body_obj.evaluated_get(deps)
+        me_e = ev_b.to_mesh()
+        mw_b = ev_b.matrix_world
+        t_max_t, f_min_t = -1e9, 1e9
+        for v in me_e.vertices:
+            wco = mw_b @ v.co
+            if (wco - td_pad_pt).length < 0.019:
+                t_max_t = max(t_max_t, (wco - td_pad_pt).dot(pinch_nrm))
+            if (wco - finger_pad_pt).length < 0.022:
+                f_min_t = min(f_min_t, (wco - td_pad_pt).dot(pinch_nrm))
+        ev_b.to_mesh_clear()
+        # Place card right on the clean gap plane outside the Index/Middle pads (`f_min_t - 0.5*card_thick - 0.0005` if tight)
+        card_s = 0.5 * (t_max_t + f_min_t)
+        if f_min_t - card_s < 0.5 * card_thick + 0.0004:
+            card_s = f_min_t - 0.5 * card_thick - 0.0005
+        pinch_contact_mid = td_pad_pt + pinch_nrm * card_s
+
+        card_x_ax = card_y_ax.cross(pinch_nrm).normalized()
+        open_x = card_x_ax if (card_x_ax.x * -0.8 + card_x_ax.y * -0.6) >= 0.0 else -card_x_ax
+
+        # Grip cleanly near lower-right corner so the upright 0.063 x 0.088 m Cabo card rises cleanly above the pinch!
+        card_center = pinch_contact_mid + open_x * 0.014 + card_y_ax * 0.026
+
+        bm_card = bmesh.new()
+        bmesh.ops.create_cube(bm_card, size=1.0)
+        for v in bm_card.verts:
+            v.co = Vector((v.co.x * 0.063, v.co.y * 0.088, v.co.z * card_thick))
+        bmesh.ops.bevel(bm_card, geom=list(bm_card.edges), offset=0.0004, segments=1, affect="EDGES")
+        temp_card_mesh = bpy.data.meshes.new("Temp_CaboCard_Mesh")
+        bm_card.to_mesh(temp_card_mesh)
+        bm_card.free()
+        for p in temp_card_mesh.polygons:
+            p.use_smooth = True
+
+        temp_card_mat = _make_pbr_mat("Temp_Mat_CaboCard", (0.97, 0.96, 0.92), roughness=0.38, spec_ior=0.45)
+        temp_card_mesh.materials.append(temp_card_mat)
+
+        temp_card_obj = bpy.data.objects.new("Temp_CaboCard", temp_card_mesh)
+        scene.collection.objects.link(temp_card_obj)
+        rot_m = Matrix((open_x, card_y_ax, pinch_nrm)).transposed().to_4x4()
+        rot_m.translation = card_center
+        temp_card_obj.matrix_world = rot_m
+        bpy.context.view_layer.update()
+
+        # 3. `card_pinch_front`: 1st-person player view directly from the THUMB (`-pinch_nrm`) & OPEN (`+open_x`) side!
+        #    100% unobstructed: shows full front face of card, plump rounded thumb pad on card & index/middle behind!
+        front_focus = pinch_contact_mid + open_x * 0.008 + card_y_ax * 0.022
+        cam_front_dir = (-pinch_nrm * 0.86 + open_x * 0.42 + card_y_ax * 0.24).normalized()
+        _shoot(
+            "card_pinch_front",
+            front_focus + cam_front_dir * 0.42,
+            front_focus,
+            82.0,
+        )
+
+        # 4. `card_pinch_side`: Crisp edge-on profile (`+open_x`, nearly perpendicular to `pinch_nrm`)
+        #    directly proving the card sits cleanly sandwiched between rounded thumb pad & index/middle pads with ZERO clipping!
+        side_focus = pinch_contact_mid + card_y_ax * 0.020
+        cam_side_dir = (open_x * 0.95 + card_y_ax * 0.16 - pinch_nrm * 0.14).normalized()
+        _shoot(
+            "card_pinch_side",
+            side_focus + cam_side_dir * 0.39,
+            side_focus,
+            85.0,
+        )
+    finally:
+        if temp_card_obj is not None:
+            bpy.data.objects.remove(temp_card_obj, do_unlink=True)
+        if temp_card_mesh is not None and temp_card_mesh.users == 0:
+            bpy.data.meshes.remove(temp_card_mesh)
+        if temp_card_mat is not None and temp_card_mat.users == 0:
+            bpy.data.materials.remove(temp_card_mat)
+        reset_rig_and_expressions(arm_obj, head_obj)
+
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("walk_armpit_closeup", "sit_flank_regression", "card_pinch_front", "card_pinch_side"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["sheet"] = sheet_path
+    return outputs
+
+
 def render_v1e_qa_sheet(
     renders_dir: str,
     arm_obj: bpy.types.Object,
@@ -759,8 +1028,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1e",
-    qa_mode: str = "v1e",
+    prefix: str = "char_rig_v1f",
+    qa_mode: str = "v1f",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -786,7 +1055,16 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1e":
+    if qa_mode == "v1f":
+        render_paths = render_v1f_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            body_obj=body_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1e":
         render_paths = render_v1e_qa_sheet(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -856,5 +1134,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1e", qa_mode="v1e")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1f", qa_mode="v1f")
     print("RIGGED_HERO_BUILD_RESULT:", out)

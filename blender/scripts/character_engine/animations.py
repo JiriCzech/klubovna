@@ -321,7 +321,9 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
 
         # Energetic contralateral arm swing (arm_cp = +1 -> arm forward -Y; arm_cp = -1 -> arm back +Y)
         arm_cp = -cp
-        pbs[f"{side_tag}Shoulder"].rotation_euler = Euler(_rad(0.0, -s * 2.5 * arm_cp, -s * 1.5), "XYZ")
+        # Natural clavicle protraction/retraction (~5.5 deg rot_z in arm-swing direction) splits the shoulder/armpit
+        # bend across two joints (Shoulder + UpperArm) instead of creasing on one seam under Godot LBS!
+        pbs[f"{side_tag}Shoulder"].rotation_euler = Euler(_rad(-1.5, 0.0, -s * 5.5 * arm_cp), "XYZ")
 
         # Upper arm pitches +26 deg forward to -23 deg back while keeping clear side offset (~0.24) from hoodie torso!
         # Pre-roll ua_dorsal smoothly toward -Y to share the 38-deg A-pose pronation compensation across UpperArm + LowerArm!
