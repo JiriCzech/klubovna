@@ -1,0 +1,104 @@
+"""Parametric proportion & shading specification for Klubovna characters."""
+
+from dataclasses import dataclass
+from typing import Tuple
+
+
+@dataclass
+class CharacterSpec:
+    """Complete parametric dimensions (in meters, 1 unit = 1 m) and material colors.
+
+    Calibrated 1:1 to `docs/references/character_turnaround_ref.webp` (~4.2 heads bare /
+    ~4.3 heads with cap, bare-head height 1.58 m) with ~1.5-2.0 cm slimmer torso/limb
+    volume under future modular hoodie, sweatpants, and sneakers (Task #04).
+    """
+
+    name: str = "Char_Base_v1"
+
+    # Overall vertical landmarks (Z in meters, soles flat at Z = 0.0)
+    total_height: float = 1.580
+    chin_z: float = 1.202
+    head_crown_z: float = 1.580        # Head height = 0.378 m -> ~4.18 bare / ~4.32 with cap
+    shoulder_z: float = 1.150
+    armpit_z: float = 1.035
+    waist_z: float = 0.855
+    crotch_z: float = 0.675
+    hip_joint_z: float = 0.695
+    knee_z: float = 0.388
+    ankle_z: float = 0.088
+    sole_z: float = 0.000
+
+    # Head dimensions (plush cylindrical Vinyl-Toy / Bean capsule, full cheeks & jaw)
+    head_half_width: float = 0.162     # Full head width ~0.324 m (excluding ears)
+    head_half_depth: float = 0.148     # Full head depth ~0.296 m (excluding nose)
+    cheek_fullness: float = 0.015      # Plush lower-cheek & rounded jaw fullness
+    eye_z: float = 1.352               # Vertical eye center
+    eye_spacing_half: float = 0.058    # Half inter-pupillary distance (0.116 m total)
+    eye_radius: float = 0.0355         # Expressive spherical eyeballs (diameter ~7.1 cm)
+    eye_center_y: float = -0.114       # Front apex at -0.1495 m, cleanly nestled in socket
+    pupil_angle_deg: float = 15.5      # Crisp dark pupil (~30% of visible sclera width)
+    socket_depth: float = 0.0170       # Smooth shallow socket depression
+
+    # Eyebrows & facial features
+    brow_thickness: float = 0.0200
+    brow_width: float = 0.084
+    brow_tilt_deg: float = 15.5        # Focused/suspicious inward Klubovna slant
+    nose_width: float = 0.040
+    nose_height: float = 0.032
+    nose_protrusion: float = 0.028     # Clearly readable cute round button nose in side view!
+    ear_height: float = 0.068
+    ear_protrusion: float = 0.025
+    mouth_z: float = 1.274
+    mouth_width: float = 0.056
+
+    # Torso & limb proportions (stout bean silhouette, ~1.5-2 cm slimmer than baggy clothes)
+    shoulder_half_width: float = 0.168
+    chest_half_width: float = 0.162
+    waist_half_width: float = 0.158
+    hip_half_width: float = 0.160
+    torso_half_depth: float = 0.115
+    neck_radius_x: float = 0.078
+    neck_radius_y: float = 0.074
+
+    # Arms (A-pose ~33 deg from vertical, 38 deg natural wrist pronation) & big Vinyl hands
+    arm_angle_deg: float = 33.0
+    wrist_pronation_deg: float = 38.0
+    upper_arm_length: float = 0.195
+    forearm_length: float = 0.185
+    upper_arm_radius: float = 0.055
+    elbow_radius: float = 0.051
+    wrist_radius_y: float = 0.045
+    wrist_radius_thick: float = 0.036
+    palm_length: float = 0.084
+    palm_half_width: float = 0.055
+    palm_half_thick: float = 0.024
+    finger_base_length: float = 0.066
+
+    # Legs & feet (sturdy column legs, smooth groin arch, chunky flat-soled feet on Z = 0.0)
+    leg_spacing_half: float = 0.088
+    thigh_radius: float = 0.072
+    knee_radius: float = 0.062
+    calf_radius: float = 0.063
+    ankle_radius: float = 0.049
+    foot_width_half: float = 0.059
+    foot_heel_y: float = 0.056
+    foot_toe_y: float = -0.170
+
+    # Subdivision Surface levels
+    subd_viewport: int = 2
+    subd_render: int = 2
+
+    # Colors in sRGB (converted to scene-linear inside materials.py)
+    skin_srgb: Tuple[float, float, float] = (0.89, 0.69, 0.56)
+    eye_white_srgb: Tuple[float, float, float] = (0.95, 0.94, 0.92)
+    eye_pupil_srgb: Tuple[float, float, float] = (0.13, 0.08, 0.06)
+    brow_srgb: Tuple[float, float, float] = (0.28, 0.17, 0.10)
+    mouth_inner_srgb: Tuple[float, float, float] = (0.30, 0.15, 0.12)
+
+    @property
+    def head_height(self) -> float:
+        return self.head_crown_z - self.chin_z
+
+    @property
+    def head_ratio(self) -> float:
+        return self.total_height / self.head_height
