@@ -284,32 +284,30 @@ def _head_bean_surface(
         jaw_t = (-sz - 0.55) / 0.45
         z += 0.006 * (jaw_t ** 1.5) * max(0.0, -sy)
 
-    if sy < -0.05:
-        # 1. Smooth shallow eye sockets
+    # Front facial sculpting (-Y side), smoothly faded toward the temples (no hard cut-offs)
+    front_w = max(0.0, min(1.0, (-sy - 0.05) / 0.35))
+    front_w = front_w * front_w * (3.0 - 2.0 * front_w)
+    if front_w > 0.0:
+        # 1. Smooth shallow eye sockets (soft union of both sockets)
+        sock_terms = []
         for side_sign in (-1.0, 1.0):
-            ex = side_sign * spec.eye_spacing_half
-            ez = spec.eye_z
-            dx = (x - ex) / (spec.eye_radius * 1.15)
-            dz = (z - ez) / (spec.eye_radius * 1.08)
-            d2 = dx * dx + dz * dz
-            if d2 < 3.2:
-                y += spec.socket_depth * math.exp(-d2 * 1.15)
+            dx = (x - side_sign * spec.eye_spacing_half) / (spec.eye_radius * 1.15)
+            dz = (z - spec.eye_z) / (spec.eye_radius * 1.08)
+            sock_terms.append(math.exp(-(dx * dx + dz * dz) * 1.15))
+        sock = 1.0 - (1.0 - sock_terms[0]) * (1.0 - sock_terms[1])
+        # Soft fill between the upper eye halves -> flat clean glabella (no nose-root ridge)
+        gx = x / (spec.eye_spacing_half * 0.85)
+        gz = (z - (spec.eye_z + 0.006)) / (spec.eye_radius * 1.05)
+        glabella = 0.22 * math.exp(-(gx * gx) * 1.6 - (gz * gz) * 1.1)
+        y += spec.socket_depth * min(1.0, sock + glabella) * front_w
 
         # 2. Gentle brow ridge fullness
         brow_dz = (z - (spec.eye_z + 0.046)) / 0.024
         brow_dx = x / 0.105
-        if abs(brow_dx) < 1.3 and abs(brow_dz) < 1.8:
-            y -= 0.0045 * math.exp(-(brow_dz * brow_dz + 0.5 * brow_dx * brow_dx))
+        y -= 0.0045 * math.exp(-(brow_dz * brow_dz + 0.5 * brow_dx * brow_dx)) * front_w
 
-        # 3. Soft nose root transition
-        if include_nose:
-            nose_cz = spec.eye_z - 0.020
-            ndx = x / (spec.nose_width * 0.65)
-            ndz = (z - nose_cz) / (spec.nose_height * 0.68)
-            nd2 = ndx * ndx + ndz * ndz
-            if nd2 < 2.8:
-                y -= (spec.nose_protrusion * 0.28) * math.exp(-nd2 * 1.2)
-
+    # NOTE: the nose is a separate Char_Nose object (face_features.build_nose);
+    # `include_nose` is kept only for API compatibility.
     return Vector((x, y, z))
 
 
@@ -345,54 +343,7 @@ def _build_head(
         sx, sy, sz = _spherify_cube(u, vv, w)
         v.co = _head_bean_surface(sx, sy, sz, spec, include_nose=True)
 
-    # 1. Plump Spherical/Oval Vinyl Button Nose (2-step analytical ellipsoid dome -> zero V-pinch!)
-    nose_cz = spec.eye_z - 0.020
-    nose_patch = [faces_map[("-Y", ix, iz)] for ix in (7, 8) for iz in (6, 7)]
-    # Map exact grid indices (ix in 7..9, iz in 6..8) onto [-1, 1]^2 -> spherified oval!
-    nose_base_y = _project_front_y_on_head(0.0, nose_cz, spec, include_nose=False)
-    rx_n = spec.nose_width * 0.52
-    rz_n = spec.nose_height * 0.52
-
-    nose_grid_uv: Dict[bmesh.types.BMVert, Tuple[float, float]] = {}
-    for ix_n in (7, 8, 9):
-        for iz_n in (6, 7, 8):
-            v_n = verts_map[(ix_n, 0, iz_n)]
-            u_loc = (ix_n - 8) * 1.0
-            v_loc = (iz_n - 7) * 1.0
-            su, sv = _spherify_square(u_loc, v_loc)
-            nose_grid_uv[v_n] = (su, sv)
-            px = su * rx_n * 1.08
-            pz = nose_cz + sv * rz_n * 1.08
-            py = _project_front_y_on_head(px, pz, spec, include_nose=False) - 0.003
-            v_n.co = Vector((px, py, pz))
-
-    # Step 1: Plump rounded button collar protruding halfway forward (-Y)
-    def _nose_step1(co: Vector) -> Vector:
-        su = max(-1.0, min(1.0, co.x / max(1e-4, rx_n * 1.08)))
-        sv = max(-1.0, min(1.0, (co.z - nose_cz) / max(1e-4, rz_n * 1.08)))
-        r2 = min(1.0, su * su + sv * sv)
-        dome = math.sqrt(max(0.0, 1.0 - 0.55 * r2))
-        return Vector((
-            su * rx_n * 0.96,
-            nose_base_y - spec.nose_protrusion * 0.65 * dome,
-            nose_cz + sv * rz_n * 0.96,
-        ))
-
-    nose_cap1, _, _ = _extrude_quad_patch(bm, nose_patch, _nose_step1, cap_mat_index=0, wall_mat_index=0)
-
-    # Step 2: Smooth spherical button tip clearly proud of eyeballs in side view!
-    def _nose_step2(co: Vector) -> Vector:
-        su = max(-1.0, min(1.0, co.x / max(1e-4, rx_n * 0.96)))
-        sv = max(-1.0, min(1.0, (co.z - nose_cz) / max(1e-4, rz_n * 0.96)))
-        r2 = min(1.0, su * su + sv * sv)
-        dome = math.sqrt(max(0.0, 1.0 - 0.42 * r2))
-        return Vector((
-            su * rx_n * 0.58,
-            nose_base_y - spec.nose_protrusion * 1.14 * dome,
-            nose_cz + sv * rz_n * 0.58,
-        ))
-
-    _extrude_quad_patch(bm, nose_cap1, _nose_step2, cap_mat_index=0, wall_mat_index=0)
+    # Nose: separate smooth Char_Nose (face_features.build_nose) -> clean skin between the eyes.
 
     # 2. Flush Sculpted Mouth Crease (iz = 2 on nx=16 -> Z ~ 1.274 m, 100% flush!)
     mouth_patch = [faces_map[("-Y", ix, 2)] for ix in (6, 7, 8, 9)]
@@ -431,60 +382,7 @@ def _build_head(
 
     _extrude_quad_patch(bm, mouth_cap1, _mouth_inner, cap_mat_index=1, wall_mat_index=1)
 
-    # 3. Smooth Plump C-Oval Ears with Centered Concha Hollow (ZERO side-wall pinching!)
-    for side_tag, side_sign in (("+X", 1.0), ("-X", -1.0)):
-        ear_patch = [faces_map[(side_tag, iy, iz)] for iy in (5, 6) for iz in (5, 6, 7)]
-        ear_verts: Set[bmesh.types.BMVert] = set()
-        for f in ear_patch:
-            ear_verts.update(f.verts)
-        base_x = sum(v.co.x for v in ear_verts) / len(ear_verts)
-        cy = sum(v.co.y for v in ear_verts) / len(ear_verts)
-        cz = sum(v.co.z for v in ear_verts) / len(ear_verts)
-
-        # Gently round the 3x4 vertex grid of ear_patch into a clean oval on the skull side
-        ix_e = nx if side_sign > 0 else 0
-        for iy_e in (5, 6, 7):
-            for iz_e in (5, 6, 7, 8):
-                v_e = verts_map[(ix_e, iy_e, iz_e)]
-                u_e = (iy_e - 6.0)          # -1..+1
-                w_e = (iz_e - 6.5) / 1.5    # -1..+1
-                su, sw = _spherify_square(u_e, w_e)
-                v_e.co.y = cy + su * 0.022
-                v_e.co.z = cz + sw * (spec.ear_height * 0.48)
-
-        # Cup ear slightly forward (~24 deg) so inner concha faces outward-and-forward (-Y) like turnaround!
-        ear_out = Vector((side_sign * 0.91, -0.22, 0.0)).normalized()
-        ear_back = Vector((side_sign * 0.22, 0.91, 0.0)).normalized()
-        ear_up = Vector((0.0, 0.0, 1.0))
-        ear_center1 = Vector((base_x, cy + 0.005, cz)) + ear_out * (spec.ear_protrusion * 0.85)
-
-        def _ear_helix_step(co: Vector, ec: Vector = ear_center1, c_y: float = cy, c_z: float = cz, eb: Vector = ear_back, eu: Vector = ear_up) -> Vector:
-            u_e = max(-1.0, min(1.0, (co.y - c_y) / 0.022))
-            w_e = max(-1.0, min(1.0, (co.z - c_z) / (spec.ear_height * 0.48)))
-            return ec + eb * (u_e * 0.021) + eu * (w_e * spec.ear_height * 0.50)
-
-        ear_cap1, _, _ = _extrude_quad_patch(bm, ear_patch, _ear_helix_step, cap_mat_index=0, wall_mat_index=0)
-
-        ear_center2 = ear_center1 + ear_out * (spec.ear_protrusion * 0.30)
-
-        def _ear_rim_step(co: Vector, ec1: Vector = ear_center1, ec2: Vector = ear_center2, eb: Vector = ear_back, eu: Vector = ear_up) -> Vector:
-            rel = co - ec1
-            bu = rel.dot(eb)
-            bw = rel.dot(eu)
-            return ec2 + eb * (bu * 0.80) + eu * (bw * 0.82)
-
-        ear_cap2, _, _ = _extrude_quad_patch(bm, ear_cap1, _ear_rim_step, cap_mat_index=0, wall_mat_index=0)
-
-        # Smooth centered C-concha hollow directly on ear_cap2 (100% symmetrical, zero sharp notch!)
-        ear_hollow_center = ear_center2 - ear_out * 0.0085 - ear_back * 0.002
-
-        def _ear_concha_hollow(co: Vector, ec2: Vector = ear_center2, ehc: Vector = ear_hollow_center, eb: Vector = ear_back, eu: Vector = ear_up) -> Vector:
-            rel = co - ec2
-            bu = rel.dot(eb)
-            bw = rel.dot(eu)
-            return ehc + eb * (bu * 0.52) + eu * (bw * 0.56)
-
-        _extrude_quad_patch(bm, ear_cap2, _ear_concha_hollow, cap_mat_index=0, wall_mat_index=0)
+    # Ears: separate sculpted C-pinna objects (face_features.build_ear).
 
     return _finalize_quad_object(
         bm=bm,
@@ -642,12 +540,14 @@ def _build_eyelid(
     n_el = 3
     az_min, az_max = math.radians(-85.0), math.radians(85.0)
 
+    # Rest (open) pose: the shell front edge sits behind the eyeball equator, fully buried
+    # inside Char_Head. Blink / squint (Task #05) rotates the lids about the eye pivot.
     if is_upper:
-        el_front_base = math.radians(45.0)
-        el_back = math.radians(125.0)
+        el_front_base = math.radians(spec.eyelid_rest_upper_deg)
+        el_back = el_front_base + math.radians(70.0)
     else:
-        el_front_base = math.radians(-62.0)
-        el_back = math.radians(-125.0)
+        el_front_base = math.radians(spec.eyelid_rest_lower_deg)
+        el_back = el_front_base - math.radians(65.0)
 
     inner_grid: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
     outer_grid: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
@@ -701,98 +601,6 @@ def _build_eyelid(
         collection=collection,
         materials=[materials["Mat_Skin"]],
         origin=center,
-        subd_viewport=spec.subd_viewport,
-        subd_render=spec.subd_render,
-    )
-
-
-def _build_eyebrow(
-    name: str,
-    side_sign: float,
-    spec: CharacterSpec,
-    collection: bpy.types.Collection,
-    materials: Dict[str, bpy.types.Material],
-) -> bpy.types.Object:
-    """Build bold rounded 3D pillow eyebrow conforming snugly above upper eyelid."""
-    bm = bmesh.new()
-    n_seg = 7
-    n_cap = 2
-
-    x_inner = side_sign * 0.018
-    x_outer = side_sign * (0.018 + spec.brow_width)
-    z_inner = spec.eye_z + 0.036
-    z_rise = spec.brow_width * math.tan(math.radians(spec.brow_tilt_deg))
-
-    spine_pts: List[Vector] = []
-    for i in range(n_seg + 1):
-        t = i / n_seg
-        bx = x_inner + (x_outer - x_inner) * t
-        arch = 0.0055 * math.sin(math.pi * t)
-        bz = z_inner + z_rise * t + arch
-        by = _project_front_y_on_head(bx, bz, spec, include_nose=False)
-        spine_pts.append(Vector((bx, by - 0.0055, bz)))
-
-    pivot = tuple(spine_pts[n_seg // 2])
-    rings: List[List[bmesh.types.BMVert]] = []
-    start_cap_grid: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
-    end_cap_grid: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
-    perim_2x2 = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
-
-    for i in range(n_seg + 1):
-        t = i / n_seg
-        p = spine_pts[i]
-        tang = (spine_pts[min(n_seg, i + 1)] - spine_pts[max(0, i - 1)]).normalized()
-        nrm = Vector((p.x * 0.35, -1.0, 0.08)).normalized()
-        binorm = tang.cross(nrm).normalized()
-        nrm = binorm.cross(tang).normalized()
-
-        taper = 0.62 + 0.38 * math.sin(math.pi * (0.12 + 0.78 * t))
-        r_thick = spec.brow_thickness * 0.50 * taper
-        r_height = spec.brow_thickness * 0.60 * taper
-
-        ring: List[bmesh.types.BMVert] = []
-        for ku, kv in perim_2x2:
-            u = -1.0 + ku * 1.0
-            v = -1.0 + kv * 1.0
-            su, sv = _spherify_square(u, v)
-            pos = p + nrm * (su * r_thick) + binorm * (sv * r_height)
-            bv = bm.verts.new(pos)
-            ring.append(bv)
-            if i == 0:
-                start_cap_grid[(ku, kv)] = bv
-            if i == n_seg:
-                end_cap_grid[(ku, kv)] = bv
-        rings.append(ring)
-
-    for i in range(n_seg):
-        _bridge_rings(bm, rings[i], rings[i + 1], mat_index=0)
-
-    tang0 = (spine_pts[1] - spine_pts[0]).normalized()
-    tang1 = (spine_pts[n_seg] - spine_pts[n_seg - 1]).normalized()
-    start_cap_grid[(1, 1)] = bm.verts.new(spine_pts[0] - tang0 * 0.005)
-    end_cap_grid[(1, 1)] = bm.verts.new(spine_pts[n_seg] + tang1 * 0.005)
-
-    for ku in range(n_cap):
-        for kv in range(n_cap):
-            bm.faces.new((
-                start_cap_grid[(ku, kv + 1)],
-                start_cap_grid[(ku + 1, kv + 1)],
-                start_cap_grid[(ku + 1, kv)],
-                start_cap_grid[(ku, kv)],
-            ))
-            bm.faces.new((
-                end_cap_grid[(ku, kv)],
-                end_cap_grid[(ku + 1, kv)],
-                end_cap_grid[(ku + 1, kv + 1)],
-                end_cap_grid[(ku, kv + 1)],
-            ))
-
-    return _finalize_quad_object(
-        bm=bm,
-        name=name,
-        collection=collection,
-        materials=[materials["Mat_Brow"]],
-        origin=pivot,
         subd_viewport=spec.subd_viewport,
         subd_render=spec.subd_render,
     )
@@ -1274,10 +1082,13 @@ def build_character_base(
     materials: Dict[str, bpy.types.Material],
 ) -> Dict[str, bpy.types.Object]:
     """Generate all base character objects in collection 'Character_Base'."""
+    from . import face_features  # lazy import (face_features reuses helpers from this module)
+
     collection = _get_or_create_collection("Character_Base")
 
     created: Dict[str, bpy.types.Object] = {}
     created["Char_Head"] = _build_head(spec, collection, materials)
+    surf = face_features.HeadSurface(created["Char_Head"])
 
     eye_l_center = (spec.eye_spacing_half, spec.eye_center_y, spec.eye_z)
     eye_r_center = (-spec.eye_spacing_half, spec.eye_center_y, spec.eye_z)
@@ -1290,8 +1101,12 @@ def build_character_base(
     created["Char_Eyelid_Lower_L"] = _build_eyelid("Char_Eyelid_Lower_L", eye_l_center, 1.0, False, spec, collection, materials)
     created["Char_Eyelid_Lower_R"] = _build_eyelid("Char_Eyelid_Lower_R", eye_r_center, -1.0, False, spec, collection, materials)
 
-    created["Char_Eyebrow_L"] = _build_eyebrow("Char_Eyebrow_L", 1.0, spec, collection, materials)
-    created["Char_Eyebrow_R"] = _build_eyebrow("Char_Eyebrow_R", -1.0, spec, collection, materials)
+    created["Char_Eyebrow_L"] = face_features.build_eyebrow("Char_Eyebrow_L", 1.0, spec, surf, collection, materials)
+    created["Char_Eyebrow_R"] = face_features.build_eyebrow("Char_Eyebrow_R", -1.0, spec, surf, collection, materials)
+
+    created["Char_Nose"] = face_features.build_nose(spec, surf, collection, materials)
+    created["Char_Ear_L"] = face_features.build_ear("Char_Ear_L", 1.0, spec, surf, collection, materials)
+    created["Char_Ear_R"] = face_features.build_ear("Char_Ear_R", -1.0, spec, surf, collection, materials)
 
     created["Char_Body"] = _build_body(spec, collection, materials)
 

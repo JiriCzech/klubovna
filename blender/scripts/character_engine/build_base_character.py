@@ -17,12 +17,14 @@ if _SCRIPTS_DIR not in sys.path:
 import character_engine.config as _cfg_mod
 import character_engine.materials as _mat_mod
 import character_engine.base_body as _body_mod
+import character_engine.face_features as _face_mod
 import character_engine.preview_rig as _rig_mod
 
 # Reload submodules so iterative tweaks in MCP take effect immediately
 importlib.reload(_cfg_mod)
 importlib.reload(_mat_mod)
 importlib.reload(_body_mod)
+importlib.reload(_face_mod)
 importlib.reload(_rig_mod)
 
 from character_engine.config import CharacterSpec
@@ -113,9 +115,55 @@ def inspect_character_metrics(char_objs: Dict[str, bpy.types.Object]) -> Dict[st
     }
 
 
+def inspect_face_fit(char_objs: Dict[str, bpy.types.Object]) -> Dict[str, Any]:
+    """Numeric face QA against the evaluated head: hidden lids, buried brows, embedded nose/ears."""
+    from character_engine.face_features import HeadSurface
+
+    surf = HeadSurface(char_objs["Char_Head"])
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+
+    def eval_points(obj: bpy.types.Object):
+        ev = obj.evaluated_get(depsgraph)
+        me = ev.to_mesh()
+        pts = [ev.matrix_world @ v.co for v in me.vertices]
+        ev.to_mesh_clear()
+        return pts
+
+    report: Dict[str, Any] = {}
+
+    lid_outside = 0
+    lid_min_burial = 1e9
+    for name in ("Char_Eyelid_Upper_L", "Char_Eyelid_Upper_R", "Char_Eyelid_Lower_L", "Char_Eyelid_Lower_R"):
+        sd = [surf.signed_distance(p) for p in eval_points(char_objs[name])]
+        lid_outside += sum(1 for d in sd if d > 0.0)
+        lid_min_burial = min(lid_min_burial, -max(sd))
+    report["eyelid_verts_outside_head"] = lid_outside
+    report["eyelid_min_burial_mm"] = round(lid_min_burial * 1000.0, 2)
+
+    # Brows: every 8-vertex cage ring must dip below the skin (negative) -> no air gap
+    worst_ring = -1e9
+    for name in ("Char_Eyebrow_L", "Char_Eyebrow_R"):
+        obj = char_objs[name]
+        pts = [obj.matrix_world @ v.co for v in obj.data.vertices]
+        n_rings = (len(pts) - 2) // 8
+        for r in range(n_rings):
+            worst_ring = max(worst_ring, min(surf.signed_distance(p) for p in pts[r * 8:(r + 1) * 8]))
+    report["brow_worst_ring_min_dist_mm"] = round(worst_ring * 1000.0, 2)
+
+    for name in ("Char_Nose", "Char_Ear_L", "Char_Ear_R"):
+        sd = [surf.signed_distance(p) for p in eval_points(char_objs[name])]
+        report[f"{name}_buried_verts"] = sum(1 for d in sd if d < 0.0)
+        report[f"{name}_max_height_mm"] = round(max(sd) * 1000.0, 1)
+
+    spec_eye = char_objs["Char_Eye_L"].location
+    eye_apex_y = spec_eye.y - char_objs["Char_Eye_L"].dimensions.y * 0.5
+    report["eye_apex_proud_of_socket_mm"] = round((surf.front_y(spec_eye.x, spec_eye.z) - eye_apex_y) * 1000.0, 1)
+    return report
+
+
 def build_and_render(
     project_root: str,
-    prefix: str = "char_base_v1",
+    prefix: str = "char_base_v1b",
 ) -> Dict[str, Any]:
     """Clean scene, build Character_Base + LookDev_Studio, save .blend, and render sheet."""
     clear_scene()
@@ -127,6 +175,7 @@ def build_and_render(
 
     bpy.context.view_layer.update()
     metrics = inspect_character_metrics(char_objs)
+    metrics["face_fit"] = inspect_face_fit(char_objs)
 
     blend_dir = os.path.join(project_root, "blender", "characters")
     renders_dir = os.path.join(project_root, "blender", "renders")
@@ -147,5 +196,5 @@ def build_and_render(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    result = build_and_render(project_root=root_dir, prefix="char_base_v1")
+    result = build_and_render(project_root=root_dir, prefix="char_base_v1b")
     print("BUILD_RESULT:", result)

@@ -35,7 +35,7 @@ class CharacterSpec:
     eye_z: float = 1.352               # Vertical eye center
     eye_spacing_half: float = 0.058    # Half inter-pupillary distance (0.116 m total)
     eye_radius: float = 0.0355         # Expressive spherical eyeballs (diameter ~7.1 cm)
-    eye_center_y: float = -0.114       # Front apex at -0.1495 m, cleanly nestled in socket
+    eye_center_y: float = -0.1105      # 3.5 mm deeper (v1b): eyes sit in the sockets, not glued on
     pupil_angle_deg: float = 15.5      # Crisp dark pupil (~30% of visible sclera width)
     socket_depth: float = 0.0170       # Smooth shallow socket depression
 
@@ -43,11 +43,29 @@ class CharacterSpec:
     brow_thickness: float = 0.0200
     brow_width: float = 0.084
     brow_tilt_deg: float = 15.5        # Focused/suspicious inward Klubovna slant
-    nose_width: float = 0.040
-    nose_height: float = 0.032
-    nose_protrusion: float = 0.028     # Clearly readable cute round button nose in side view!
-    ear_height: float = 0.068
-    ear_protrusion: float = 0.025
+    brow_embed: float = 0.40           # Fraction of brow thickness above skin (rest buried -> no gap)
+
+    # Separate soft button/droplet nose (Char_Nose), lower half between the eyes
+    nose_width: float = 0.036
+    nose_height: float = 0.030
+    nose_protrusion: float = 0.021     # Soft rounded dome height above the face surface
+    nose_drop: float = 0.023           # Nose center in lower half between eyes
+    nose_flare: float = 0.62           # Wide tangential Hermite skirt -> seamless blend
+
+    # Sculpted C-shaped ear pinna (Char_Ear_L/R)
+    ear_height: float = 0.078          # From upper eye third down to nose bottom
+    ear_thickness: float = 0.018
+    ear_depth_back: float = 0.043      # Visible C-pinna behind the attachment line
+    ear_depth_front: float = 0.016     # Buried front root into curved skull
+    ear_yaw_deg: float = 23.0          # Turned back so the concha faces slightly forward (-Y)
+    ear_center_z: float = 1.338
+    ear_front_y: float = -0.010
+    ear_concha_depth: float = 0.0105
+    ear_burial: float = 0.006          # Base root burial depth below the skin
+
+    # Eyelid rest (open) elevation of the shell front edge - fully buried in the head
+    eyelid_rest_upper_deg: float = 100.0
+    eyelid_rest_lower_deg: float = -100.0
     mouth_z: float = 1.274
     mouth_width: float = 0.056
 
