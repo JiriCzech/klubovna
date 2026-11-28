@@ -10,7 +10,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 from .config import CharacterSpec
-from .base_body import _project_front_y_on_head, _rotate_around_axis
+from .base_body import _compute_thumb_frame, _project_front_y_on_head, _rotate_around_axis
 
 
 HUMANOID_CORE_BONES: Tuple[str, ...] = (
@@ -300,25 +300,17 @@ def create_char_armature(spec: CharacterSpec, collection: bpy.types.Collection) 
             _add_bone(p_name, tuple(pts_f[0]), tuple(pts_f[2]), tuple(hand_dorsal), f"{side_tag}Hand", False)
             _add_bone(d_name, tuple(pts_f[2]), tuple(pts_f[4]), tuple(hand_dorsal), p_name, True)
 
-        # Thumb (`ThumbProximal` -> `ThumbDistal`)
-        palm_prox_c = wrist_pt + hand_dir * 0.026 + p_pinky * (-0.002 - spec.palm_half_width * 0.90)
-        palm_mid_c = wrist_pt + hand_dir * 0.056 + p_pinky * (-0.003 - spec.palm_half_width * 0.98)
-        tc0 = 0.5 * (palm_prox_c + palm_mid_c)
-        thumb_dir = (-p_pinky * 0.56 + hand_dir * 0.74 - hand_dorsal * 0.38).normalized()
-        thumb_up = hand_dorsal
-        t_base = tc0 + thumb_dir * 0.015
-        t_pts = [t_base]
-        ct = t_base
-        for s_len, t_curl_deg in ((0.021, 12.0), (0.019, 24.0), (0.013, 32.0)):
-            tcr = math.radians(t_curl_deg)
-            t_seg = (thumb_dir * math.cos(tcr) + p_pinky * (0.45 * math.sin(tcr)) + hand_dir * (0.55 * math.sin(tcr))).normalized()
-            ct = ct + t_seg * s_len
-            t_pts.append(ct)
+        # Opposable Thumb (`ThumbProximal` -> `ThumbDistal`): lower wrist-side root + ~46 deg opposition roll
+        tf = _compute_thumb_frame(spec, wrist_pt, hand_dir, hand_dorsal, p_pinky)
+        tc0_v: Vector = tf["tc0"]                      # type: ignore[assignment]
+        t_pts_v: List[Vector] = tf["t_pts"]            # type: ignore[assignment]
+        seg_dorsals_v: List[Vector] = tf["seg_dorsals"]  # type: ignore[assignment]
 
         tp_name = f"{side_tag}ThumbProximal"
         td_name = f"{side_tag}ThumbDistal"
-        _add_bone(tp_name, tuple(tc0), tuple(t_pts[1]), tuple(thumb_up), f"{side_tag}Hand", False)
-        _add_bone(td_name, tuple(t_pts[1]), tuple(t_pts[3]), tuple(thumb_up), tp_name, True)
+        # z_axis_hint = opposed thumb_dorsal -> -rot_x flexes thumb pad diagonally across palm against Index/Middle!
+        _add_bone(tp_name, tuple(tc0_v), tuple(t_pts_v[1]), tuple(seg_dorsals_v[0]), f"{side_tag}Hand", False)
+        _add_bone(td_name, tuple(t_pts_v[1]), tuple(t_pts_v[3]), tuple(seg_dorsals_v[2]), tp_name, True)
 
     # --- 5. Legs & Feet (local +X = (+1, 0, 0): -rot_x lifts leg forward -Y, +rot_x bends knee backward +Y) ---
     for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
@@ -459,21 +451,29 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
     vg_hips = body_obj.vertex_groups["Hips"]
 
     ang_r = math.radians(spec.arm_angle_deg)
-    arm_meta = [
-        (
-            "Left",
-            1.0,
-            Vector((spec.shoulder_half_width - 0.010, 0.006, spec.shoulder_z - 0.020)),
-            Vector((math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized(),
-        ),
-        (
-            "Right",
-            -1.0,
-            Vector((-(spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020)),
-            Vector((-math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized(),
-        ),
-    ]
+    total_arm_len = spec.upper_arm_length + spec.forearm_length
+    arm_meta = []
+    for side_tag, s_sign in (("Left", 1.0), ("Right", -1.0)):
+        sh_o = Vector((s_sign * (spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020))
+        a_dir = Vector((s_sign * math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized()
+        b_dor = Vector((s_sign * math.cos(ang_r), 0.0, math.sin(ang_r))).normalized()
+        max_pr = math.radians(spec.wrist_pronation_deg) * (-s_sign)
+        p_dor = _rotate_around_axis(b_dor, a_dir, max_pr).normalized()
+        p_pnk = _rotate_around_axis(Vector((0.0, 1.0, 0.0)), a_dir, max_pr).normalized()
+        c10 = math.radians(10.0)
+        w_dor = (p_dor * math.cos(c10) + a_dir * math.sin(c10)).normalized()
+        hc = math.radians(16.0)
+        h_dir = (a_dir * math.cos(hc) - w_dor * math.sin(hc)).normalized()
+        h_dor = (w_dor * math.cos(hc) + a_dir * math.sin(hc)).normalized()
+        w_pt = sh_o + a_dir * total_arm_len + Vector((0.0, -0.018, 0.0))
+        tf_m = _compute_thumb_frame(spec, w_pt, h_dir, h_dor, p_pnk)
+        tc0_m: Vector = tf_m["tc0"]              # type: ignore[assignment]
+        t_pts_m: List[Vector] = tf_m["t_pts"]    # type: ignore[assignment]
+        t_axis_m = (t_pts_m[3] - tc0_m).normalized()
+        arm_meta.append((side_tag, s_sign, sh_o, a_dir, w_pt, h_dir, p_pnk, tc0_m, t_axis_m))
+
     finger_prefixes = ("Thumb", "Index", "Middle", "Ring", "Little")
+    non_thumb_fingers = ("Index", "Middle", "Ring", "Little")
 
     for v in body_obj.data.vertices:
         co = v.co
@@ -488,10 +488,15 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
             hip_boost = 0.65 * (1.0 - abs(co.x) / 0.028)
             vg_hips.add([v.index], hip_boost, "ADD")
 
-        # Clean, radially symmetric forearm-to-wrist transition on `Char_Body` (zero finger/thumb bleed on wrist!)
-        for side_tag, s_sign, sh_o, a_dir in arm_meta:
+        # Clean, radially symmetric forearm-to-wrist transition & strict Thumb <-> Index/Wrist isolation!
+        for side_tag, s_sign, sh_o, a_dir, w_pt, h_dir, p_pnk, tc0_m, t_axis_m in arm_meta:
             if co.x * s_sign > 0.24:
                 s_proj = (co - sh_o).dot(a_dir)
+                # Strictly 0% Thumb weight anywhere upstream of s = 0.394 (forearm & wrist)
+                if s_proj < 0.394:
+                    body_obj.vertex_groups[f"{side_tag}ThumbProximal"].remove([v.index])
+                    body_obj.vertex_groups[f"{side_tag}ThumbDistal"].remove([v.index])
+
                 if 0.305 <= s_proj <= 0.394:
                     # Remove any finger/thumb/upper-arm bleed in the cuff & wrist zone
                     for vg in body_obj.vertex_groups:
@@ -506,6 +511,67 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
                         body_obj.vertex_groups[f"{side_tag}Hand"].add([v.index], w_hand, "REPLACE")
                     else:
                         body_obj.vertex_groups[f"{side_tag}Hand"].remove([v.index])
+                elif s_proj > 0.394:
+                    dist_p = (co - w_pt).dot(h_dir)
+                    rel_tc = co - tc0_m
+                    t_along = rel_tc.dot(t_axis_m)
+                    t_perp = (rel_tc - t_axis_m * t_along).length
+
+                    # 1) Knuckle line & all 4 fingers (Index..Little, dist_p >= 0.081): strictly 0% Thumb bleed!
+                    if dist_p >= 0.081:
+                        body_obj.vertex_groups[f"{side_tag}ThumbProximal"].remove([v.index])
+                        body_obj.vertex_groups[f"{side_tag}ThumbDistal"].remove([v.index])
+                    # 2) Extruded 2-phalange Thumb (`t_along >= 0.004`, `dist_p < 0.081`):
+                    #    Deterministic C1 analytical weights (Hand -> ThumbProximal -> ThumbDistal), 0% Index..Little bleed!
+                    elif t_along >= 0.004 and t_perp < 0.035:
+                        for vg in body_obj.vertex_groups:
+                            if not vg.name.startswith("_Mask_"):
+                                vg.remove([v.index])
+                        if t_along <= 0.020:
+                            u0 = max(0.0, min(1.0, (t_along + 0.004) / 0.024))
+                            s0 = u0 * u0 * (3.0 - 2.0 * u0)
+                            w_h = 1.0 - s0
+                            w_tp = s0
+                            w_td = 0.0
+                        else:
+                            w_h = 0.0
+                            # Smooth C1 transition across IP joint (`t_along ~ 0.034 m`)
+                            u1 = max(0.0, min(1.0, (t_along - 0.023) / 0.022))
+                            s1 = u1 * u1 * (3.0 - 2.0 * u1)
+                            w_tp = 1.0 - s1
+                            w_td = s1
+                        if w_h > 1e-4:
+                            body_obj.vertex_groups[f"{side_tag}Hand"].add([v.index], w_h, "REPLACE")
+                        if w_tp > 1e-4:
+                            body_obj.vertex_groups[f"{side_tag}ThumbProximal"].add([v.index], w_tp, "REPLACE")
+                        if w_td > 1e-4:
+                            body_obj.vertex_groups[f"{side_tag}ThumbDistal"].add([v.index], w_td, "REPLACE")
+                    # 3) Palmar-radial thenar pad (`palcove brisko`, `dist_p < 0.066`, radial side):
+                    #    0% Index..Little bleed + smooth C1 Hand <-> ThumbProximal cushion!
+                    elif dist_p < 0.066 and (co - w_pt).dot(-p_pnk) > 0.018:
+                        for fp in non_thumb_fingers:
+                            body_obj.vertex_groups[f"{side_tag}{fp}Proximal"].remove([v.index])
+                            body_obj.vertex_groups[f"{side_tag}{fp}Intermediate"].remove([v.index])
+                        body_obj.vertex_groups[f"{side_tag}ThumbDistal"].remove([v.index])
+                        if -0.014 <= t_along < 0.004 and t_perp < 0.036:
+                            u_pad = max(0.0, min(1.0, (t_along + 0.014) / 0.022))
+                            s_pad = u_pad * u_pad * (3.0 - 2.0 * u_pad)
+                            w_tp_pad = 0.28 * s_pad
+                            body_obj.vertex_groups[f"{side_tag}Hand"].add([v.index], 1.0 - w_tp_pad, "REPLACE")
+                            if w_tp_pad > 1e-4:
+                                body_obj.vertex_groups[f"{side_tag}ThumbProximal"].add([v.index], w_tp_pad, "REPLACE")
+                            else:
+                                body_obj.vertex_groups[f"{side_tag}ThumbProximal"].remove([v.index])
+
+    # Universal safety guard: ensure no vertex on Char_Body was left unweighted after group isolation
+    deform_vg_ids = {
+        vg.index for vg in body_obj.vertex_groups if not vg.name.startswith("_Mask_") and arm_data.bones.get(vg.name) and arm_data.bones[vg.name].use_deform
+    }
+    for v in body_obj.data.vertices:
+        tot_w = sum(g.weight for g in v.groups if g.group in deform_vg_ids and g.weight > 1e-5)
+        if tot_w < 1e-4:
+            fallback_bone = "LeftHand" if v.co.x >= 0.0 else "RightHand"
+            body_obj.vertex_groups[fallback_bone].add([v.index], 1.0, "REPLACE")
 
     _enforce_max_4_influences(body_obj)
     _attach_armature_modifier(body_obj, arm_obj)

@@ -617,6 +617,101 @@ def _rotate_around_axis(vec: Vector, axis: Vector, angle_rad: float) -> Vector:
     return vec * ca + axis.cross(vec) * sa + axis * (axis.dot(vec) * (1.0 - ca))
 
 
+def _compute_thumb_frame(
+    spec: CharacterSpec,
+    wrist_center: Vector,
+    hand_dir: Vector,
+    hand_dorsal: Vector,
+    pinky_dir: Vector,
+) -> Dict[str, object]:
+    """Compute shared mirror-symmetric lower radial-palmar thumb root, 46-deg opposable frame,
+    and phalanx centerline points used identically by `base_body.py` and `rig.py`.
+    """
+    radial_dir = -pinky_dir
+    palmar_dir = -hand_dorsal
+
+    # Exact analytical positions of the 4 corners of `thumb_quad` on `palm_ring_prox` (0.015) & `palm_ring_mid` (0.044)
+    th0 = math.radians(168.75)
+    c_th, s_th = math.cos(th0), math.sin(th0)
+
+    def _saddle_corners(dist_p: float, hw: float, ht: float, p_shift: float, bb: float, tw: float) -> Tuple[Vector, Vector]:
+        pc = wrist_center + hand_dir * dist_p + pinky_dir * p_shift
+        u_val = (1.0 - bb) * c_th + bb * (-1.0)
+        v_top = (1.0 - bb) * s_th + bb * 0.86
+        v_bot = (1.0 - bb) * (-s_th) + bb * (-0.90)
+        p_top = (
+            pc
+            + pinky_dir * (hw * u_val)
+            + hand_dorsal * (ht * v_top)
+            + radial_dir * (0.0040 * tw)
+            + palmar_dir * (0.0072 * tw)
+        )
+        p_bot = (
+            pc
+            + pinky_dir * (hw * u_val)
+            + hand_dorsal * (ht * v_bot)
+            + radial_dir * (0.0070 * tw)
+            + palmar_dir * (spec.thenar_pad_fullness * 1.08 * tw)
+        )
+        return p_top, p_bot
+
+    p_prox_0, p_prox_15 = _saddle_corners(
+        0.015, spec.palm_half_width * 0.93, spec.palm_half_thick * 1.06, -0.003, 0.32, 0.72
+    )
+    p_mid_0, p_mid_15 = _saddle_corners(
+        0.044, spec.palm_half_width * 1.02, spec.palm_half_thick * 1.02, -0.004, 0.70, 1.00
+    )
+    tc0 = 0.25 * (p_prox_0 + p_mid_0 + p_mid_15 + p_prox_15)
+
+    # Rest A-pose thumb direction: ~38.5 deg radial abduction + ~32 deg palmar pitch
+    abd_r = math.radians(spec.thumb_abduct_deg)
+    pit_r = math.radians(spec.thumb_pitch_palmar_deg)
+    in_palm = (hand_dir * math.cos(abd_r) + radial_dir * math.sin(abd_r)).normalized()
+    thumb_dir = (in_palm * math.cos(pit_r) + palmar_dir * math.sin(pit_r)).normalized()
+
+    # Pure mirror-symmetric Gram-Schmidt orthonormal basis (zero cross products -> identical Left/Right symmetry!)
+    dorsal_perp0 = (hand_dorsal - thumb_dir * hand_dorsal.dot(thumb_dir)).normalized()
+    ulnar_raw = pinky_dir - thumb_dir * pinky_dir.dot(thumb_dir)
+    ulnar_perp = (ulnar_raw - dorsal_perp0 * ulnar_raw.dot(dorsal_perp0)).normalized()
+
+    # ~46 deg opposition roll: thumb pad (-thumb_dorsal) aims diagonally across palm toward Index & Middle pads!
+    opp_r = math.radians(spec.thumb_oppose_deg)
+    thumb_dorsal = (dorsal_perp0 * math.cos(opp_r) - ulnar_perp * math.sin(opp_r)).normalized()
+    thumb_pad_dir = -thumb_dorsal
+    thumb_side = (ulnar_perp * math.cos(opp_r) + dorsal_perp0 * math.sin(opp_r)).normalized()
+
+    t_base_c = tc0 + thumb_dir * 0.014
+    t_pts: List[Vector] = [t_base_c]
+    seg_dorsals: List[Vector] = [thumb_dorsal]
+
+    # Stockier 2-phalange Vinyl-Toy thumb: Step 1 -> IP joint, Step 2 -> fleshy distal pulp, Step 3 -> round tip
+    step_defs = (
+        (0.021, spec.thumb_prox_radius, 0.0150, 0.0162, 10.0),
+        (0.019, spec.thumb_dist_radius, 0.0140, 0.0164, 20.0),
+        (0.013, 0.0114, 0.0104, 0.0112, 27.0),
+    )
+    c_cur = t_base_c
+    for s_len, _rw, _rd, _rp, t_curl_deg in step_defs:
+        tcr = math.radians(t_curl_deg)
+        seg_dir = (thumb_dir * math.cos(tcr) + thumb_pad_dir * math.sin(tcr)).normalized()
+        seg_dor = (thumb_dorsal * math.cos(tcr) + thumb_dir * math.sin(tcr)).normalized()
+        c_cur = c_cur + seg_dir * s_len
+        t_pts.append(c_cur)
+        seg_dorsals.append(seg_dor)
+
+    return {
+        "tc0": tc0,
+        "saddle_verts": (p_prox_0, p_mid_0, p_mid_15, p_prox_15),
+        "thumb_dir": thumb_dir,
+        "thumb_dorsal": thumb_dorsal,
+        "thumb_pad_dir": thumb_pad_dir,
+        "thumb_side": thumb_side,
+        "t_pts": t_pts,
+        "seg_dorsals": seg_dorsals,
+        "step_defs": step_defs,
+    }
+
+
 def _build_body(
     spec: CharacterSpec,
     collection: bpy.types.Collection,
@@ -928,8 +1023,18 @@ def _build_body(
         for cw in col_widths:
             u_nodes.append(u_nodes[-1] + cw)
 
-        def _make_palm_ring(dist_p: float, half_w: float, half_t: float, p_shift: float, box_blend: float) -> List[bmesh.types.BMVert]:
+        def _make_palm_ring(
+            dist_p: float,
+            half_w: float,
+            half_t: float,
+            p_shift: float,
+            box_blend: float,
+            thenar_w: float = 0.0,
+        ) -> List[bmesh.types.BMVert]:
             p_center = wrist_center + hand_dir * dist_p + pinky_dir * p_shift
+            radial_dir = -pinky_dir
+            palmar_dir = -hand_dorsal
+            full = spec.thenar_pad_fullness * thenar_w
             verts_16: List[bmesh.types.BMVert] = []
             for k in range(8):
                 th = ring_thetas[k]
@@ -938,7 +1043,13 @@ def _build_body(
                 arch_v = 1.0 - 0.14 * (grid_u * grid_u)
                 u_val = (1.0 - box_blend) * ell_u + box_blend * grid_u
                 v_val = (1.0 - box_blend) * ell_v + box_blend * arch_v
-                verts_16.append(bm.verts.new(p_center + pinky_dir * (half_w * u_val) + hand_dorsal * (half_t * v_val)))
+                pt = p_center + pinky_dir * (half_w * u_val) + hand_dorsal * (half_t * v_val)
+                if thenar_w > 0.0:
+                    if k == 0:
+                        pt = pt + radial_dir * (0.0040 * thenar_w) + palmar_dir * (0.0072 * thenar_w)
+                    elif k == 1:
+                        pt = pt + radial_dir * (0.0015 * thenar_w) + palmar_dir * (0.0020 * thenar_w)
+                verts_16.append(bm.verts.new(pt))
             for k in range(8):
                 th = ring_thetas[8 + k]
                 ell_u, ell_v = math.cos(th), math.sin(th)
@@ -946,16 +1057,38 @@ def _build_body(
                 arch_v = -(1.0 - 0.10 * (grid_u * grid_u))
                 u_val = (1.0 - box_blend) * ell_u + box_blend * grid_u
                 v_val = (1.0 - box_blend) * ell_v + box_blend * arch_v
-                verts_16.append(bm.verts.new(p_center + pinky_dir * (half_w * u_val) + hand_dorsal * (half_t * v_val)))
+                pt = p_center + pinky_dir * (half_w * u_val) + hand_dorsal * (half_t * v_val)
+                if thenar_w > 0.0:
+                    # Plush palmar-radial thenar eminence (`palcove brisko`) + subtle hypothenar heel pad
+                    if k == 7:
+                        pt = pt + radial_dir * (0.0070 * thenar_w) + palmar_dir * (full * 1.08)
+                    elif k == 6:
+                        pt = pt + radial_dir * (0.0040 * thenar_w) + palmar_dir * (full * 1.18)
+                    elif k == 5:
+                        pt = pt + radial_dir * (0.0012 * thenar_w) + palmar_dir * (full * 0.80)
+                    elif k == 4:
+                        pt = pt + palmar_dir * (full * 0.22)
+                    elif k == 1:
+                        pt = pt + palmar_dir * (0.0026 * thenar_w)
+                    elif k == 0:
+                        pt = pt + palmar_dir * (0.0017 * thenar_w)
+                verts_16.append(bm.verts.new(pt))
             return verts_16
 
-        palm_ring_prox = _make_palm_ring(0.026, spec.palm_half_width * 0.94, spec.palm_half_thick * 1.06, -0.002, 0.35)
+        # Lower radial-palmar thumb saddle (~first third of palm from wrist) + smooth palmar thenar pad
+        palm_ring_prox = _make_palm_ring(
+            0.015, spec.palm_half_width * 0.93, spec.palm_half_thick * 1.06, -0.003, 0.32, thenar_w=0.72
+        )
         _bridge_arm(ring_prev, palm_ring_prox)
 
-        palm_ring_mid = _make_palm_ring(0.056, spec.palm_half_width * 1.03, spec.palm_half_thick * 1.02, -0.003, 0.72)
+        palm_ring_mid = _make_palm_ring(
+            0.044, spec.palm_half_width * 1.02, spec.palm_half_thick * 1.02, -0.004, 0.70, thenar_w=1.00
+        )
         _bridge_arm(palm_ring_prox, palm_ring_mid)
 
-        palm_ring_dist = _make_palm_ring(spec.palm_length, spec.palm_half_width, spec.palm_half_thick * 0.92, -0.002, 1.00)
+        palm_ring_dist = _make_palm_ring(
+            spec.palm_length, spec.palm_half_width, spec.palm_half_thick * 0.92, -0.002, 1.00, thenar_w=0.0
+        )
         _bridge_arm(palm_ring_mid, palm_ring_dist)
 
         D_dist = palm_ring_dist[0:8]
@@ -1014,53 +1147,49 @@ def _build_body(
                 cur_f_patch, _, _ = _extrude_quad_patch(bm, cur_f_patch, _finger_step, cap_mat_index=0, wall_mat_index=0)
                 c_cur = c_next
 
-        # Plump Expressive Thumb on Radial Side
+        # Opposable Plush Vinyl-Toy Thumb emerging smoothly from Lower Radial-Palmar Thenar Pad
         thumb_quad = bm.faces.get((palm_ring_prox[0], palm_ring_mid[0], palm_ring_mid[15], palm_ring_prox[15]))
         if thumb_quad is not None:
-            tc0 = thumb_quad.calc_center_median()
-            thumb_dir = (-pinky_dir * 0.56 + hand_dir * 0.74 - hand_dorsal * 0.38).normalized()
-            thumb_up = hand_dorsal
-            thumb_side = thumb_dir.cross(thumb_up).normalized()
-            thumb_up = thumb_side.cross(thumb_dir).normalized()
+            tf = _compute_thumb_frame(spec, wrist_center, hand_dir, hand_dorsal, pinky_dir)
+            thumb_dir_v: Vector = tf["thumb_dir"]      # type: ignore[assignment]
+            thumb_dorsal_v: Vector = tf["thumb_dorsal"]  # type: ignore[assignment]
+            thumb_side_v: Vector = tf["thumb_side"]    # type: ignore[assignment]
+            t_pts_v: List[Vector] = tf["t_pts"]        # type: ignore[assignment]
+            seg_dorsals_v: List[Vector] = tf["seg_dorsals"]  # type: ignore[assignment]
+            step_defs_v = tf["step_defs"]
 
-            t_base_c = tc0 + thumb_dir * 0.015
-            t_rad0 = 0.0160 * _QUAD_TUBE_SUBD_COMP
+            d_comp = _QUAD_TUBE_SUBD_COMP * math.sqrt(2.0)
+            c0_v = palm_ring_prox[0]
+            c1_v = palm_ring_mid[0]
+            c2_v = palm_ring_mid[15]
+            c3_v = palm_ring_prox[15]
+            orig_cos = (c0_v.co.copy(), c1_v.co.copy(), c2_v.co.copy(), c3_v.co.copy())
 
-            def _thumb_base(co: Vector) -> Vector:
-                rel = co - tc0
-                su = 1.0 if rel.dot(thumb_side) >= 0.0 else -1.0
-                sv = 1.0 if rel.dot(thumb_up) >= 0.0 else -1.0
-                return t_base_c + thumb_side * (su * t_rad0) + thumb_up * (sv * t_rad0 * 0.94)
+            # Step 0: Smooth wide cushion flare from the thenar mound into the opposed thumb shaft (zero step/pinch!)
+            cur_t_patch, _, vmap0 = _extrude_quad_patch(bm, [thumb_quad], lambda co: co.copy(), cap_mat_index=0, wall_mat_index=0)
+            c0_v, c1_v, c2_v, c3_v = vmap0[c0_v], vmap0[c1_v], vmap0[c2_v], vmap0[c3_v]
+            t_base_c = t_pts_v[0]
+            target0 = (
+                t_base_c + thumb_dorsal_v * (0.0168 * d_comp),
+                t_base_c + thumb_side_v * (0.0182 * d_comp),
+                t_base_c - thumb_dorsal_v * (0.0188 * d_comp),
+                t_base_c - thumb_side_v * (0.0190 * d_comp),
+            )
+            for cv, oco, tco in zip((c0_v, c1_v, c2_v, c3_v), orig_cos, target0):
+                cv.co = (oco + thumb_dir_v * 0.014) * 0.42 + tco * 0.58
 
-            cur_t_patch, _, _ = _extrude_quad_patch(bm, [thumb_quad], _thumb_base, cap_mat_index=0, wall_mat_index=0)
-            c_t = t_base_c
-
-            thumb_steps = [
-                (0.021, 0.0146, 12.0),
-                (0.019, 0.0136, 24.0),
-                (0.013, 0.0094, 32.0),
-            ]
-            for s_len, t_r, t_curl_deg in thumb_steps:
-                tc_rad = math.radians(t_curl_deg)
-                t_seg_dir = (thumb_dir * math.cos(tc_rad) + pinky_dir * (0.45 * math.sin(tc_rad)) + hand_dir * (0.55 * math.sin(tc_rad))).normalized()
-                c_t_next = c_t + t_seg_dir * s_len
-                cr_t = t_r * _QUAD_TUBE_SUBD_COMP
-
-                def _thumb_step(
-                    co: Vector,
-                    cn: Vector = c_t_next,
-                    cc: Vector = c_t,
-                    ts: Vector = thumb_side,
-                    tu: Vector = thumb_up,
-                    rad_t: float = cr_t,
-                ) -> Vector:
-                    rel = co - cc
-                    su = 1.0 if rel.dot(ts) >= 0.0 else -1.0
-                    sv = 1.0 if rel.dot(tu) >= 0.0 else -1.0
-                    return cn + ts * (su * rad_t) + tu * (sv * rad_t * 0.95)
-
-                cur_t_patch, _, _ = _extrude_quad_patch(bm, cur_t_patch, _thumb_step, cap_mat_index=0, wall_mat_index=0)
-                c_t = c_t_next
+            # Steps 1..3: Proximal shaft (IP joint) -> Fleshy Distal Pad -> Rounded Dome Tip
+            for step_i, (_s_len, rw, rd, rp, _t_curl) in enumerate(step_defs_v, start=1):
+                cur_t_patch, _, vmap_s = _extrude_quad_patch(
+                    bm, cur_t_patch, lambda co: co.copy(), cap_mat_index=0, wall_mat_index=0
+                )
+                c0_v, c1_v, c2_v, c3_v = vmap_s[c0_v], vmap_s[c1_v], vmap_s[c2_v], vmap_s[c3_v]
+                cn = t_pts_v[step_i]
+                sd = seg_dorsals_v[step_i]
+                c0_v.co = cn + sd * (rd * d_comp)
+                c1_v.co = cn + thumb_side_v * (rw * d_comp)
+                c2_v.co = cn - sd * (rp * d_comp)
+                c3_v.co = cn - thumb_side_v * (rw * d_comp)
 
     return _finalize_quad_object(
         bm=bm,

@@ -50,6 +50,7 @@ from character_engine.preview_rig import _aim_object_at, build_lookdev_studio
 from character_engine.build_base_character import clear_scene
 from character_engine.rig import build_character_rig
 from character_engine.animations import (
+    _orient_bone_world,
     apply_expression_shock,
     apply_expression_suspicious,
     apply_idle_stand_pose,
@@ -303,6 +304,270 @@ def render_v1c_qa_sheet(
     return outputs
 
 
+def render_v1e_qa_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    body_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1e",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render dedicated 4-view v1e Thumb & Hand QA sheet:
+    1. `hands_sit_closeup`: 1:1 comparison vs `char_rig_v1d_sit_flank_closeup.png`
+    2. `hand_palm_detail`: close-up from palmar / inner-thumb side showing soft thenar pad & lower wrist-side root
+    3. `hand_card_pinch`: temporary test pose with a `0.063 x 0.088 m` Cabo playing card pinched cleanly between thumb & index/middle pads (cleaned up immediately; NOT exported to `.glb`!)
+    4. `walk_3q`: `Walk_Loop` 3/4 regression test
+    """
+    import bmesh
+    from mathutils import Euler, Matrix
+    from character_engine.materials import _make_pbr_mat
+
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 70.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    az_3q = math.radians(36.0)
+
+    # 1. `hands_sit_closeup`: Exact 1:1 framing with `char_rig_v1d_sit_flank_closeup.png`
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_fl = math.radians(38.0)
+    fl_dist = 1.32
+    fl_tgt = Vector((0.03, -0.11, 0.70))
+    _shoot(
+        "hands_sit_closeup",
+        Vector((0.03 + math.sin(az_fl) * fl_dist, -0.11 - math.cos(az_fl) * fl_dist, 0.77)),
+        fl_tgt,
+        75.0,
+    )
+
+    # 2. `hand_palm_detail`: Supinate Left forearm gently forward so studio lights illuminate the open palm,
+    #    soft palmar thenar pad (`palcove brisko`), low wrist-side root, and ~46-deg thumb opposition!
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_idle_stand_pose(arm_obj, phase_rad=0.0, blink_w=0.0)
+    _orient_bone_world(arm_obj, "LeftUpperArm", Vector((0.22, -0.22, -0.95)), Vector((0.88, -0.46, 0.0)))
+    _orient_bone_world(arm_obj, "LeftLowerArm", Vector((-0.08, -0.92, 0.38)), Vector((0.35, 0.34, -0.87)))
+    # Dorsal points downward-back (+0.32, +0.36, -0.88) -> PALM (-Z) faces UP-FORWARD (-0.32, -0.36, +0.88) toward key light!
+    _orient_bone_world(arm_obj, "LeftHand", Vector((-0.10, -0.94, 0.32)), Vector((0.32, 0.36, -0.88)))
+    # Keep fingers & thumb in open/relaxed anatomical pose so thenar pad & opposition angle are crystal clear
+    for fn, sc in (("Index", 0.85), ("Middle", 0.95), ("Ring", 1.05), ("Little", 1.15)):
+        arm_obj.pose.bones[f"Left{fn}Proximal"].rotation_euler = Euler((math.radians(-6.0 * sc), 0.0, 0.0), "XYZ")
+        arm_obj.pose.bones[f"Left{fn}Intermediate"].rotation_euler = Euler((math.radians(-7.0 * sc), 0.0, 0.0), "XYZ")
+    arm_obj.pose.bones["LeftThumbProximal"].rotation_euler = Euler((math.radians(-2.0), 0.0, 0.0), "XYZ")
+    arm_obj.pose.bones["LeftThumbDistal"].rotation_euler = Euler((math.radians(-3.0), 0.0, 0.0), "XYZ")
+    bpy.context.view_layer.update()
+
+    lh_head = arm_obj.matrix_world @ arm_obj.pose.bones["LeftHand"].head
+    lh_tail = arm_obj.matrix_world @ arm_obj.pose.bones["LeftHand"].tail
+    palm_focus = lh_head.lerp(lh_tail, 0.58) + Vector((-0.010, -0.006, 0.012))
+    # Shoot from inner-radial / palmar 3/4 angle showing full open palm, soft thenar pad, cuff & opposed thumb
+    _shoot(
+        "hand_palm_detail",
+        palm_focus + Vector((-0.26, -0.41, 0.28)),
+        palm_focus,
+        78.0,
+    )
+
+    # 3. `hand_card_pinch`: Temporary test pose + temporary `0.063 x 0.088 m` Cabo playing card
+    #    pinched cleanly between thumb pad and index/middle pads (deleted immediately in `finally:`!)
+    temp_card_obj = None
+    temp_card_mesh = None
+    temp_card_mat = None
+    try:
+        reset_rig_and_expressions(arm_obj, head_obj)
+        apply_sit_table_pose(arm_obj, phase_rad=0.2)
+
+        # Hold Left hand comfortably forward in handshake/card-pinch orientation:
+        # Back of hand faces outward (+X), palm faces inward (-X), thumb comes over from top/front onto near card face!
+        _orient_bone_world(arm_obj, "LeftUpperArm", Vector((0.20, -0.30, -0.93)), Vector((0.86, -0.42, 0.28)))
+        _orient_bone_world(arm_obj, "LeftLowerArm", Vector((-0.22, -0.90, 0.38)), Vector((0.92, -0.18, 0.34)))
+        _orient_bone_world(arm_obj, "LeftHand", Vector((-0.20, -0.92, 0.34)), Vector((0.92, -0.16, 0.36)))
+
+        pbs = arm_obj.pose.bones
+        # Index & Middle curl behind the far (+X) face of the card; Ring & Little tuck naturally further in
+        pbs["LeftIndexProximal"].rotation_euler = Euler((math.radians(-28.0), 0.0, 0.0), "XYZ")
+        pbs["LeftIndexIntermediate"].rotation_euler = Euler((math.radians(-32.0), 0.0, 0.0), "XYZ")
+        pbs["LeftMiddleProximal"].rotation_euler = Euler((math.radians(-32.0), 0.0, 0.0), "XYZ")
+        pbs["LeftMiddleIntermediate"].rotation_euler = Euler((math.radians(-36.0), 0.0, 0.0), "XYZ")
+        pbs["LeftRingProximal"].rotation_euler = Euler((math.radians(-48.0), 0.0, 0.0), "XYZ")
+        pbs["LeftRingIntermediate"].rotation_euler = Euler((math.radians(-54.0), 0.0, 0.0), "XYZ")
+        pbs["LeftLittleProximal"].rotation_euler = Euler((math.radians(-54.0), 0.0, 0.0), "XYZ")
+        pbs["LeftLittleIntermediate"].rotation_euler = Euler((math.radians(-60.0), 0.0, 0.0), "XYZ")
+
+        # Opposable thumb flexes diagonally across onto the near (-X) face of the card opposite Index/Middle!
+        pbs["LeftThumbProximal"].rotation_euler = Euler((math.radians(-28.0), 0.0, math.radians(10.0)), "XYZ")
+        pbs["LeftThumbDistal"].rotation_euler = Euler((math.radians(-20.0), 0.0, 0.0), "XYZ")
+        bpy.context.view_layer.update()
+
+        # Sample exact evaluated surface contact points on ThumbDistal pad vs Index/Middle pads for zero-gap card pinch!
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev_body = body_obj.evaluated_get(deps)
+        me_eval = ev_body.to_mesh()
+        mw_b = ev_body.matrix_world
+
+        td_head = arm_obj.matrix_world @ pbs["LeftThumbDistal"].head
+        td_tail = arm_obj.matrix_world @ pbs["LeftThumbDistal"].tail
+        td_pad_pt = td_head.lerp(td_tail, 0.62)
+
+        idx_head = arm_obj.matrix_world @ pbs["LeftIndexIntermediate"].head
+        idx_tail = arm_obj.matrix_world @ pbs["LeftIndexIntermediate"].tail
+        mid_head = arm_obj.matrix_world @ pbs["LeftMiddleIntermediate"].head
+        mid_tail = arm_obj.matrix_world @ pbs["LeftMiddleIntermediate"].tail
+        finger_pad_pt = 0.60 * idx_head.lerp(idx_tail, 0.65) + 0.40 * mid_head.lerp(mid_tail, 0.60)
+
+        pinch_dir = finger_pad_pt - td_pad_pt
+        pinch_dist = pinch_dir.length
+        pinch_nrm = pinch_dir.normalized() if pinch_dist > 1e-5 else Vector((0.8, -0.2, -0.5)).normalized()
+
+        thumb_max_s = -1e9
+        finger_min_s = 1e9
+        for v in me_eval.vertices:
+            wco = mw_b @ v.co
+            if (wco - td_pad_pt).length < 0.020:
+                thumb_max_s = max(thumb_max_s, (wco - td_pad_pt).dot(pinch_nrm))
+            if (wco - finger_pad_pt).length < 0.022:
+                finger_min_s = min(finger_min_s, (wco - td_pad_pt).dot(pinch_nrm))
+        ev_body.to_mesh_clear()
+
+        # Auto-calibrate thumb flexion so gap between evaluated thumb pad & index/middle pads == card_thick + 1.0 mm (zero poke-through!)
+        card_thick = 0.0015
+        target_gap = card_thick + 0.0012
+        cur_gap = finger_min_s - thumb_max_s
+        if abs(cur_gap - target_gap) > 0.0003:
+            delta_deg = math.degrees(max(-0.35, min(0.38, (cur_gap - target_gap) / 0.042)))
+            pbs["LeftThumbProximal"].rotation_euler = Euler(
+                (math.radians(-28.0 - delta_deg * 0.72), 0.0, math.radians(10.0 + delta_deg * 0.22)), "XYZ"
+            )
+            pbs["LeftThumbDistal"].rotation_euler = Euler(
+                (math.radians(-20.0 - delta_deg * 0.35), 0.0, 0.0), "XYZ"
+            )
+            bpy.context.view_layer.update()
+
+            deps = bpy.context.evaluated_depsgraph_get()
+            ev_body = body_obj.evaluated_get(deps)
+            me_eval = ev_body.to_mesh()
+            td_head = arm_obj.matrix_world @ pbs["LeftThumbDistal"].head
+            td_tail = arm_obj.matrix_world @ pbs["LeftThumbDistal"].tail
+            td_pad_pt = td_head.lerp(td_tail, 0.62)
+            pinch_dir = finger_pad_pt - td_pad_pt
+            pinch_nrm = pinch_dir.normalized() if pinch_dir.length > 1e-5 else pinch_nrm
+            thumb_max_s = -1e9
+            finger_min_s = 1e9
+            for v in me_eval.vertices:
+                wco = mw_b @ v.co
+                if (wco - td_pad_pt).length < 0.022:
+                    thumb_max_s = max(thumb_max_s, (wco - td_pad_pt).dot(pinch_nrm))
+                if (wco - finger_pad_pt).length < 0.024:
+                    finger_min_s = min(finger_min_s, (wco - td_pad_pt).dot(pinch_nrm))
+            ev_body.to_mesh_clear()
+
+        pinch_contact_mid = td_pad_pt + pinch_nrm * (0.5 * (thumb_max_s + finger_min_s))
+
+        # Card orientation: normal = `pinch_nrm` (thumb pad on `-pinch_nrm` face, index/middle on `+pinch_nrm` face!),
+        # `card_y_ax` (`0.088 m` height) strictly UPWARD (+Z); `open_edge_dir` toward studio front (-Y) so studio Key light hits it!
+        card_z_up = Vector((-0.14, -0.20, 0.97)).normalized()
+        card_y_ax = (card_z_up - pinch_nrm * card_z_up.dot(pinch_nrm)).normalized()
+        if card_y_ax.z < 0.0:
+            card_y_ax = -card_y_ax
+        card_x_ax = card_y_ax.cross(pinch_nrm).normalized()
+        open_edge_dir = card_x_ax if card_x_ax.y < 0.0 else -card_x_ax
+
+        # Pinch grips the lower corner so the full 0.063 x 0.088 m Cabo card fans upward & toward the open lit side!
+        card_center = pinch_contact_mid + open_edge_dir * 0.008 + card_y_ax * 0.026
+
+        bm_card = bmesh.new()
+        bmesh.ops.create_cube(bm_card, size=1.0)
+        for v in bm_card.verts:
+            v.co = Vector((v.co.x * 0.063, v.co.y * 0.088, v.co.z * card_thick))
+        bmesh.ops.bevel(bm_card, geom=list(bm_card.edges), offset=0.0004, segments=1, affect="EDGES")
+        temp_card_mesh = bpy.data.meshes.new("Temp_CaboCard_Mesh")
+        bm_card.to_mesh(temp_card_mesh)
+        bm_card.free()
+        for p in temp_card_mesh.polygons:
+            p.use_smooth = True
+
+        temp_card_mat = _make_pbr_mat("Temp_Mat_CaboCard", (0.95, 0.94, 0.90), roughness=0.42, spec_ior=0.45)
+        temp_card_mesh.materials.append(temp_card_mat)
+
+        temp_card_obj = bpy.data.objects.new("Temp_CaboCard", temp_card_mesh)
+        scene.collection.objects.link(temp_card_obj)
+        rot_m = Matrix((card_x_ax, card_y_ax, pinch_nrm)).transposed().to_4x4()
+        rot_m.translation = card_center
+        temp_card_obj.matrix_world = rot_m
+        bpy.context.view_layer.update()
+
+        # Shoot from the brightly-lit front-palmar 3/4 side (`-pinch_nrm` = thumb face + `open_edge_dir` = front `-Y`!):
+        # Shows thumb pad & palmar thenar pad pressing near face AND curled Index/Middle pads supporting opposite face!
+        pinch_focus = pinch_contact_mid + card_y_ax * 0.008
+        cam_dir = (-pinch_nrm * 0.64 + open_edge_dir * 0.72 + card_y_ax * 0.26).normalized()
+        _shoot(
+            "hand_card_pinch",
+            pinch_focus + cam_dir * 0.45,
+            pinch_focus,
+            80.0,
+        )
+    finally:
+        if temp_card_obj is not None:
+            bpy.data.objects.remove(temp_card_obj, do_unlink=True)
+        if temp_card_mesh is not None and temp_card_mesh.users == 0:
+            bpy.data.meshes.remove(temp_card_mesh)
+        if temp_card_mat is not None and temp_card_mat.users == 0:
+            bpy.data.materials.remove(temp_card_mat)
+        reset_rig_and_expressions(arm_obj, head_obj)
+
+    # 4. `walk_3q`: Regression test of Walk_Loop from 3/4 front
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    _shoot(
+        "walk_3q",
+        Vector((math.sin(az_3q) * 3.60, -math.cos(az_3q) * 3.60, 0.86)),
+        Vector((0.0, 0.0, 0.80)),
+        70.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("hands_sit_closeup", "hand_palm_detail", "hand_card_pinch", "walk_3q"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["sheet"] = sheet_path
+    return outputs
+
+
 def render_v1d_qa_sheet(
     renders_dir: str,
     arm_obj: bpy.types.Object,
@@ -494,8 +759,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1d",
-    qa_mode: str = "v1d",
+    prefix: str = "char_rig_v1e",
+    qa_mode: str = "v1e",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -513,6 +778,7 @@ def build_rig_and_export_hero(
     rig_info = build_character_rig(char_spec, char_objs, outfit_groups)
     arm_obj = rig_info["armature"]
     head_obj = char_objs["Char_Head"]
+    body_obj = char_objs["Char_Body"]
 
     actions = build_core_animations(arm_obj, head_obj)
 
@@ -520,7 +786,16 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1d":
+    if qa_mode == "v1e":
+        render_paths = render_v1e_qa_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            body_obj=body_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1d":
         render_paths = render_v1d_qa_sheet(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -581,5 +856,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1d", qa_mode="v1d")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1e", qa_mode="v1e")
     print("RIGGED_HERO_BUILD_RESULT:", out)

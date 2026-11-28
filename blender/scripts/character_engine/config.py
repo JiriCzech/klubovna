@@ -94,6 +94,14 @@ class CharacterSpec:
     palm_half_thick: float = 0.024
     finger_base_length: float = 0.066
 
+    # Opposable Vinyl-Toy thumb & palmar thenar pad (Task #05d)
+    thenar_pad_fullness: float = 0.0108   # Plush palmar-radial mound thickness near wrist
+    thumb_abduct_deg: float = 38.5        # Rest A-pose radial abduction (~35-42 deg outward)
+    thumb_pitch_palmar_deg: float = 27.0  # Smooth rest palmar pitch (zero inner-web fold crease)
+    thumb_oppose_deg: float = 46.0        # Opposition roll (~40-50 deg) aiming thumb pad at index/middle
+    thumb_prox_radius: float = 0.0165     # Stockier Vinyl-Toy proximal thumb radius (vs 0.0130 index)
+    thumb_dist_radius: float = 0.0158     # Plump rounded distal thumb pad radius
+
     # Legs & feet (sturdy column legs, smooth groin arch, chunky flat-soled feet on Z = 0.0)
     leg_spacing_half: float = 0.088
     thigh_radius: float = 0.072

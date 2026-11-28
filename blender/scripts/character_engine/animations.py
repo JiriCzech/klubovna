@@ -68,13 +68,17 @@ def _curl_hand_fingers(
     arm_obj: bpy.types.Object,
     side_tag: str,
     base_curl_deg: float = 24.0,
-    thumb_deg: float = 15.0,
+    thumb_deg: float = 10.0,
+    thumb_adduct_deg: float = 6.0,
 ) -> None:
     """Apply natural progressive inward palm curl to all 5 fingers (10 bones per hand).
 
-    Note: In our right-handed finger frames (+Y = along finger, +Z = dorsal / back of hand),
-    +X x +Y = +Z (dorsal), so NEGATIVE rot_x curls fingers smoothly INWARD toward the palm (-Z)!
+    Note: In our right-handed finger frames (+Y = along finger, +Z = dorsal / nail normal),
+    +X x +Y = +Z (dorsal), so NEGATIVE rot_x curls fingers & opposed thumb INWARD toward the palm!
+    On ThumbProximal, `s_sign * thumb_adduct_deg` around local +Z gently tucks the thumb forward/inward
+    along the radial border of the palm toward the Index finger.
     """
+    s_sign = 1.0 if side_tag == "Left" else -1.0
     # Progressive gentle arc from Index (slightly looser) to Little (slightly more curled)
     finger_scales = (
         ("Index", 0.84),
@@ -90,13 +94,13 @@ def _curl_hand_fingers(
         if pb_i is not None:
             pb_i.rotation_euler = Euler(_rad(-base_curl_deg * 1.10 * f_scale, 0.0, 0.0), "XYZ")
 
-    # Relaxed thumb curving softly inward toward palm (-Z)
+    # Opposable thumb: soft C-arc curving gently forward & inward toward palm/index (never a downward hook!)
     pb_tp = arm_obj.pose.bones.get(f"{side_tag}ThumbProximal")
     pb_td = arm_obj.pose.bones.get(f"{side_tag}ThumbDistal")
     if pb_tp is not None:
-        pb_tp.rotation_euler = Euler(_rad(-thumb_deg * 0.65, 0.0, 0.0), "XYZ")
+        pb_tp.rotation_euler = Euler(_rad(-thumb_deg * 0.55, 0.0, s_sign * thumb_adduct_deg), "XYZ")
     if pb_td is not None:
-        pb_td.rotation_euler = Euler(_rad(-thumb_deg * 1.05, 0.0, 0.0), "XYZ")
+        pb_td.rotation_euler = Euler(_rad(-thumb_deg * 0.85, 0.0, 0.0), "XYZ")
 
 
 def _keyframe_bones(
@@ -163,7 +167,9 @@ def apply_idle_stand_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0, bli
         hd_dir = Vector((s * 0.05, -0.26, -0.965))
         hd_dorsal = Vector((s * 0.96, -0.24, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
-        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=23.0 + 1.5 * breath, thumb_deg=15.0)
+        _curl_hand_fingers(
+            arm_obj, side_tag, base_curl_deg=23.0 + 1.5 * breath, thumb_deg=9.0, thumb_adduct_deg=5.5
+        )
 
     # Subtle knee softness
     pbs["LeftUpperLeg"].rotation_euler = Euler(_rad(-2.5, 0.0, 1.2 * sway), "XYZ")
@@ -248,7 +254,7 @@ def apply_sit_table_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         hd_dir = Vector((-s * 0.24, -0.96, -0.12))
         hd_dorsal = Vector((s * 0.44, 0.0, 0.90))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
-        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0, thumb_deg=14.0)
+        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0, thumb_deg=6.5, thumb_adduct_deg=-3.5)
 
     # Subtle focused card-player squint & eye scan
     squint = 0.5 + 0.5 * math.sin(phase_rad + 0.8)
@@ -343,7 +349,9 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         hd_dir = Vector((s * hd_out, -hd_vert_len * math.sin(hd_pitch), -hd_vert_len * math.cos(hd_pitch)))
         hd_dorsal = Vector((s * 0.97, -0.20, 0.0))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
-        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0 + 3.0 * max(0.0, arm_cp), thumb_deg=16.0)
+        _curl_hand_fingers(
+            arm_obj, side_tag, base_curl_deg=25.0 + 3.0 * max(0.0, arm_cp), thumb_deg=10.0, thumb_adduct_deg=6.5
+        )
 
     # Playful secondary bounce on rear hood & drawstrings
     lag_2 = math.sin(2.0 * phase_rad - 0.7)
