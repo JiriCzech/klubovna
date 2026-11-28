@@ -199,7 +199,7 @@ def build_ear(
     is buried inside the head; the back rim stands off the skull like a real ear.
     """
     bm = bmesh.new()
-    nxg, nyg, nzg = 2, 6, 8
+    nxg, nyg, nzg = 2, 8, 10
     verts_map, _ = _build_grid_box(bm, nxg, nyg, nzg)
 
     yaw = math.radians(spec.ear_yaw_deg)
@@ -222,28 +222,33 @@ def build_ear(
         z_world = spec.ear_center_z + zl
         # Follow exact skull side contour at each Z height so zero gap at top helix or earlobe!
         attach_z, _ = surf.side_point(s, spec.ear_front_y, z_world)
-        local_origin = Vector((attach_z.x, attach_mid.y, z_world)) + b_vec * (w_front * 0.35) + n_vec * (half_t - spec.ear_burial)
+        local_origin = Vector((attach_z.x, attach_mid.y, z_world)) + b_vec * (w_front * 0.30) + n_vec * (half_t - spec.ear_burial)
 
         # C-shaped rounded half-oval outline with gently narrower earlobe at bottom
-        dy_full = math.copysign(abs(dy) ** 0.78, dy)
-        taper = 1.0 - 0.28 * max(0.0, -dz) ** 2 - 0.06 * max(0.0, dz) ** 2
+        dy_full = math.copysign(abs(dy) ** 0.76, dy)
+        taper = 1.0 - 0.30 * max(0.0, -dz) ** 2 - 0.05 * max(0.0, dz) ** 2
         yl = dy_full * (w_back if dy >= 0.0 else w_front) * taper
         # C-curve: top helix & bottom lobe curve smoothly forward toward cheek
-        yl -= 0.005 * (dz * dz)
+        yl -= 0.0055 * (dz * dz)
 
-        thick = half_t * (1.0 - 0.28 * max(0.0, -dz) ** 2)
+        thick = half_t * (1.0 - 0.24 * max(0.0, -dz) ** 2)
         xl = dx * thick
         if dx > 0.0:
-            # Distinct soft C-concha hollow framed by plump outer helix rim (top, back, bottom)
-            qy = (dy - 0.04) / 0.58
-            qz = (dz + 0.03) / 0.64
+            # Raised plump outer C-helix ridge framing the clearly readable soft concha hollow
+            qy = (dy - 0.02) / 0.62
+            qz = (dz + 0.04) / 0.66
             r2 = qy * qy + qz * qz
             if r2 < 1.0:
-                xl -= spec.ear_concha_depth * ((1.0 - r2) ** 1.5) * (dx * dx)
+                xl -= spec.ear_concha_depth * ((1.0 - r2) ** 1.35) * (dx * dx)
+            # Soft rounded helix roll around outer C-perimeter (top, back, lower curve)
+            r_rim = math.sqrt(r2)
+            if dy > -0.15 and 0.65 < r_rim < 1.45:
+                rim_bump = math.exp(-((r_rim - 1.02) / 0.24) ** 2)
+                xl += 0.0042 * rim_bump * (dx * dx)
         # Tuck front attachment root smoothly deeper into skull; cup outer back rim gently
         root_tuck = max(0.0, -dy)
-        xl -= 0.009 * (root_tuck ** 1.3)
-        xl += 0.0030 * max(0.0, dy) ** 2
+        xl -= 0.011 * (root_tuck ** 1.25)
+        xl += 0.0045 * max(0.0, dy) ** 1.8
 
         v.co = Vector((local_origin.x, local_origin.y, 0.0)) + n_vec * xl + b_vec * yl + up * z_world
 

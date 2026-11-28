@@ -52,16 +52,16 @@ class CharacterSpec:
     nose_drop: float = 0.023           # Nose center in lower half between eyes
     nose_flare: float = 0.62           # Wide tangential Hermite skirt -> seamless blend
 
-    # Sculpted C-shaped ear pinna (Char_Ear_L/R)
-    ear_height: float = 0.078          # From upper eye third down to nose bottom
-    ear_thickness: float = 0.018
-    ear_depth_back: float = 0.043      # Visible C-pinna behind the attachment line
+    # Sculpted C-shaped ear pinna (Char_Ear_L/R) - aligned to upper eye third .. nose bottom
+    ear_height: float = 0.085          # Evaluates to ~7.6 cm (Z ~ 1.309 .. 1.385 m)
+    ear_thickness: float = 0.022       # Plump soft helix rim readable from side & front
+    ear_depth_back: float = 0.046      # Visible C-pinna behind the attachment line
     ear_depth_front: float = 0.016     # Buried front root into curved skull
-    ear_yaw_deg: float = 23.0          # Turned back so the concha faces slightly forward (-Y)
-    ear_center_z: float = 1.338
-    ear_front_y: float = -0.010
-    ear_concha_depth: float = 0.0105
-    ear_burial: float = 0.006          # Base root burial depth below the skin
+    ear_yaw_deg: float = 25.0          # Turned back so the concha faces slightly forward (-Y)
+    ear_center_z: float = 1.347        # Eye center / lower-third eye alignment (raised +9 mm from v1b)
+    ear_front_y: float = 0.008         # Behind vertical head midline (shifted +18 mm back from v1b)
+    ear_concha_depth: float = 0.0145   # Clear soft-shaded inner bowl inside C-helix
+    ear_burial: float = 0.0045         # Base root burial depth below the skin
 
     # Eyelid rest (open) elevation of the shell front edge - fully buried in the head
     eyelid_rest_upper_deg: float = 100.0
