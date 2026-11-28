@@ -184,14 +184,14 @@ def apply_idle_stand_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0, bli
         pbs[f"{side_tag}EyelidUpper"].rotation_euler = Euler(_rad(58.0 * blink_w, 0.0, 0.0), "XYZ")
         pbs[f"{side_tag}EyelidLower"].rotation_euler = Euler(_rad(-58.0 * blink_w, 0.0, 0.0), "XYZ")
 
-    # Gentle drawstring & hood follow-through (Drawstring +rot_x swings FORWARD -Y away from chest -> NEVER < 0!)
+    # Gentle drawstring & hood follow-through (subtle forward clearance only; live physics via Godot SpringBoneSimulator3D)
     pbs["Hood_Back"].rotation_euler = Euler(_rad(1.8 * math.sin(phase_rad - 0.8), 0.0, 0.0), "XYZ")
     for s_tag in ("L", "R"):
         pbs[f"Drawstring_{s_tag}_01"].rotation_euler = Euler(
-            _rad(1.8 + 1.4 * math.sin(phase_rad - 0.5), 0.0, 1.2 * sway), "XYZ"
+            _rad(0.6 + 0.5 * math.sin(phase_rad - 0.5), 0.0, 0.9 * sway), "XYZ"
         )
         pbs[f"Drawstring_{s_tag}_02"].rotation_euler = Euler(
-            _rad(2.0 + 1.6 * math.sin(phase_rad - 0.9), 0.0, 1.5 * sway), "XYZ"
+            _rad(0.7 + 0.6 * math.sin(phase_rad - 0.9), 0.0, 1.1 * sway), "XYZ"
         )
 
 
@@ -267,11 +267,10 @@ def apply_sit_table_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
         pbs[f"{side_tag}EyelidUpper"].rotation_euler = Euler(_rad(20.0 + 8.0 * squint, 0.0, 0.0), "XYZ")
         pbs[f"{side_tag}EyelidLower"].rotation_euler = Euler(_rad(-18.0 - 6.0 * squint, 0.0, 0.0), "XYZ")
 
-    # Natural gravity drape on hoodie drawstrings when leaning forward:
-    # Drawstring +X_bone = -X_world, so POSITIVE rot_x swings tips FORWARD (-Y) away from the tilted chest!
+    # Natural subtle chest-hugging drape on hoodie drawstrings in Sit_Table (no stiff wire-like float off chest!)
     for s_tag in ("L", "R"):
-        pbs[f"Drawstring_{s_tag}_01"].rotation_euler = Euler(_rad(7.5 + 1.4 * breath, 0.0, 0.0), "XYZ")
-        pbs[f"Drawstring_{s_tag}_02"].rotation_euler = Euler(_rad(3.5 + 1.0 * breath, 0.0, 0.0), "XYZ")
+        pbs[f"Drawstring_{s_tag}_01"].rotation_euler = Euler(_rad(1.2 + 0.4 * breath, 0.0, 0.0), "XYZ")
+        pbs[f"Drawstring_{s_tag}_02"].rotation_euler = Euler(_rad(0.6 + 0.3 * breath, 0.0, 0.0), "XYZ")
     pbs["Hood_Back"].rotation_euler = Euler(_rad(-5.5 + 1.2 * breath, 0.0, 0.0), "XYZ")
 
 
@@ -360,13 +359,13 @@ def apply_walk_loop_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
             arm_obj, side_tag, base_curl_deg=25.0 + 3.0 * max(0.0, arm_cp), thumb_deg=10.0, thumb_adduct_deg=6.5
         )
 
-    # Playful secondary bounce on rear hood & drawstrings (+rot_x >= +0.5 deg -> swings forward/sideways, NEVER into chest!)
+    # Playful subtle secondary bounce on rear hood & drawstrings (hug chest cleanly; Godot SpringBoneSimulator3D adds inertia)
     lag_2 = math.sin(2.0 * phase_rad - 0.7)
     pbs["Hood_Back"].rotation_euler = Euler(_rad(5.5 * lag_2, 0.0, 0.0), "XYZ")
     for s_tag in ("L", "R"):
-        pbs[f"Drawstring_{s_tag}_01"].rotation_euler = Euler(_rad(4.2 + 3.4 * lag_2, 0.0, -3.2 * c1), "XYZ")
+        pbs[f"Drawstring_{s_tag}_01"].rotation_euler = Euler(_rad(1.6 + 1.2 * lag_2, 0.0, -2.6 * c1), "XYZ")
         pbs[f"Drawstring_{s_tag}_02"].rotation_euler = Euler(
-            _rad(4.8 + 4.0 * math.sin(2.0 * phase_rad - 1.1), 0.0, -4.2 * c1), "XYZ"
+            _rad(1.8 + 1.4 * math.sin(2.0 * phase_rad - 1.1), 0.0, -3.4 * c1), "XYZ"
         )
 
 

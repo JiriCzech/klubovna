@@ -65,7 +65,7 @@ FP_GRIP_PRESETS: Dict[str, Dict[str, Any]] = {
             "RightRingIntermediate": (-54.0, 0.0, 0.0),
             "RightLittleProximal": (-42.0, 0.0, 20.0),
             "RightLittleIntermediate": (-60.0, 0.0, 0.0),
-            "RightThumbProximal": (-4.0, 0.0, -4.0),
+            "RightThumbProximal": (-9.0, 0.0, -4.0),
             "RightThumbDistal": (-8.0, 0.0, 0.0),
         },
         # Relative item transform in `RightHand` bone space (`m_hand_world.inverted() @ m_item_world`)
@@ -104,7 +104,7 @@ FP_GRIP_PRESETS: Dict[str, Dict[str, Any]] = {
             "RightRingIntermediate": (-50.0, 0.0, 0.0),
             "RightLittleProximal": (-36.0, 0.0, 18.0),
             "RightLittleIntermediate": (-56.0, 0.0, 0.0),
-            "RightThumbProximal": (12.0, 0.0, -6.0),
+            "RightThumbProximal": (4.0, 0.0, -4.0),
             "RightThumbDistal": (-14.0, 0.0, 0.0),
         },
         "socket_in_hand": {
@@ -115,7 +115,7 @@ FP_GRIP_PRESETS: Dict[str, Dict[str, Any]] = {
         "verified_metrics": {
             "clip_verts": 0,
             "cuff_clip_verts": 0,
-            "thumb_right_edge_gap_mm": 0.90,
+            "thumb_right_edge_gap_mm": 0.79,
         },
     },
 }

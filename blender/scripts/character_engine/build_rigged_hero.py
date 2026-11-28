@@ -305,6 +305,132 @@ def render_v1c_qa_sheet(
     return outputs
 
 
+def render_v1i_qa_outputs(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    body_obj: bpy.types.Object,
+    char_objs: Dict[str, bpy.types.Object],
+    outfit_groups: Dict[str, List[bpy.types.Object]],
+    prefix: str = "char_rig_v1i",
+    tile_size: int = 800,
+) -> Dict[str, Any]:
+    """Render all `v1i` polish QA outputs under strict Godot 4 LBS (`use_deform_preserve_volume = False`):
+      - `<prefix>_fp_card_16x9.png` (1280x720) – refined slim thumb Palm-Cradle Cabo card `12`
+      - `<prefix>_fp_phone_16x9.png` (1280x720) – refined slim thumb Palm-Cradle Smartphone
+      - `<prefix>_drawstrings_sheet.png` (1600x1600 2x2):
+          1. `drawstrings_sit_closeup` (3/4 chest & drawstrings in `Sit_Table`)
+          2. `drawstrings_walk_closeup` (3/4 chest, drawstrings & smooth armpit in `Walk_Loop`)
+          3. `drawstrings_side_profile` (pure 90 deg side profile in `Sit_Table` proving tight chest drape)
+          4. `drawstrings_collar_detail` (tight macro 3/4 detail of drawstring roots anchored inside hood collar!)
+    """
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    fp_outputs = render_first_person_lookdev(
+        renders_dir=renders_dir,
+        arm_obj=arm_obj,
+        head_obj=head_obj,
+        body_obj=body_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+        prefix=prefix,
+    )
+    outputs: Dict[str, Any] = dict(fp_outputs)
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 80.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    # Tile 1 (TL): `drawstrings_sit_closeup` – 3/4 chest & drawstrings in `Sit_Table`
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    az_ds = math.radians(24.0)
+    ds_dist = 1.05
+    ds_sit_tgt = Vector((0.0, -0.17, 0.85))
+    _shoot(
+        "drawstrings_sit_closeup",
+        Vector((ds_sit_tgt.x + math.sin(az_ds) * ds_dist, ds_sit_tgt.y - math.cos(az_ds) * ds_dist, 0.90)),
+        ds_sit_tgt,
+        80.0,
+    )
+
+    # Tile 3 (BL): `drawstrings_side_profile` – pure 90 deg side profile in `Sit_Table`
+    _shoot(
+        "drawstrings_side_profile",
+        Vector((1.02, -0.17, 0.86)),
+        Vector((0.0, -0.17, 0.85)),
+        85.0,
+    )
+
+    # Tile 4 (BR): `drawstrings_collar_detail` – tight macro 3/4 closeup on drawstring roots entering hood V-collar!
+    az_col = math.radians(48.0)
+    col_dist = 0.62
+    col_tgt = Vector((0.015, -0.145, 0.925))
+    _shoot(
+        "drawstrings_collar_detail",
+        Vector((col_tgt.x + math.sin(az_col) * col_dist, col_tgt.y - math.cos(az_col) * col_dist, 0.955)),
+        col_tgt,
+        92.0,
+    )
+
+    # Tile 2 (TR): `drawstrings_walk_closeup` – chest, drawstrings & smooth armpit in `Walk_Loop`
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_walk_loop_pose(arm_obj, phase_rad=0.0)
+    az_wa = math.radians(30.0)
+    wa_dist = 1.18
+    wa_tgt = Vector((0.06, -0.08, 1.03))
+    _shoot(
+        "drawstrings_walk_closeup",
+        Vector((wa_tgt.x + math.sin(az_wa) * wa_dist, wa_tgt.y - math.cos(az_wa) * wa_dist, 1.07)),
+        wa_tgt,
+        78.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    az_3q = math.radians(36.0)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    ds_sheet_path = os.path.join(renders_dir, f"{prefix}_drawstrings_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("drawstrings_sit_closeup", "drawstrings_walk_closeup", "drawstrings_side_profile", "drawstrings_collar_detail"),
+        ds_sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["drawstrings_sheet"] = ds_sheet_path
+    return outputs
+
+
 def render_v1h_qa_outputs(
     renders_dir: str,
     arm_obj: bpy.types.Object,
@@ -1262,8 +1388,8 @@ def render_rig_qa_sheet(
 
 def build_rig_and_export_hero(
     project_root: str,
-    prefix: str = "char_rig_v1h",
-    qa_mode: str = "v1h",
+    prefix: str = "char_rig_v1i",
+    qa_mode: str = "v1i",
 ) -> Dict[str, Any]:
     """Full end-to-end build -> rig -> animate -> QA render -> `.glb` export -> save `.blend`."""
     clear_scene()
@@ -1299,7 +1425,18 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1h":
+    if qa_mode == "v1i":
+        render_paths = render_v1i_qa_outputs(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            body_obj=body_obj,
+            char_objs=char_objs,
+            outfit_groups=outfit_groups,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1h":
         render_paths = render_v1h_qa_outputs(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -1401,5 +1538,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1h", qa_mode="v1h")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1i", qa_mode="v1i")
     print("RIGGED_HERO_BUILD_RESULT:", out)

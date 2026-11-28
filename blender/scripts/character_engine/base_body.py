@@ -684,11 +684,11 @@ def _compute_thumb_frame(
     t_pts: List[Vector] = [t_base_c]
     seg_dorsals: List[Vector] = [thumb_dorsal]
 
-    # Stockier 2-phalange Vinyl-Toy thumb: Step 1 -> IP joint, Step 2 -> fleshy distal pulp, Step 3 -> round tip
+    # Refined 2-phalange Vinyl-Toy thumb (~20-24% slimmer cross-section -> ~1.14x vs Index, +7% sleeker distal length!)
     step_defs = (
-        (0.021, spec.thumb_prox_radius, 0.0150, 0.0162, 10.0),
-        (0.019, spec.thumb_dist_radius, 0.0140, 0.0164, 20.0),
-        (0.013, 0.0114, 0.0104, 0.0112, 27.0),
+        (0.0220, spec.thumb_prox_radius, 0.0122, 0.0130, 10.0),
+        (0.0205, spec.thumb_dist_radius, 0.0110, 0.0124, 19.0),
+        (0.0140, 0.0086, 0.0078, 0.0084, 26.0),
     )
     c_cur = t_base_c
     for s_len, _rw, _rd, _rp, t_curl_deg in step_defs:
@@ -1165,18 +1165,18 @@ def _build_body(
             c3_v = palm_ring_prox[15]
             orig_cos = (c0_v.co.copy(), c1_v.co.copy(), c2_v.co.copy(), c3_v.co.copy())
 
-            # Step 0: Smooth wide cushion flare from the thenar mound into the opposed thumb shaft (zero step/pinch!)
+            # Step 0: Smooth slimmed cushion flare from the thenar mound into the opposed thumb shaft (-20% slimmer, zero step!)
             cur_t_patch, _, vmap0 = _extrude_quad_patch(bm, [thumb_quad], lambda co: co.copy(), cap_mat_index=0, wall_mat_index=0)
             c0_v, c1_v, c2_v, c3_v = vmap0[c0_v], vmap0[c1_v], vmap0[c2_v], vmap0[c3_v]
             t_base_c = t_pts_v[0]
             target0 = (
-                t_base_c + thumb_dorsal_v * (0.0168 * d_comp),
-                t_base_c + thumb_side_v * (0.0182 * d_comp),
-                t_base_c - thumb_dorsal_v * (0.0188 * d_comp),
-                t_base_c - thumb_side_v * (0.0190 * d_comp),
+                t_base_c + thumb_dorsal_v * (0.0136 * d_comp),
+                t_base_c + thumb_side_v * (0.0146 * d_comp),
+                t_base_c - thumb_dorsal_v * (0.0148 * d_comp),
+                t_base_c - thumb_side_v * (0.0148 * d_comp),
             )
             for cv, oco, tco in zip((c0_v, c1_v, c2_v, c3_v), orig_cos, target0):
-                cv.co = (oco + thumb_dir_v * 0.014) * 0.42 + tco * 0.58
+                cv.co = (oco + thumb_dir_v * 0.014) * 0.38 + tco * 0.62
 
             # Steps 1..3: Proximal shaft (IP joint) -> Fleshy Distal Pad -> Rounded Dome Tip
             for step_i, (_s_len, rw, rd, rp, _t_curl) in enumerate(step_defs_v, start=1):

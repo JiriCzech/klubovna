@@ -582,13 +582,15 @@ def _add_cord_tube(
 
 def compute_hoodie_drawstring_spines(
     hoodie_body_obj: Optional[bpy.types.Object] = None,
-    clearance_m: float = 0.0048,
+    clearance_m: float = 0.0018,
+    root_tuck_in_m: float = 0.0085,
 ) -> Dict[str, Dict[str, Any]]:
-    """Compute BVH-offset drawstring spines (`L`, `R`) following the evaluated front chest of `Outfit_Hoodie_Body`.
+    """Compute BVH-offset drawstring spines (`L`, `R`) anchored INSIDE the hood collar tunnel and hugging the chest.
 
-    Every spine point sits at least `radius + clearance_m` in front (`-Y`) of the evaluated hoodie chest surface
-    (including across the full cord diameter `x +/- r, z +/- 0.004`), guaranteeing `drawstring_clip_verts == 0`
-    and >= +4.5 mm real surface clearance along the entire cord down to the aglet tips.
+    - Root station (`i = 0`, `z = 1.168 m`) is intentionally buried `+root_tuck_in_m` (`+8.5 mm` in `+Y`) inside the
+      hoodie collar/hood V-tunnel so cords emerge seamlessly from the fabric with ZERO visible floating top cap!
+    - Free-hanging stations (`i = 2..10`, `z <= 1.150 m`) follow the evaluated front chest of `Outfit_Hoodie_Body`
+      tightly at `radius + clearance_m` (`r + 1.8 mm` -> natural ~1.5-2.0 mm surface gap with soft contact shadow!).
     """
     body_bvh = None
     body_mw = None
@@ -609,10 +611,10 @@ def compute_hoodie_drawstring_spines(
                 (0.0, 0.0),
                 (-r_q, 0.0),
                 (r_q, 0.0),
-                (0.0, -0.0045),
-                (0.0, 0.0045),
-                (-r_q * 0.75, -0.0035),
-                (r_q * 0.75, -0.0035),
+                (0.0, -0.0040),
+                (0.0, 0.0040),
+                (-r_q * 0.75, -0.0030),
+                (r_q * 0.75, -0.0030),
             )
             for dx, dz in sample_offsets:
                 ro_w = Vector((x_q + dx, -0.55, z_q + dz))
@@ -623,48 +625,52 @@ def compute_hoodie_drawstring_spines(
                     hits_y.append(pt_w.y)
             if hits_y:
                 return min(hits_y)
-        # Fallback analytical curve if no body_bvh provided
-        t_est = max(0.0, min(1.0, (1.152 - z_q) / 0.147))
+        t_est = max(0.0, min(1.0, (1.168 - z_q) / 0.163))
         return -0.128 - 0.036 * (t_est ** 0.65)
 
     spines: Dict[str, Dict[str, Any]] = {}
     for s_tag, side_sign, z_end in (("L", 1.0, 1.005), ("R", -1.0, 1.018)):
         x_c = side_sign * 0.033
-        z_start = 1.162  # Root emerges directly from beneath the overhanging front V-lip of `Outfit_Hoodie_Hood`!
-        n_s = 10
+        z_start = 1.168  # Buried inside the folded front V-collar tunnel of `Outfit_Hoodie_Hood`!
+        n_s = 11
         raw_pts: List[Vector] = []
         rads: List[float] = []
-        local_clrs: List[float] = []
+        is_free_flags: List[bool] = []
         for i in range(n_s + 1):
             t = i / n_s
             z = z_start + (z_end - z_start) * t
             x = x_c + side_sign * 0.002 * math.sin(math.pi * t)
-            r = 0.0062 if t < 0.80 else (0.0070 if t < 0.94 else 0.0052)
-            # Smoothly emerge from collar eyelet (`+2.2 mm` under hood overhang at `t=0`) to full `clearance_m` (`+5.0 mm`) by `t >= 0.16`
-            t_clr = min(1.0, t / 0.16)
-            s_clr = t_clr * t_clr * (3.0 - 2.0 * t_clr)
-            clr_i = 0.0022 * (1.0 - s_clr) + clearance_m * s_clr
+            r = 0.0060 if t < 0.80 else (0.0068 if t < 0.94 else 0.0050)
             y_surf = _frontmost_chest_y(x, z, r)
-            y_center = y_surf - (r + clr_i)
+            if i == 0:
+                # Buried +8.5 mm INSIDE the collar tunnel (hidden completely beneath the front hood lip!)
+                y_center = y_surf + root_tuck_in_m
+                is_free_flags.append(False)
+            elif i == 1:
+                # Transitional collar eyelet exit (`z ~ 1.153 m`): emerges right underneath the overhanging hood rim!
+                y_center = y_surf - (r + clearance_m * 0.80)
+                is_free_flags.append(False)
+            else:
+                # Free-hanging shaft (`z <= 1.140 m` down to aglet tip): hugs chest closely at `r + 1.8 mm`!
+                y_center = y_surf - (r + clearance_m)
+                is_free_flags.append(True)
             raw_pts.append(Vector((x, y_center, z)))
             rads.append(r)
-            local_clrs.append(clr_i)
 
-        # Smooth spine Y gently WITHOUT ever moving backward (+Y) closer to the chest surface!
+        # Smooth free-hanging spine Y gently WITHOUT ever moving backward (+Y) closer to the chest!
         pts = [p.copy() for p in raw_pts]
         for _ in range(2):
             nxt = [p.copy() for p in pts]
-            for i in range(1, n_s):
+            for i in range(2, n_s):
                 y_avg = 0.25 * pts[i - 1].y + 0.50 * pts[i].y + 0.25 * pts[i + 1].y
                 nxt[i].y = min(raw_pts[i].y, y_avg)
             pts = nxt
 
-        # Final BVH radial-ring safety check: guarantee even angled rings clear surface by >= local_clrs[i]!
+        # Final BVH radial-ring safety check on every free-hanging ring (`i >= 2`) so real clearance >= clearance_m!
         if body_bvh is not None and body_mw is not None and body_inv is not None:
-            for i in range(n_s + 1):
+            for i in range(2, n_s + 1):
                 p = pts[i]
                 r = rads[i]
-                clr_req = local_clrs[i]
                 tang = (pts[min(n_s, i + 1)] - pts[max(0, i - 1)]).normalized()
                 ref = Vector((0.0, -1.0, 0.0)) if abs(tang.y) < 0.9 else Vector((1.0, 0.0, 0.0))
                 b1 = tang.cross(ref).normalized()
@@ -680,14 +686,14 @@ def compute_hoodie_drawstring_spines(
                         nrm_w = (body_mw.to_3x3().inverted_safe().transposed() @ nrm_l).normalized()
                         sd = (v_w - loc_w).dot(nrm_w)
                         min_clear = min(min_clear, sd)
-                if min_clear < clr_req:
-                    pts[i].y -= (clr_req - min_clear) + 0.0004
+                if min_clear < clearance_m:
+                    pts[i].y -= (clearance_m - min_clear) + 0.0002
 
         spines[s_tag] = {
             "pts": pts,
             "rads": rads,
-            "head": pts[0].copy(),
-            "mid": pts[n_s // 2].copy(),
+            "head": pts[1].copy(),        # Pivot bone right at collar exit (`z ~ 1.153 m`), buried root stays 100% Chest!
+            "mid": pts[(1 + n_s) // 2].copy(),
             "tail": pts[-1].copy(),
         }
     return spines
@@ -699,9 +705,13 @@ def _build_hoodie_drawstrings(
     materials: Dict[str, bpy.types.Material],
     hoodie_body_obj: Optional[bpy.types.Object] = None,
 ) -> bpy.types.Object:
-    """Build two BVH-offset drawstrings following the curved hoodie chest with >= +4.5 mm clearance."""
+    """Build two drawstrings anchored inside the hood collar tunnel and hugging the chest at r + 1.8 mm."""
     bm = bmesh.new()
-    spines = compute_hoodie_drawstring_spines(hoodie_body_obj=hoodie_body_obj, clearance_m=0.0052)
+    spines = compute_hoodie_drawstring_spines(
+        hoodie_body_obj=hoodie_body_obj,
+        clearance_m=0.0018,
+        root_tuck_in_m=0.0085,
+    )
 
     for s_tag in ("L", "R"):
         _add_cord_tube(bm, spines[s_tag]["pts"], spines[s_tag]["rads"], mat_index=0)

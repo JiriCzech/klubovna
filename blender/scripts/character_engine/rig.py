@@ -532,23 +532,24 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
                     t_along = rel_tc.dot(t_axis_m)
                     t_perp = (rel_tc - t_axis_m * t_along).length
 
-                    # 1) Extruded 2-phalange Thumb (`t_along >= 0.004`, `t_perp < 0.032`):
-                    #    Checked BEFORE `dist_p >= 0.081` so distal thumb-tip vertices (`dist_p ~ 0.084..0.088`,
-                    #    `t_perp <= 0.031`) ALWAYS receive 100% ThumbDistal while Index knuckle (`t_perp >= 0.035`) stays untouched!
-                    if t_along >= 0.004 and t_perp < 0.032:
+                    # 1) Continuous C1 Thumb + Thenar Pad cushion (`t_along >= -0.018`, `t_perp < 0.036`):
+                    #    Single smooth Hand <-> ThumbProximal <-> ThumbDistal transition eliminates any pinched crease
+                    #    at the palm-thumb root under Godot 4 LBS (`use_deform_preserve_volume = False`)!
+                    if t_along >= 0.002 and t_perp < 0.031:
                         for vg in body_obj.vertex_groups:
                             if not vg.name.startswith("_Mask_"):
                                 vg.remove([v.index])
-                        if t_along <= 0.020:
-                            u0 = max(0.0, min(1.0, (t_along + 0.004) / 0.024))
+                        if t_along <= 0.028:
+                            # Broad 44 mm C1 ramp across CMC saddle & proximal shaft (`-0.016 .. +0.028`)
+                            u0 = max(0.0, min(1.0, (t_along + 0.016) / 0.044))
                             s0 = u0 * u0 * (3.0 - 2.0 * u0)
                             w_h = 1.0 - s0
                             w_tp = s0
                             w_td = 0.0
                         else:
                             w_h = 0.0
-                            # Smooth C1 transition across IP joint (`t_along ~ 0.034 m`)
-                            u1 = max(0.0, min(1.0, (t_along - 0.023) / 0.022))
+                            # Smooth C1 transition across IP joint (`t_along ~ 0.036 m` on elongated thumb)
+                            u1 = max(0.0, min(1.0, (t_along - 0.025) / 0.022))
                             s1 = u1 * u1 * (3.0 - 2.0 * u1)
                             w_tp = 1.0 - s1
                             w_td = s1
@@ -562,22 +563,75 @@ def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types
                     elif dist_p >= 0.081:
                         body_obj.vertex_groups[f"{side_tag}ThumbProximal"].remove([v.index])
                         body_obj.vertex_groups[f"{side_tag}ThumbDistal"].remove([v.index])
-                    # 3) Palmar-radial thenar pad (`palcove brisko`, `dist_p < 0.066`, radial side):
-                    #    0% Index..Little bleed + smooth C1 Hand <-> ThumbProximal cushion!
-                    elif dist_p < 0.066 and (co - w_pt).dot(-p_pnk) > 0.018:
+                    # 3) Palmar-radial thenar pad (`palcove brisko`, `dist_p < 0.072`, radial side):
+                    #    Continuous C1 match with `t_along = 0.002` above (`u0(0.002) = 18/44 = 0.409 -> s0 = 0.365`)
+                    #    with gentle radial falloff so ZERO sharp boundary forms in the palm under LBS!
+                    elif dist_p < 0.072 and (co - w_pt).dot(-p_pnk) > 0.010:
                         for fp in non_thumb_fingers:
                             body_obj.vertex_groups[f"{side_tag}{fp}Proximal"].remove([v.index])
                             body_obj.vertex_groups[f"{side_tag}{fp}Intermediate"].remove([v.index])
                         body_obj.vertex_groups[f"{side_tag}ThumbDistal"].remove([v.index])
-                        if -0.014 <= t_along < 0.004 and t_perp < 0.036:
-                            u_pad = max(0.0, min(1.0, (t_along + 0.014) / 0.022))
+                        if -0.018 <= t_along < 0.002 and t_perp < 0.040:
+                            u_pad = max(0.0, min(1.0, (t_along + 0.016) / 0.044))
                             s_pad = u_pad * u_pad * (3.0 - 2.0 * u_pad)
-                            w_tp_pad = 0.28 * s_pad
+                            r_t = max(0.0, min(1.0, (0.040 - t_perp) / 0.016))
+                            r_s = r_t * r_t * (3.0 - 2.0 * r_t)
+                            w_tp_pad = s_pad * r_s
                             body_obj.vertex_groups[f"{side_tag}Hand"].add([v.index], 1.0 - w_tp_pad, "REPLACE")
                             if w_tp_pad > 1e-4:
                                 body_obj.vertex_groups[f"{side_tag}ThumbProximal"].add([v.index], w_tp_pad, "REPLACE")
                             else:
                                 body_obj.vertex_groups[f"{side_tag}ThumbProximal"].remove([v.index])
+
+    # Gentle 2-pass local graph-Laplacian weight smoothing strictly in the thenar/thumb-base collar (`-0.016..+0.022`)
+    # for velvety crease-free palm-to-thumb deformation on BOTH hands under LBS (`preserve_volume = False`)!
+    b_adj: Dict[int, List[int]] = {v.index: [] for v in body_obj.data.vertices}
+    for e in body_obj.data.edges:
+        a, b = e.vertices[0], e.vertices[1]
+        b_adj[a].append(b)
+        b_adj[b].append(a)
+    thumb_smooth_verts: Set[int] = set()
+    for v in body_obj.data.vertices:
+        co = v.co
+        for _st, s_sign, sh_o, a_dir, w_pt, h_dir, _pp, tc0_m, t_axis_m in arm_meta:
+            if co.x * s_sign > 0.24:
+                s_proj = (co - sh_o).dot(a_dir)
+                dist_p = (co - w_pt).dot(h_dir)
+                if s_proj > 0.398 and dist_p < 0.074:
+                    rel_tc = co - tc0_m
+                    t_al = rel_tc.dot(t_axis_m)
+                    t_pe = (rel_tc - t_axis_m * t_al).length
+                    if -0.016 <= t_al <= 0.022 and t_pe < 0.036:
+                        thumb_smooth_verts.add(v.index)
+                break
+    b_vg_names = [vg.name for vg in body_obj.vertex_groups]
+    for _ in range(2):
+        snap_w: Dict[int, Dict[str, float]] = {}
+        for v in body_obj.data.vertices:
+            snap_w[v.index] = {
+                b_vg_names[g.group]: g.weight
+                for g in v.groups
+                if g.group < len(b_vg_names) and not b_vg_names[g.group].startswith("_Mask_") and g.weight > 1e-5
+            }
+        for vid in thumb_smooth_verts:
+            nbs = b_adj[vid]
+            if not nbs:
+                continue
+            acc: Dict[str, float] = {}
+            for k, val in snap_w[vid].items():
+                acc[k] = acc.get(k, 0.0) + val * 0.56
+            nb_f = 0.44 / len(nbs)
+            for nb in nbs:
+                for k, val in snap_w[nb].items():
+                    if any(fn in k for fn in non_thumb_fingers) or k.endswith("ThumbDistal"):
+                        continue
+                    acc[k] = acc.get(k, 0.0) + val * nb_f
+            for vg in body_obj.vertex_groups:
+                if not vg.name.startswith("_Mask_"):
+                    vg.remove([vid])
+            for k, val in acc.items():
+                if val > 1e-4:
+                    body_obj.vertex_groups[k].add([vid], val, "REPLACE")
 
     # Universal safety guard: ensure no vertex on Char_Body was left unweighted after group isolation
     deform_vg_ids = {
@@ -675,23 +729,26 @@ def _weight_hood_and_drawstrings(
         co = v.co
         is_left = co.x >= 0.0
         z_bot = 1.005 if is_left else 1.018
-        z_top = 1.162
-        t = max(0.0, min(1.0, (z_top - co.z) / (z_top - z_bot)))  # 0 at collar root, 1 at aglet tip
-        if t < 0.14:
-            s_root = t / 0.14
-            w_chest = 1.0 - s_root
-            w_01 = s_root
-            w_02 = 0.0
-        elif t < 0.55:
-            s_mid = (t - 0.14) / 0.41
-            w_chest = 0.0
-            w_01 = 1.0 - 0.55 * (s_mid * s_mid)
-            w_02 = 1.0 - w_01
+        z_exit = 1.153  # Collar exit eyelet: buried root (`z >= 1.153`) stays 100% anchored to `Chest`!
+        if co.z >= z_exit:
+            w_chest, w_01, w_02 = 1.0, 0.0, 0.0
         else:
-            s_tip = (t - 0.55) / 0.45
-            w_chest = 0.0
-            w_01 = 0.45 * ((1.0 - s_tip) ** 1.4)
-            w_02 = 1.0 - w_01
+            t = max(0.0, min(1.0, (z_exit - co.z) / (z_exit - z_bot)))  # 0 at collar exit, 1 at aglet tip
+            if t < 0.14:
+                s_root = t / 0.14
+                w_chest = 1.0 - s_root
+                w_01 = s_root
+                w_02 = 0.0
+            elif t < 0.55:
+                s_mid = (t - 0.14) / 0.41
+                w_chest = 0.0
+                w_01 = 1.0 - 0.55 * (s_mid * s_mid)
+                w_02 = 1.0 - w_01
+            else:
+                s_tip = (t - 0.55) / 0.45
+                w_chest = 0.0
+                w_01 = 0.45 * ((1.0 - s_tip) ** 1.4)
+                w_02 = 1.0 - w_01
 
         if w_chest > 1e-4:
             vg_c.add([v.index], w_chest, "REPLACE")
@@ -823,8 +880,8 @@ def build_character_rig(
                     return sum(band, Vector((0.0, 0.0, 0.0))) / len(band)
 
                 ds_spines[s_tag] = {
-                    "head": _slice_center(z_max - 0.004),
-                    "mid": _slice_center(z_mid),
+                    "head": _slice_center(1.153),
+                    "mid": _slice_center(0.5 * (1.153 + z_min)),
                     "tail": _slice_center(z_min + 0.004),
                 }
     arm_obj = create_char_armature(spec, char_coll, drawstring_spines=ds_spines)
@@ -1240,7 +1297,12 @@ def audit_drawstring_clearance(
         for tr in arm_obj.animation_data.nla_tracks:
             tr.mute = True
 
-    def _measure_current_pose() -> Tuple[int, float]:
+    chest_rest_mw = arm_obj.matrix_world @ arm_obj.data.bones["Chest"].matrix_local
+
+    def _measure_current_pose() -> Tuple[int, int, float, float]:
+        """Measure BVH signed clearance of free-hanging drawstring verts (`rest_z < 1.148`) separately from the
+        intentionally buried collar-tunnel root (`rest_z >= 1.148`).
+        """
         bpy.context.view_layer.update()
         deps = bpy.context.evaluated_depsgraph_get()
         body_bvh = BVHTree.FromObject(hoodie_body_obj, deps)
@@ -1248,31 +1310,46 @@ def audit_drawstring_clearance(
         inv_b = mw_b.inverted()
         nrm_mat_b = mw_b.to_3x3().inverted_safe().transposed()
 
+        chest_pose_mw = arm_obj.matrix_world @ arm_obj.pose.bones["Chest"].matrix
+        to_chest_rest = chest_rest_mw @ chest_pose_mw.inverted()
+
         ev_s = strings_obj.evaluated_get(deps)
         me_s = ev_s.to_mesh()
         mw_s = ev_s.matrix_world
-        clip_cnt = 0
-        min_sd = 1e9
+        free_clip_cnt = 0
+        tucked_root_cnt = 0
+        min_free_sd = 1e9
+        max_free_sd = -1e9
         for v in me_s.vertices:
             wco = mw_s @ v.co
+            co_chest_rest = to_chest_rest @ wco
+            if co_chest_rest.z >= 1.148:
+                tucked_root_cnt += 1
+                continue
             loc_l, nrm_l, _hi, _hd = body_bvh.find_nearest(inv_b @ wco)
             if loc_l is None:
                 continue
             loc_w = mw_b @ loc_l
             nrm_w = (nrm_mat_b @ nrm_l).normalized()
             sd = (wco - loc_w).dot(nrm_w)
-            min_sd = min(min_sd, sd)
+            min_free_sd = min(min_free_sd, sd)
+            max_free_sd = max(max_free_sd, sd)
             if sd <= 0.0:
-                clip_cnt += 1
+                free_clip_cnt += 1
         ev_s.to_mesh_clear()
-        return clip_cnt, min_sd * 1000.0
+        return free_clip_cnt, tucked_root_cnt, min_free_sd * 1000.0, max_free_sd * 1000.0
 
     results: Dict[str, Dict[str, float]] = {}
 
     # 1. Rest A-pose
     reset_rig_and_expressions(arm_obj, head_obj)
-    c_rest, min_rest = _measure_current_pose()
-    results["Rest_APose"] = {"clip_verts": int(c_rest), "min_clearance_mm": round(min_rest, 3)}
+    c_rest, r_rest, min_rest, max_rest = _measure_current_pose()
+    results["Rest_APose"] = {
+        "drawstring_free_clip_verts": int(c_rest),
+        "tucked_root_verts": int(r_rest),
+        "min_clearance_mm": round(min_rest, 3),
+        "max_clearance_mm": round(max_rest, 3),
+    }
 
     # 2. Cyclic poses sampled across 4 key phases (0, pi/2, pi, 3pi/2)
     pose_fns = (
@@ -1282,14 +1359,23 @@ def audit_drawstring_clearance(
     )
     for pname, fn in pose_fns:
         worst_clip = 0
+        root_cnt_last = 0
         worst_min_mm = 1e9
+        worst_max_mm = -1e9
         for ph in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
             reset_rig_and_expressions(arm_obj, head_obj)
             fn(ph)
-            c_p, min_p = _measure_current_pose()
+            c_p, r_p, min_p, max_p = _measure_current_pose()
             worst_clip = max(worst_clip, c_p)
+            root_cnt_last = r_p
             worst_min_mm = min(worst_min_mm, min_p)
-        results[pname] = {"clip_verts": int(worst_clip), "min_clearance_mm": round(worst_min_mm, 3)}
+            worst_max_mm = max(worst_max_mm, max_p)
+        results[pname] = {
+            "drawstring_free_clip_verts": int(worst_clip),
+            "tucked_root_verts": int(root_cnt_last),
+            "min_clearance_mm": round(worst_min_mm, 3),
+            "max_clearance_mm": round(worst_max_mm, 3),
+        }
 
     reset_rig_and_expressions(arm_obj, head_obj)
     return results
