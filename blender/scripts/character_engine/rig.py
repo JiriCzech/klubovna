@@ -1,0 +1,829 @@
+"""Humanoid, Facial & Spring-Bone Rigging + Mouth Shape Keys (`rig.py`).
+
+100% compatible with Godot 4.7.2 `SkeletonProfileHumanoid` + `SpringBoneSimulator3D`.
+Leaves approved base character & hero wardrobe geometry untouched.
+"""
+
+import math
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+import bpy
+from mathutils import Matrix, Vector
+
+from .config import CharacterSpec
+from .base_body import _project_front_y_on_head, _rotate_around_axis
+
+
+HUMANOID_CORE_BONES: Tuple[str, ...] = (
+    "Hips",
+    "Spine",
+    "Chest",
+    "Neck",
+    "Head",
+    "LeftShoulder",
+    "LeftUpperArm",
+    "LeftLowerArm",
+    "LeftHand",
+    "RightShoulder",
+    "RightUpperArm",
+    "RightLowerArm",
+    "RightHand",
+    "LeftUpperLeg",
+    "LeftLowerLeg",
+    "LeftFoot",
+    "LeftToes",
+    "RightUpperLeg",
+    "RightLowerLeg",
+    "RightFoot",
+    "RightToes",
+)
+
+FACIAL_BONES: Tuple[str, ...] = (
+    "LeftEye",
+    "RightEye",
+    "LeftEyelidUpper",
+    "LeftEyelidLower",
+    "RightEyelidUpper",
+    "RightEyelidLower",
+    "LeftEyebrow",
+    "RightEyebrow",
+)
+
+SPRING_BONES: Tuple[str, ...] = (
+    "Hood_Back",
+    "Drawstring_L_01",
+    "Drawstring_L_02",
+    "Drawstring_R_01",
+    "Drawstring_R_02",
+)
+
+
+def normalize_mesh_transforms(objects: Iterable[bpy.types.Object]) -> None:
+    """Bake object-level transforms into mesh data so every rigged mesh has Origin=(0,0,0), Rot=0, Scale=1."""
+    ident = Matrix.Identity(4)
+    for obj in objects:
+        if obj is None or obj.type != "MESH":
+            continue
+        mw = obj.matrix_world.copy()
+        if mw != ident:
+            obj.data.transform(mw)
+            obj.data.update()
+            obj.matrix_world = ident.copy()
+
+
+def _select_only(active_obj: bpy.types.Object, extra_objs: Sequence[bpy.types.Object] = ()) -> None:
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in extra_objs:
+        o.select_set(True)
+    active_obj.select_set(True)
+    bpy.context.view_layer.objects.active = active_obj
+
+
+def _enforce_max_4_influences(obj: bpy.types.Object) -> None:
+    """Guarantee <= 4 normalized positive bone weights per vertex (ignoring `_Mask_*` helper groups)."""
+    mesh = obj.data
+    n_groups = len(obj.vertex_groups)
+    if n_groups == 0:
+        return
+    mask_gids = {vg.index for vg in obj.vertex_groups if vg.name.startswith("_Mask_")}
+
+    for v in mesh.vertices:
+        raw = [
+            (g.group, max(0.0, g.weight))
+            for g in v.groups
+            if g.weight > 1e-5 and g.group < n_groups and g.group not in mask_gids
+        ]
+        if not raw:
+            continue
+        raw.sort(key=lambda item: item[1], reverse=True)
+        top4 = raw[:4]
+        total = sum(w for _, w in top4)
+        if total <= 1e-8:
+            continue
+        keep_ids = {gid for gid, _ in top4} | mask_gids
+        for g in list(v.groups):
+            if g.group not in keep_ids:
+                obj.vertex_groups[g.group].remove([v.index])
+        for gid, w in top4:
+            obj.vertex_groups[gid].add([v.index], w / total, "REPLACE")
+
+
+def _assign_rigid_bone(
+    obj: bpy.types.Object,
+    arm_obj: bpy.types.Object,
+    bone_name: str,
+) -> None:
+    """Bind `obj` 100% rigidly (weight = 1.0) to a single deformation bone."""
+    obj.vertex_groups.clear()
+    vg = obj.vertex_groups.new(name=bone_name)
+    all_ids = [v.index for v in obj.data.vertices]
+    if all_ids:
+        vg.add(all_ids, 1.0, "REPLACE")
+    _attach_armature_modifier(obj, arm_obj)
+
+
+def _attach_armature_modifier(obj: bpy.types.Object, arm_obj: bpy.types.Object) -> None:
+    """Parent `obj` to `arm_obj` and place `Armature` modifier ABOVE `Subdivision`."""
+    obj.parent = arm_obj
+    obj.matrix_parent_inverse = arm_obj.matrix_world.inverted()
+
+    arm_mod = None
+    for m in obj.modifiers:
+        if m.type == "ARMATURE":
+            arm_mod = m
+            break
+    if arm_mod is None:
+        arm_mod = obj.modifiers.new(name="Armature", type="ARMATURE")
+    arm_mod.object = arm_obj
+    arm_mod.use_vertex_groups = True
+    arm_mod.use_bone_envelopes = False
+
+    # Move Armature to index 0 (before Subdivision Surface) for smooth joint bending!
+    idx = obj.modifiers.find(arm_mod.name)
+    if idx > 0:
+        _select_only(obj)
+        bpy.ops.object.modifier_move_to_index(modifier=arm_mod.name, index=0)
+
+
+def create_char_armature(spec: CharacterSpec, collection: bpy.types.Collection) -> bpy.types.Object:
+    """Create `Char_Armature` at (0,0,0) with SkeletonProfileHumanoid + Facial + Spring bones."""
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    arm_data = bpy.data.armatures.new("Char_Armature_Data")
+    arm_data.display_type = "OCTAHEDRAL"
+    arm_obj = bpy.data.objects.new("Char_Armature", arm_data)
+    arm_obj.location = (0.0, 0.0, 0.0)
+    arm_obj.rotation_euler = (0.0, 0.0, 0.0)
+    arm_obj.scale = (1.0, 1.0, 1.0)
+    collection.objects.link(arm_obj)
+
+    _select_only(arm_obj)
+    bpy.ops.object.mode_set(mode="EDIT")
+    ebones = arm_data.edit_bones
+
+    def _add_bone(
+        name: str,
+        head: Tuple[float, float, float],
+        tail: Tuple[float, float, float],
+        z_axis_hint: Tuple[float, float, float],
+        parent_name: Optional[str] = None,
+        connected: bool = False,
+        deform: bool = True,
+    ) -> bpy.types.EditBone:
+        eb = ebones.new(name)
+        eb.head = Vector(head)
+        eb.tail = Vector(tail)
+        eb.align_roll(Vector(z_axis_hint))
+        eb.use_deform = deform
+        if parent_name is not None:
+            eb.parent = ebones[parent_name]
+            eb.use_connect = connected
+        return eb
+
+    # --- 1. Spine, Neck & Head (local +X = +X_world so +rot_x pitches forward toward -Y) ---
+    _add_bone("Hips", (0.0, 0.002, spec.hip_joint_z), (0.0, -0.004, 0.815), (0.0, -1.0, 0.0), None, False)
+    _add_bone("Spine", (0.0, -0.004, 0.815), (0.0, -0.004, 0.960), (0.0, -1.0, 0.0), "Hips", True)
+    _add_bone("Chest", (0.0, -0.004, 0.960), (0.0, 0.008, 1.155), (0.0, -1.0, 0.0), "Spine", True)
+    _add_bone("Neck", (0.0, 0.008, 1.155), (0.0, 0.014, 1.235), (0.0, -1.0, 0.0), "Chest", True)
+    _add_bone("Head", (0.0, 0.014, 1.235), (0.0, 0.000, 1.540), (0.0, -1.0, 0.0), "Neck", True)
+
+    # --- 2. Facial Bones (parented to Head) ---
+    for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
+        ex, ey, ez = s * spec.eye_spacing_half, spec.eye_center_y, spec.eye_z
+        # Eye bone points purely forward (-Y); z_hint=(0,0,1) -> +rot_x looks DOWN, +rot_z looks LEFT (+X)
+        _add_bone(f"{side_tag}Eye", (ex, ey, ez), (ex, ey - 0.040, ez), (0.0, 0.0, 1.0), "Head", False)
+        # Eyelids pivot at exact eyeball center! local +X = (+1, 0, 0):
+        # Upper: +rot_x closes lid downward; Lower: -rot_x raises lid upward!
+        _add_bone(f"{side_tag}EyelidUpper", (ex, ey, ez), (ex, ey, ez + 0.036), (0.0, -1.0, 0.0), "Head", False)
+        _add_bone(f"{side_tag}EyelidLower", (ex, ey, ez), (ex, ey, ez - 0.036), (0.0, 1.0, 0.0), "Head", False)
+        # Eyebrow pivot on forehead surface; local +Y = +Z_world (up), local +Z = -Y_world (forward)
+        bx, by, bz = s * 0.0546, -0.1435, 1.4031
+        _add_bone(f"{side_tag}Eyebrow", (bx, by, bz), (bx, by, bz + 0.030), (0.0, -1.0, 0.0), "Head", False)
+
+    # --- 3. Secondary Spring Bones for Godot `SpringBoneSimulator3D` (parented to Chest) ---
+    _add_bone("Hood_Back", (0.0, 0.095, 1.168), (0.0, 0.205, 1.148), (0.0, 0.0, 1.0), "Chest", False)
+    _add_bone("Drawstring_L_01", (0.033, -0.126, 1.150), (0.035, -0.148, 1.078), (0.0, -1.0, 0.0), "Chest", False)
+    _add_bone("Drawstring_L_02", (0.035, -0.148, 1.078), (0.033, -0.158, 1.005), (0.0, -1.0, 0.0), "Drawstring_L_01", True)
+    _add_bone("Drawstring_R_01", (-0.033, -0.126, 1.150), (-0.035, -0.148, 1.084), (0.0, -1.0, 0.0), "Chest", False)
+    _add_bone("Drawstring_R_02", (-0.035, -0.148, 1.084), (-0.033, -0.158, 1.018), (0.0, -1.0, 0.0), "Drawstring_R_01", True)
+
+    # --- 4. Arms & 5-Fingered Hands (exact match to base_body.py arm & finger centerlines) ---
+    ang_rad = math.radians(spec.arm_angle_deg)
+    total_arm_len = spec.upper_arm_length + spec.forearm_length
+    col_widths = [0.39, 0.15, 0.39, 0.15, 0.38, 0.15, 0.39]
+    u_nodes = [-1.0]
+    for cw in col_widths:
+        u_nodes.append(u_nodes[-1] + cw)
+
+    for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
+        sh_origin = Vector((s * (spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020))
+        arm_dir = Vector((s * math.sin(ang_rad), 0.0, -math.cos(ang_rad))).normalized()
+        base_dorsal = Vector((s * math.cos(ang_rad), 0.0, math.sin(ang_rad))).normalized()
+        base_pinky = Vector((0.0, 1.0, 0.0))
+        max_pron_rad = math.radians(spec.wrist_pronation_deg) * (-s)
+
+        elbow_pt = sh_origin + arm_dir * spec.upper_arm_length + Vector((0.0, 0.014, 0.0))
+        wrist_pt = sh_origin + arm_dir * total_arm_len + Vector((0.0, -0.018, 0.0))
+
+        # Pronated wrist & hand basis matching base_body.py
+        p_dorsal = _rotate_around_axis(base_dorsal, arm_dir, max_pron_rad).normalized()
+        p_pinky = _rotate_around_axis(base_pinky, arm_dir, max_pron_rad).normalized()
+        curl_10 = math.radians(10.0)
+        wrist_dorsal = (p_dorsal * math.cos(curl_10) + arm_dir * math.sin(curl_10)).normalized()
+
+        hand_curl = math.radians(16.0)
+        hand_dir = (arm_dir * math.cos(hand_curl) - wrist_dorsal * math.sin(hand_curl)).normalized()
+        hand_dorsal = (wrist_dorsal * math.cos(hand_curl) + arm_dir * math.sin(hand_curl)).normalized()
+        knuckle_center = wrist_pt + hand_dir * spec.palm_length + p_pinky * (-0.002)
+
+        _add_bone(
+            f"{side_tag}Shoulder",
+            (s * 0.062, 0.006, 1.138),
+            tuple(sh_origin),
+            (0.0, 0.0, 1.0),
+            "Chest",
+            False,
+        )
+        _add_bone(
+            f"{side_tag}UpperArm",
+            tuple(sh_origin),
+            tuple(elbow_pt),
+            tuple(base_dorsal),
+            f"{side_tag}Shoulder",
+            True,
+        )
+        _add_bone(
+            f"{side_tag}LowerArm",
+            tuple(elbow_pt),
+            tuple(wrist_pt),
+            tuple(wrist_dorsal),
+            f"{side_tag}UpperArm",
+            True,
+        )
+        _add_bone(
+            f"{side_tag}Hand",
+            tuple(wrist_pt),
+            tuple(knuckle_center),
+            tuple(hand_dorsal),
+            f"{side_tag}LowerArm",
+            True,
+        )
+
+        # 4 Fingers (Index, Middle, Ring, Little) - 2 phalanges each (`Proximal`, `Intermediate`)
+        finger_defs = [
+            ("Index", 0, 0.93, -4.5, 25.0),
+            ("Middle", 2, 1.00, -0.5, 28.0),
+            ("Ring", 4, 0.94, 3.0, 30.0),
+            ("Little", 6, 0.80, 6.5, 33.0),
+        ]
+        for fname, q_idx, len_mult, splay_deg, total_curl_deg in finger_defs:
+            u_mid = 0.5 * (u_nodes[q_idx] + u_nodes[q_idx + 1])
+            c0 = knuckle_center + p_pinky * (spec.palm_half_width * u_mid)
+            f_len = spec.finger_base_length * len_mult
+            splay_r = math.radians(splay_deg)
+            f_base_dir = (hand_dir * math.cos(splay_r) + p_pinky * math.sin(splay_r)).normalized()
+
+            pts_f = [c0]
+            c_cur = c0
+            for step in range(1, 5):
+                frac = step / 4.0
+                sc = math.radians(total_curl_deg * frac)
+                seg_dir = (f_base_dir * math.cos(sc) - hand_dorsal * math.sin(sc)).normalized()
+                seg_len = (f_len / 4.0) * (0.76 if step == 4 else 1.08)
+                c_cur = c_cur + seg_dir * seg_len
+                pts_f.append(c_cur)
+
+            p_name = f"{side_tag}{fname}Proximal"
+            d_name = f"{side_tag}{fname}Intermediate"
+            _add_bone(p_name, tuple(pts_f[0]), tuple(pts_f[2]), tuple(hand_dorsal), f"{side_tag}Hand", False)
+            _add_bone(d_name, tuple(pts_f[2]), tuple(pts_f[4]), tuple(hand_dorsal), p_name, True)
+
+        # Thumb (`ThumbProximal` -> `ThumbDistal`)
+        palm_prox_c = wrist_pt + hand_dir * 0.026 + p_pinky * (-0.002 - spec.palm_half_width * 0.90)
+        palm_mid_c = wrist_pt + hand_dir * 0.056 + p_pinky * (-0.003 - spec.palm_half_width * 0.98)
+        tc0 = 0.5 * (palm_prox_c + palm_mid_c)
+        thumb_dir = (-p_pinky * 0.56 + hand_dir * 0.74 - hand_dorsal * 0.38).normalized()
+        thumb_up = hand_dorsal
+        t_base = tc0 + thumb_dir * 0.015
+        t_pts = [t_base]
+        ct = t_base
+        for s_len, t_curl_deg in ((0.021, 12.0), (0.019, 24.0), (0.013, 32.0)):
+            tcr = math.radians(t_curl_deg)
+            t_seg = (thumb_dir * math.cos(tcr) + p_pinky * (0.45 * math.sin(tcr)) + hand_dir * (0.55 * math.sin(tcr))).normalized()
+            ct = ct + t_seg * s_len
+            t_pts.append(ct)
+
+        tp_name = f"{side_tag}ThumbProximal"
+        td_name = f"{side_tag}ThumbDistal"
+        _add_bone(tp_name, tuple(tc0), tuple(t_pts[1]), tuple(thumb_up), f"{side_tag}Hand", False)
+        _add_bone(td_name, tuple(t_pts[1]), tuple(t_pts[3]), tuple(thumb_up), tp_name, True)
+
+    # --- 5. Legs & Feet (local +X = (+1, 0, 0): -rot_x lifts leg forward -Y, +rot_x bends knee backward +Y) ---
+    for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
+        lx = s * spec.leg_spacing_half
+        _add_bone(f"{side_tag}UpperLeg", (lx, 0.000, spec.hip_joint_z), (lx, -0.006, spec.knee_z), (0.0, 1.0, 0.0), "Hips", False)
+        _add_bone(f"{side_tag}LowerLeg", (lx, -0.006, spec.knee_z), (lx, 0.002, spec.ankle_z), (0.0, 1.0, 0.0), f"{side_tag}UpperLeg", True)
+        _add_bone(f"{side_tag}Foot", (lx, 0.002, spec.ankle_z), (lx, -0.095, 0.026), (0.0, 0.4, 1.0), f"{side_tag}LowerLeg", True)
+        _add_bone(f"{side_tag}Toes", (lx, -0.095, 0.026), (lx, -0.180, 0.018), (0.0, 0.0, 1.0), f"{side_tag}Foot", True)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    for pb in arm_obj.pose.bones:
+        pb.rotation_mode = "XYZ"
+
+    return arm_obj
+
+
+def add_mouth_shape_keys(head_obj: bpy.types.Object, spec: CharacterSpec) -> List[str]:
+    """Create Basis + Mouth_Smile, Mouth_Shock, Mouth_Frown Shape Keys on `Char_Head`."""
+    mesh = head_obj.data
+    if mesh.shape_keys is not None:
+        head_obj.shape_key_clear()
+
+    sk_basis = head_obj.shape_key_add(name="Basis", from_mix=False)
+    sk_basis.interpolation = "KEY_LINEAR"
+
+    base_coords = [v.co.copy() for v in mesh.vertices]
+    # Identify inner mouth cavity vertices (Mat_MouthInner = 1) vs surrounding lip/cheek skin
+    inner_verts: Set[int] = set()
+    for poly in mesh.polygons:
+        if poly.material_index == 1:
+            inner_verts.update(poly.vertices)
+
+    mz0 = spec.mouth_z
+    hw0 = 0.5 * spec.mouth_width  # 0.028 m
+
+    sk_smile = head_obj.shape_key_add(name="Mouth_Smile", from_mix=False)
+    sk_shock = head_obj.shape_key_add(name="Mouth_Shock", from_mix=False)
+    sk_frown = head_obj.shape_key_add(name="Mouth_Frown", from_mix=False)
+
+    for idx, co in enumerate(base_coords):
+        if co.y > -0.075 or not (1.205 <= co.z <= 1.335) or abs(co.x) > 0.095:
+            sk_smile.data[idx].co = co
+            sk_shock.data[idx].co = co
+            sk_frown.data[idx].co = co
+            continue
+
+        slant = 0.0035 * max(-1.2, min(1.2, co.x / hw0))
+        local_mid_z = mz0 + slant
+        dz = co.z - local_mid_z
+        ax = abs(co.x)
+
+        # Smooth influence mask centered on the mouth crease + subtle cheek/chin falloff
+        rx_n = ax / (hw0 * 1.45)
+        rz_n = abs(dz) / 0.024
+        mouth_w = math.exp(-(rx_n ** 2.2) * 0.85 - (rz_n ** 2.0) * 1.15)
+        lip_core_w = math.exp(-((ax / (hw0 * 1.12)) ** 2.6) * 0.70 - ((abs(dz) / 0.012) ** 2.0) * 1.1)
+        is_inner = idx in inner_verts
+
+        # --- 1. Mouth_Smile (warm amused grin, raised wide corners, subtle cheek lift) ---
+        u_x = min(1.3, ax / hw0)
+        corner_lift = (0.0105 * (u_x ** 1.65) - 0.0022 * (1.0 - min(1.0, u_x * u_x))) - slant * 0.85
+        part_z = (0.0018 if dz >= 0.0 else -0.0022) * (1.0 - 0.55 * min(1.0, u_x * u_x)) * lip_core_w
+        sm_x = co.x * (1.0 + 0.24 * mouth_w)
+        sm_z = co.z + corner_lift * mouth_w + part_z
+        # Subtle cheek puff above mouth corners
+        cheek_w = math.exp(-(((ax - 0.042) / 0.026) ** 2) - (((co.z - 1.292) / 0.022) ** 2))
+        sm_z += 0.0025 * cheek_w
+        surf_y_base = _project_front_y_on_head(co.x, max(1.215, min(1.34, co.z)), spec, include_nose=False)
+        depth_in = co.y - surf_y_base
+        sm_surf_y = _project_front_y_on_head(sm_x, max(1.215, min(1.34, sm_z)), spec, include_nose=False)
+        sm_y = sm_surf_y + depth_in - 0.0018 * cheek_w + (0.0015 if is_inner else 0.0) * lip_core_w
+        sk_smile.data[idx].co = Vector((sm_x, sm_y, sm_z))
+
+        # --- 2. Mouth_Shock (compact round "O" gasp when drawing a 13 in Cabo!) ---
+        sh_w = math.exp(-((ax / (hw0 * 1.55)) ** 2.0) * 0.80 - ((abs(dz) / 0.028) ** 2.0) * 0.95)
+        sh_x = co.x * (1.0 - 0.46 * sh_w)
+        cos_round = math.sqrt(max(0.0, 1.0 - min(1.0, (ax / (hw0 * 1.06)) ** 2)))
+        open_up = 0.0095 * cos_round
+        open_dn = -0.0125 * cos_round
+        if dz >= 0.0:
+            sh_dz = open_up * lip_core_w
+        else:
+            # Lower lip + chin drop together cleanly
+            chin_drop_w = math.exp(-((ax / 0.055) ** 2) - (((co.z - 1.245) / 0.035) ** 2))
+            sh_dz = open_dn * lip_core_w - 0.0055 * chin_drop_w * (1.0 - lip_core_w)
+        sh_z = co.z - slant * sh_w + sh_dz
+        sh_surf_y = _project_front_y_on_head(sh_x, max(1.210, min(1.34, sh_z)), spec, include_nose=False)
+        # Push inner cavity deeper (+Y) and puff lip rim slightly forward (-Y) for plush "O" ring
+        rim_puff = -0.0022 * lip_core_w * (0.0 if is_inner else 1.0)
+        cav_deep = 0.0090 * lip_core_w if is_inner else 0.0
+        sk_shock.data[idx].co = Vector((sh_x, sh_surf_y + depth_in + rim_puff + cav_deep, sh_z))
+
+        # --- 3. Mouth_Frown (suspicious / skeptical downward-pulled corners) ---
+        fr_arch = 0.0036 * (1.0 - min(1.2, u_x * u_x)) - 0.0085 * (u_x ** 1.55) - slant * 0.90
+        fr_x = co.x * (1.0 + 0.08 * mouth_w)
+        fr_z = co.z + fr_arch * mouth_w
+        fr_surf_y = _project_front_y_on_head(fr_x, max(1.215, min(1.34, fr_z)), spec, include_nose=False)
+        fr_y = fr_surf_y + depth_in - 0.0008 * lip_core_w
+        sk_frown.data[idx].co = Vector((fr_x, fr_y, fr_z))
+
+    for sk in (sk_smile, sk_shock, sk_frown):
+        sk.value = 0.0
+        sk.slider_min = 0.0
+        sk.slider_max = 1.0
+
+    mesh.update()
+    return ["Basis", "Mouth_Smile", "Mouth_Shock", "Mouth_Frown"]
+
+
+def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types.Object, spec: CharacterSpec) -> None:
+    """Bind `Char_Body` via ARMATURE_AUTO (excluding face & spring bones), refine groin/hips, cap to 4 influences."""
+    arm_data = arm_obj.data
+    non_body_bones = set(FACIAL_BONES) | set(SPRING_BONES)
+
+    # Temporarily disable deform on facial & spring bones so heat diffusion never steals chest/neck weights!
+    saved_deform: Dict[str, bool] = {}
+    for b in arm_data.bones:
+        if b.name in non_body_bones:
+            saved_deform[b.name] = b.use_deform
+            b.use_deform = False
+
+    body_obj.vertex_groups.clear()
+    _select_only(arm_obj, [body_obj])
+    bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+
+    for bname, prev_val in saved_deform.items():
+        arm_data.bones[bname].use_deform = prev_val
+
+    # Ensure all armature bone groups exist on Char_Body for clean Data Transfer downstream
+    for b in arm_data.bones:
+        if b.use_deform and body_obj.vertex_groups.get(b.name) is None:
+            body_obj.vertex_groups.new(name=b.name)
+
+    # Anatomical Left/Right guard on legs & arms: zero opposite-side limb bleed across the groin/chest!
+    left_limb_groups = [vg.index for vg in body_obj.vertex_groups if vg.name.startswith("Left")]
+    right_limb_groups = [vg.index for vg in body_obj.vertex_groups if vg.name.startswith("Right")]
+    vg_hips = body_obj.vertex_groups["Hips"]
+
+    for v in body_obj.data.vertices:
+        co = v.co
+        if co.x > 0.012:
+            for rg in right_limb_groups:
+                body_obj.vertex_groups[rg].remove([v.index])
+        elif co.x < -0.012:
+            for lg in left_limb_groups:
+                body_obj.vertex_groups[lg].remove([v.index])
+        # Center groin bridge (-0.025 <= x <= +0.025, 0.65 <= z <= 0.74): anchor strongly to Hips so Sit_Table never pinches!
+        if abs(co.x) < 0.028 and 0.650 <= co.z <= 0.745 and abs(co.y) < 0.14:
+            hip_boost = 0.65 * (1.0 - abs(co.x) / 0.028)
+            vg_hips.add([v.index], hip_boost, "ADD")
+
+    _enforce_max_4_influences(body_obj)
+    _attach_armature_modifier(body_obj, arm_obj)
+
+
+def _transfer_weights_from_source(
+    src_obj: bpy.types.Object,
+    dst_obj: bpy.types.Object,
+    arm_obj: bpy.types.Object,
+    allowed_bones: Optional[Set[str]] = None,
+    smooth_Repeat: int = 2,
+) -> None:
+    """Transfer interpolated skin weights from `src_obj` onto `dst_obj` and cap to <= 4 influences."""
+    dst_obj.vertex_groups.clear()
+    for vg in src_obj.vertex_groups:
+        if allowed_bones is None or vg.name in allowed_bones:
+            dst_obj.vertex_groups.new(name=vg.name)
+
+    dt = dst_obj.modifiers.new(name="TempWeightTransfer", type="DATA_TRANSFER")
+    dt.object = src_obj
+    dt.use_vert_data = True
+    dt.data_types_verts = {"VGROUP_WEIGHTS"}
+    dt.vert_mapping = "POLYINTERP_NEAREST"
+
+    _select_only(dst_obj)
+    bpy.ops.object.modifier_move_to_index(modifier=dt.name, index=0)
+    bpy.ops.object.modifier_apply(modifier=dt.name)
+
+    if allowed_bones is not None:
+        for vg in list(dst_obj.vertex_groups):
+            if vg.name not in allowed_bones:
+                dst_obj.vertex_groups.remove(vg)
+
+    if smooth_Repeat > 0 and len(dst_obj.vertex_groups) > 0:
+        _select_only(dst_obj)
+        bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+        bpy.ops.object.vertex_group_smooth(group_select_mode="ALL", factor=0.45, repeat=smooth_Repeat)
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    _enforce_max_4_influences(dst_obj)
+    _attach_armature_modifier(dst_obj, arm_obj)
+
+
+def _weight_hood_and_drawstrings(
+    hood_obj: bpy.types.Object,
+    strings_obj: bpy.types.Object,
+    hoodie_body_obj: bpy.types.Object,
+    arm_obj: bpy.types.Object,
+) -> None:
+    """Skin folded rear hood (`Hood_Back` + `Chest`/`Neck`) and front drawstrings (`Drawstring_L/R_01/02`)."""
+    # 1. Outfit_Hoodie_Hood: transfer base Chest/Neck from Hoodie_Body, then blend rear pouch onto `Hood_Back`
+    _transfer_weights_from_source(
+        src_obj=hoodie_body_obj,
+        dst_obj=hood_obj,
+        arm_obj=arm_obj,
+        allowed_bones={"Chest", "Neck", "LeftShoulder", "RightShoulder"},
+        smooth_Repeat=2,
+    )
+    vg_chest = hood_obj.vertex_groups.get("Chest") or hood_obj.vertex_groups.new(name="Chest")
+    vg_neck = hood_obj.vertex_groups.get("Neck") or hood_obj.vertex_groups.new(name="Neck")
+    vg_hood = hood_obj.vertex_groups.get("Hood_Back") or hood_obj.vertex_groups.new(name="Hood_Back")
+
+    for v in hood_obj.data.vertices:
+        co = v.co
+        # Rear folded pouch (y > 0.045) smoothly transitions onto spring bone `Hood_Back`
+        if co.y > 0.045:
+            t_back = min(1.0, (co.y - 0.045) / 0.115)
+            w_spring = (t_back * t_back * (3.0 - 2.0 * t_back)) * 0.92
+            for vg in hood_obj.vertex_groups:
+                vg.remove([v.index])
+            vg_hood.add([v.index], w_spring, "REPLACE")
+            vg_chest.add([v.index], (1.0 - w_spring) * 0.78, "REPLACE")
+            vg_neck.add([v.index], (1.0 - w_spring) * 0.22, "REPLACE")
+    _enforce_max_4_influences(hood_obj)
+
+    # 2. Outfit_Hoodie_Drawstrings: exact chain weights on `Chest` -> `Drawstring_*_01` -> `Drawstring_*_02`
+    strings_obj.vertex_groups.clear()
+    vg_c = strings_obj.vertex_groups.new(name="Chest")
+    vg_l1 = strings_obj.vertex_groups.new(name="Drawstring_L_01")
+    vg_l2 = strings_obj.vertex_groups.new(name="Drawstring_L_02")
+    vg_r1 = strings_obj.vertex_groups.new(name="Drawstring_R_01")
+    vg_r2 = strings_obj.vertex_groups.new(name="Drawstring_R_02")
+
+    for v in strings_obj.data.vertices:
+        co = v.co
+        is_left = co.x >= 0.0
+        z_bot = 1.005 if is_left else 1.018
+        z_top = 1.152
+        t = max(0.0, min(1.0, (z_top - co.z) / (z_top - z_bot)))  # 0 at collar root, 1 at aglet tip
+        if t < 0.14:
+            s_root = t / 0.14
+            w_chest = 1.0 - s_root
+            w_01 = s_root
+            w_02 = 0.0
+        elif t < 0.55:
+            s_mid = (t - 0.14) / 0.41
+            w_chest = 0.0
+            w_01 = 1.0 - 0.55 * (s_mid * s_mid)
+            w_02 = 1.0 - w_01
+        else:
+            s_tip = (t - 0.55) / 0.45
+            w_chest = 0.0
+            w_01 = 0.45 * ((1.0 - s_tip) ** 1.4)
+            w_02 = 1.0 - w_01
+
+        if w_chest > 1e-4:
+            vg_c.add([v.index], w_chest, "REPLACE")
+        if is_left:
+            if w_01 > 1e-4:
+                vg_l1.add([v.index], w_01, "REPLACE")
+            if w_02 > 1e-4:
+                vg_l2.add([v.index], w_02, "REPLACE")
+        else:
+            if w_01 > 1e-4:
+                vg_r1.add([v.index], w_01, "REPLACE")
+            if w_02 > 1e-4:
+                vg_r2.add([v.index], w_02, "REPLACE")
+
+    _enforce_max_4_influences(strings_obj)
+    _attach_armature_modifier(strings_obj, arm_obj)
+
+
+def _weight_sneaker(sneaker_obj: bpy.types.Object, side_tag: str, arm_obj: bpy.types.Object) -> None:
+    """Analytical crisp foot + toe-flex + ankle-collar skinning for chunky sneakers."""
+    sneaker_obj.vertex_groups.clear()
+    vg_foot = sneaker_obj.vertex_groups.new(name=f"{side_tag}Foot")
+    vg_toes = sneaker_obj.vertex_groups.new(name=f"{side_tag}Toes")
+    vg_shin = sneaker_obj.vertex_groups.new(name=f"{side_tag}LowerLeg")
+
+    for v in sneaker_obj.data.vertices:
+        co = v.co
+        # Smooth toe flex forward of ball of foot (y < -0.088)
+        w_toe = 0.0
+        if co.y < -0.088:
+            t_toe = min(1.0, (-0.088 - co.y) / 0.075)
+            w_toe = t_toe * t_toe * (3.0 - 2.0 * t_toe)
+        # Subtle ankle-collar follow near top rim (z > 0.082) so sock/collar never separates
+        w_shin = 0.0
+        if co.z > 0.082 and co.y > -0.105:
+            w_shin = 0.25 * min(1.0, (co.z - 0.082) / 0.025)
+        w_foot = max(0.0, 1.0 - w_toe - w_shin)
+        if w_foot > 1e-4:
+            vg_foot.add([v.index], w_foot, "REPLACE")
+        if w_toe > 1e-4:
+            vg_toes.add([v.index], w_toe, "REPLACE")
+        if w_shin > 1e-4:
+            vg_shin.add([v.index], w_shin, "REPLACE")
+
+    _enforce_max_4_influences(sneaker_obj)
+    _attach_armature_modifier(sneaker_obj, arm_obj)
+
+
+def _calibrate_eyelids_for_rotational_blink(
+    char_objs: Dict[str, bpy.types.Object],
+    spec: CharacterSpec,
+) -> None:
+    """Align buried eyelid shells coaxially around the X-axis through each eyeball center.
+
+    In rest pose (`rot_x = 0`), the shells remain 100% hidden inside `Char_Head` behind the
+    socket rim (0 visible change to the rest model). When rotated around `LeftEyelidUpper` /
+    `LeftEyelidLower`, every vertex glides concentrically 0.6 mm over the eyeball with a clean
+    full-width lid edge and zero cheek protrusion.
+    """
+    r_in = spec.eye_radius + 0.0006
+    r_out = spec.eye_radius + 0.0024
+    n_az, n_el = 10, 3
+
+    for side_suffix, s in (("L", 1.0), ("R", -1.0)):
+        c_eye = Vector((s * spec.eye_spacing_half, spec.eye_center_y, spec.eye_z))
+        for part_tag, is_upper in (("Upper", True), ("Lower", False)):
+            lid_obj = char_objs[f"Char_Eyelid_{part_tag}_{side_suffix}"]
+            verts = lid_obj.data.vertices
+            if len(verts) != (n_az + 1) * (n_el + 1) * 2:
+                continue
+
+            sign_z = 1.0 if is_upper else -1.0
+            for ia in range(n_az + 1):
+                u_az = -1.0 + 2.0 * (ia / n_az)  # -1..+1 across full eye socket width
+                x_rel = u_az * (spec.eye_radius * 0.96)
+                # Rest leading edge sits at +/-58 deg (safely buried inside Char_Head socket rim!)
+                alpha_start = math.radians(58.0 + 8.0 * (u_az * u_az)) * sign_z
+                alpha_back = math.radians(136.0) * sign_z
+
+                for ie in range(n_el + 1):
+                    t_el = ie / n_el
+                    alpha = alpha_start + (alpha_back - alpha_start) * t_el
+                    ca, sa = math.cos(alpha), math.sin(alpha)
+
+                    ryz_in = math.sqrt(max(0.003 ** 2, r_in * r_in - x_rel * x_rel))
+                    ryz_out = math.sqrt(max(0.004 ** 2, r_out * r_out - x_rel * x_rel))
+
+                    idx_base = 2 * (ia * (n_el + 1) + ie)
+                    verts[idx_base].co = c_eye + Vector((x_rel, -ryz_in * ca, ryz_in * sa))
+                    verts[idx_base + 1].co = c_eye + Vector((x_rel, -ryz_out * ca, ryz_out * sa))
+
+            lid_obj.data.update()
+
+
+def build_character_rig(
+    spec: CharacterSpec,
+    char_objs: Dict[str, bpy.types.Object],
+    outfit_groups: Dict[str, List[bpy.types.Object]],
+) -> Dict[str, object]:
+    """Build `Char_Armature`, Mouth Shape Keys, and full deformation-clean skinning across character & outfit."""
+    all_meshes: List[bpy.types.Object] = list(char_objs.values())
+    for objs in outfit_groups.values():
+        all_meshes.extend(objs)
+
+    # 1. Normalize all mesh transforms so every mesh & armature shares exact Identity transform at (0, 0, 0)
+    normalize_mesh_transforms(all_meshes)
+
+    # 1b. Calibrate hidden eyelid shells coaxially around eyeball X-hinge for crisp notch-free blink & squint
+    _calibrate_eyelids_for_rotational_blink(char_objs, spec)
+
+    # 2. Create `Char_Armature` inside `Character_Base` collection
+    char_coll = bpy.data.collections.get("Character_Base") or bpy.context.scene.collection
+    arm_obj = create_char_armature(spec, char_coll)
+
+    # 3. Add Mouth Shape Keys on `Char_Head` (`Basis`, `Mouth_Smile`, `Mouth_Shock`, `Mouth_Frown`)
+    shape_keys = add_mouth_shape_keys(char_objs["Char_Head"], spec)
+
+    # 4. Bind 100% rigid head, face & hat/hair attachments
+    _assign_rigid_bone(char_objs["Char_Head"], arm_obj, "Head")
+    _assign_rigid_bone(char_objs["Char_Nose"], arm_obj, "Head")
+    _assign_rigid_bone(char_objs["Char_Ear_L"], arm_obj, "Head")
+    _assign_rigid_bone(char_objs["Char_Ear_R"], arm_obj, "Head")
+    _assign_rigid_bone(char_objs["Char_Eye_L"], arm_obj, "LeftEye")
+    _assign_rigid_bone(char_objs["Char_Eye_R"], arm_obj, "RightEye")
+    _assign_rigid_bone(char_objs["Char_Eyelid_Upper_L"], arm_obj, "LeftEyelidUpper")
+    _assign_rigid_bone(char_objs["Char_Eyelid_Lower_L"], arm_obj, "LeftEyelidLower")
+    _assign_rigid_bone(char_objs["Char_Eyelid_Upper_R"], arm_obj, "RightEyelidUpper")
+    _assign_rigid_bone(char_objs["Char_Eyelid_Lower_R"], arm_obj, "RightEyelidLower")
+    _assign_rigid_bone(char_objs["Char_Eyebrow_L"], arm_obj, "LeftEyebrow")
+    _assign_rigid_bone(char_objs["Char_Eyebrow_R"], arm_obj, "RightEyebrow")
+
+    for hair_obj in outfit_groups.get("hair", []):
+        _assign_rigid_bone(hair_obj, arm_obj, "Head")
+    for hat_obj in outfit_groups.get("hat", []):
+        _assign_rigid_bone(hat_obj, arm_obj, "Head")
+
+    # 5. Bind soft `Char_Body`
+    body_obj = char_objs["Char_Body"]
+    _bind_body_with_clean_weights(body_obj, arm_obj, spec)
+
+    # 6. Bind modular wardrobe via Data Transfer + Spring Bone chains
+    upper_body_bones = {
+        "Hips", "Spine", "Chest", "Neck",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "RightUpperLeg",
+    }
+    lower_body_bones = {
+        "Hips", "Spine",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot",
+    }
+
+    top_objs = {o.name: o for o in outfit_groups.get("top", [])}
+    hoodie_body = top_objs.get("Outfit_Hoodie_Body")
+    hoodie_pocket = top_objs.get("Outfit_Hoodie_Pocket")
+    hoodie_hood = top_objs.get("Outfit_Hoodie_Hood")
+    hoodie_strings = top_objs.get("Outfit_Hoodie_Drawstrings")
+
+    if hoodie_body is not None:
+        _transfer_weights_from_source(body_obj, hoodie_body, arm_obj, allowed_bones=upper_body_bones, smooth_Repeat=1)
+        # Keep lower waistband gently following thighs (<= 30%), upper torso (> 0.80 m) leg-free,
+        # and outer sleeves (|X| > 0.195) free of Chest/Spine drag so elbows bend with full baggy clearance!
+        for v in hoodie_body.data.vertices:
+            if v.co.z > 0.805:
+                for leg_b in ("LeftUpperLeg", "RightUpperLeg"):
+                    vg_l = hoodie_body.vertex_groups.get(leg_b)
+                    if vg_l is not None:
+                        vg_l.remove([v.index])
+            if abs(v.co.x) > 0.195:
+                for torso_b in ("Hips", "Spine", "Chest", "Neck"):
+                    vg_t = hoodie_body.vertex_groups.get(torso_b)
+                    if vg_t is not None:
+                        vg_t.remove([v.index])
+        _enforce_max_4_influences(hoodie_body)
+
+    if hoodie_pocket is not None and hoodie_body is not None:
+        # Transfer directly from `Outfit_Hoodie_Body` so pocket & 32 mm inner cavity track hoodie belly 1:1!
+        _transfer_weights_from_source(
+            hoodie_body,
+            hoodie_pocket,
+            arm_obj,
+            allowed_bones={"Hips", "Spine", "Chest", "LeftUpperLeg", "RightUpperLeg"},
+            smooth_Repeat=2,
+        )
+
+    if hoodie_hood is not None and hoodie_strings is not None and hoodie_body is not None:
+        _weight_hood_and_drawstrings(hoodie_hood, hoodie_strings, hoodie_body, arm_obj)
+
+    for bot_obj in outfit_groups.get("bottoms", []):
+        # Sync upper waistband of sweatpants with hoodie lower hem (`Outfit_Hoodie_Body`) so 0 belly gap opens in Sit_Table!
+        if bot_obj.name == "Outfit_Sweatpants" and hoodie_body is not None:
+            _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
+            vg_sp = bot_obj.vertex_groups.get("Spine") or bot_obj.vertex_groups.new(name="Spine")
+            vg_hp = bot_obj.vertex_groups.get("Hips") or bot_obj.vertex_groups.new(name="Hips")
+            for v in bot_obj.data.vertices:
+                if v.co.z >= 0.705:
+                    t_wb = min(1.0, (v.co.z - 0.705) / 0.045)
+                    vg_sp.add([v.index], 0.42 * t_wb, "ADD")
+                    vg_hp.add([v.index], 0.25 * t_wb, "ADD")
+        else:
+            _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
+        # Eliminate any cross-leg weight bleed across baggy inner thighs!
+        for v in bot_obj.data.vertices:
+            if v.co.z < 0.655 and v.co.x > 0.008:
+                for rb in ("RightUpperLeg", "RightLowerLeg", "RightFoot"):
+                    vg_r = bot_obj.vertex_groups.get(rb)
+                    if vg_r is not None:
+                        vg_r.remove([v.index])
+            elif v.co.z < 0.655 and v.co.x < -0.008:
+                for lb in ("LeftUpperLeg", "LeftLowerLeg", "LeftFoot"):
+                    vg_l = bot_obj.vertex_groups.get(lb)
+                    if vg_l is not None:
+                        vg_l.remove([v.index])
+        _enforce_max_4_influences(bot_obj)
+
+    for shoe_obj in outfit_groups.get("shoes", []):
+        side_tag = "Left" if ("_L" in shoe_obj.name or shoe_obj.data.vertices[0].co.x >= 0.0) else "Right"
+        _weight_sneaker(shoe_obj, side_tag, arm_obj)
+
+    # 7. Non-destructive `Mask_CoveredBody` modifier on `Char_Body` (preserves 100% of `Char_Body` mesh data!)
+    if outfit_groups.get("top") and outfit_groups.get("bottoms") and outfit_groups.get("shoes"):
+        vg_vis = body_obj.vertex_groups.get("_Mask_ExposedSkin") or body_obj.vertex_groups.new(name="_Mask_ExposedSkin")
+        ang_r = math.radians(spec.arm_angle_deg)
+        exposed_vids: List[int] = []
+        for v in body_obj.data.vertices:
+            co = v.co
+            if co.z >= 1.160 and math.hypot(co.x, co.y) < 0.130:
+                exposed_vids.append(v.index)
+                continue
+            for s_sign in (1.0, -1.0):
+                if co.x * s_sign > 0.24:
+                    sh_o = Vector((s_sign * (spec.shoulder_half_width - 0.010), 0.006, spec.shoulder_z - 0.020))
+                    a_dir = Vector((s_sign * math.sin(ang_r), 0.0, -math.cos(ang_r))).normalized()
+                    if (co - sh_o).dot(a_dir) >= 0.335:
+                        exposed_vids.append(v.index)
+                        break
+        vg_vis.add(exposed_vids, 1.0, "REPLACE")
+        mask_mod = body_obj.modifiers.new(name="Mask_CoveredBody", type="MASK")
+        mask_mod.vertex_group = vg_vis.name
+        mask_mod.invert_vertex_group = False
+        # Place Mask modifier right before Subdivision (after Armature)
+        _select_only(body_obj)
+        bpy.ops.object.modifier_move_to_index(modifier=mask_mod.name, index=1)
+
+    bpy.context.view_layer.update()
+    bone_names = [b.name for b in arm_obj.data.bones]
+    return {
+        "armature": arm_obj,
+        "bone_names": bone_names,
+        "bone_count": len(bone_names),
+        "shape_keys": shape_keys,
+    }
