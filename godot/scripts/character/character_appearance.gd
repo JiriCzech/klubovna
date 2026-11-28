@@ -5,14 +5,18 @@ extends Resource
 ## i budoucí síťovou synchronizaci v multiplayeru.
 
 const DEFAULT_DISPLAY_NAME: String = "Nováček"
-const DEFAULT_SKIN_COLOR: Color = Color(0.92, 0.74, 0.62, 1.0)
+const DEFAULT_SKIN_COLOR: Color = Color(0.89, 0.69, 0.56, 1.0)
 const DEFAULT_HOODIE_ID: String = "hoodie_basic"
-const DEFAULT_HOODIE_COLOR: Color = Color(0.32, 0.35, 0.40, 1.0)
+const DEFAULT_HOODIE_COLOR: Color = Color(0.34, 0.37, 0.42, 1.0)
+const DEFAULT_HOODIE_ACCENT_COLOR: Color = Color(0.64, 0.65, 0.66, 1.0)
+const DEFAULT_PANTS_COLOR: Color = Color(0.21, 0.21, 0.22, 1.0)
+const DEFAULT_SHOE_PRIMARY_COLOR: Color = Color(0.37, 0.38, 0.39, 1.0)
+const DEFAULT_SHOE_SOLE_COLOR: Color = Color(0.84, 0.82, 0.76, 1.0)
 const DEFAULT_HAT_ID: String = "cap_classic"
-const DEFAULT_HAT_COLOR_PRIMARY: Color = Color(0.78, 0.78, 0.76, 1.0)
-const DEFAULT_HAT_COLOR_SECONDARY: Color = Color(0.24, 0.26, 0.30, 1.0)
-const DEFAULT_HAIR_ID: String = "none"
-const DEFAULT_HAIR_COLOR: Color = Color(0.35, 0.22, 0.12, 1.0)
+const DEFAULT_HAT_COLOR_PRIMARY: Color = Color(0.85, 0.84, 0.80, 1.0)
+const DEFAULT_HAT_COLOR_SECONDARY: Color = Color(0.27, 0.29, 0.33, 1.0)
+const DEFAULT_HAIR_ID: String = "hair_short_cap"
+const DEFAULT_HAIR_COLOR: Color = Color(0.35, 0.22, 0.14, 1.0)
 const DEFAULT_GLASSES_ID: String = "none"
 const DEFAULT_EYE_SCALE: float = 1.0
 const DEFAULT_BROW_THICKNESS: float = 1.0
@@ -26,6 +30,10 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export_group("Clothing")
 @export var hoodie_id: String = DEFAULT_HOODIE_ID
 @export var hoodie_color: Color = DEFAULT_HOODIE_COLOR
+@export var hoodie_accent_color: Color = DEFAULT_HOODIE_ACCENT_COLOR
+@export var pants_color: Color = DEFAULT_PANTS_COLOR
+@export var shoe_primary_color: Color = DEFAULT_SHOE_PRIMARY_COLOR
+@export var shoe_sole_color: Color = DEFAULT_SHOE_SOLE_COLOR
 
 @export_group("Headwear & Accessories")
 @export_enum("none", "cap_classic", "beanie") var hat_id: String = DEFAULT_HAT_ID
@@ -46,6 +54,10 @@ func to_dict() -> Dictionary:
 		"skin_color": _color_to_array(skin_color),
 		"hoodie_id": hoodie_id,
 		"hoodie_color": _color_to_array(hoodie_color),
+		"hoodie_accent_color": _color_to_array(hoodie_accent_color),
+		"pants_color": _color_to_array(pants_color),
+		"shoe_primary_color": _color_to_array(shoe_primary_color),
+		"shoe_sole_color": _color_to_array(shoe_sole_color),
 		"hat_id": hat_id,
 		"hat_color_primary": _color_to_array(hat_color_primary),
 		"hat_color_secondary": _color_to_array(hat_color_secondary),
@@ -63,6 +75,19 @@ static func from_dict(data: Dictionary) -> CharacterAppearance:
 	appearance.skin_color = _parse_color(data.get("skin_color", DEFAULT_SKIN_COLOR), DEFAULT_SKIN_COLOR)
 	appearance.hoodie_id = _parse_string(data.get("hoodie_id", DEFAULT_HOODIE_ID), DEFAULT_HOODIE_ID)
 	appearance.hoodie_color = _parse_color(data.get("hoodie_color", DEFAULT_HOODIE_COLOR), DEFAULT_HOODIE_COLOR)
+	appearance.hoodie_accent_color = _parse_color(
+		data.get("hoodie_accent_color", DEFAULT_HOODIE_ACCENT_COLOR),
+		DEFAULT_HOODIE_ACCENT_COLOR
+	)
+	appearance.pants_color = _parse_color(data.get("pants_color", DEFAULT_PANTS_COLOR), DEFAULT_PANTS_COLOR)
+	appearance.shoe_primary_color = _parse_color(
+		data.get("shoe_primary_color", DEFAULT_SHOE_PRIMARY_COLOR),
+		DEFAULT_SHOE_PRIMARY_COLOR
+	)
+	appearance.shoe_sole_color = _parse_color(
+		data.get("shoe_sole_color", DEFAULT_SHOE_SOLE_COLOR),
+		DEFAULT_SHOE_SOLE_COLOR
+	)
 	appearance.hat_id = _parse_string(data.get("hat_id", DEFAULT_HAT_ID), DEFAULT_HAT_ID)
 	appearance.hat_color_primary = _parse_color(
 		data.get("hat_color_primary", DEFAULT_HAT_COLOR_PRIMARY),
