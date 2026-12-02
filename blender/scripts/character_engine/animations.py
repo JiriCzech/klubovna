@@ -240,25 +240,28 @@ def apply_sit_table_pose(arm_obj: bpy.types.Object, phase_rad: float = 0.0) -> N
     pbs["LeftFoot"].rotation_euler = Euler(_rad(-1.0, 0.0, 3.0), "XYZ")
     pbs["RightFoot"].rotation_euler = Euler(_rad(-1.0, 0.0, -3.0), "XYZ")
 
-    # Same forearm height & reach over 0.75 m table, polished with relaxed palms facing softly DOWN & INWARD!
-    pbs["LeftShoulder"].rotation_euler = Euler(_rad(2.0, 0.0, -4.5), "XYZ")
-    pbs["RightShoulder"].rotation_euler = Euler(_rad(2.0, 0.0, 4.5), "XYZ")
+    # Natural relaxed card-player arm posture over the table:
+    # Protract both shoulders symmetrically forward (~8.8 deg) + swing UpperArm ~23 deg further forward
+    # with natural untwisted dorsal roll & relax LowerArm bend from 85.4 deg -> ~55.5 deg!
     for side_tag, s in (("Left", 1.0), ("Right", -1.0)):
-        # Distribute tabletop pronation roll smoothly across UpperArm + LowerArm + Hand -> zero elbow/wrist pinch!
-        ua_dir = Vector((s * 0.22, -0.18 - 0.02 * breath, -0.96))
-        ua_dorsal = Vector((s * 0.74, -0.30, 0.60))
+        sh_dir = Vector((s * 0.985, -0.145, -0.085))
+        sh_up = Vector((0.0, -0.18, 0.98))
+        _orient_bone_world(arm_obj, f"{side_tag}Shoulder", sh_dir, sh_up)
+
+        ua_dir = Vector((s * 0.24, -0.53 - 0.02 * breath, -0.81))
+        ua_dorsal = Vector((s * 0.87, -0.18, 0.46))
         _orient_bone_world(arm_obj, f"{side_tag}UpperArm", ua_dir, ua_dorsal)
 
-        # Forearm horizontal forward over 0.75 m tabletop; dorsal smoothly angled up-out so palm faces down-inward!
-        la_dir = Vector((-s * 0.32, -0.95, 0.02 + 0.02 * breath))
-        la_dorsal = Vector((s * 0.50, 0.0, 0.87))
+        # Forearm slopes gently forward-inward onto tabletop (~55.5 deg elbow bend); palm faces softly down-inward!
+        la_dir = Vector((-s * 0.27, -0.945, -0.155 + 0.02 * breath))
+        la_dorsal = Vector((s * 0.52, -0.10, 0.85))
         _orient_bone_world(arm_obj, f"{side_tag}LowerArm", la_dir, la_dorsal)
 
-        # Hand rests comfortably at table edge: dorsal = (s*0.42, 0, +0.91) -> palm (-Z) faces ~65 deg DOWN & ~25 deg INWARD!
-        hd_dir = Vector((-s * 0.24, -0.96, -0.12))
-        hd_dorsal = Vector((s * 0.44, 0.0, 0.90))
+        # Hand continues forearm smoothly over tabletop edge with relaxed curled fingers just above table surface
+        hd_dir = Vector((-s * 0.22, -0.97, -0.105))
+        hd_dorsal = Vector((s * 0.44, -0.04, 0.90))
         _orient_bone_world(arm_obj, f"{side_tag}Hand", hd_dir, hd_dorsal)
-        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=25.0, thumb_deg=6.5, thumb_adduct_deg=-3.5)
+        _curl_hand_fingers(arm_obj, side_tag, base_curl_deg=24.0, thumb_deg=6.5, thumb_adduct_deg=-3.5)
 
     # Subtle focused card-player squint & eye scan
     squint = 0.5 + 0.5 * math.sin(phase_rad + 0.8)

@@ -176,21 +176,45 @@ def _build_hoodie_body_and_sleeves(
             math.radians(-11.25 - k * 22.5) for k in range(8)
         ]
 
-        sleeve_stations = [
-            (0.044, 0.082, 0.083, 0.004, 0.0, 0.00),
-            (0.114, 0.078, 0.079, 0.008, 0.0, 0.08),
-            (char_spec.upper_arm_length, 0.075, 0.077, 0.014, 3.0, 0.30),
-            (char_spec.upper_arm_length + 0.060, 0.074, 0.072, 0.005, 5.0, 0.60),
-            (total_arm_len - 0.062, 0.075, 0.069, -0.007, 8.0, 0.82),
-            (total_arm_len - 0.048, 0.059, 0.051, -0.010, 9.0, 0.90),
-            (total_arm_len - 0.030, 0.062, 0.054, -0.013, 9.5, 0.95),
-            (total_arm_len - 0.010, 0.059, 0.051, -0.017, 10.0, 1.00),
-            (total_arm_len - 0.016, 0.047, 0.038, -0.016, 10.0, 1.00),
-        ]
+        # Dense, evenly-spaced elbow quad loops (+5 longitudinal loops per sleeve; 6 loops within +/-75 mm
+        # around `elbow_s = 0.195 m`) so `Sit_Table` bends into a smooth Vinyl-Toy arc even at SubD Level 1!
+        # Stations 0 (`0.044`) & 1 (`0.114`) and the 5 wrist-cuff stations (`>= total_arm_len - 0.062`)
+        # remain 100% geometrically identical to preserve the approved armpit gusset and wrist cuffs.
+        elbow_s_ref = char_spec.upper_arm_length  # 0.195 m
+        s_bicep_end = 0.114
+        s_cuff_start = total_arm_len - 0.062      # 0.313 m
+        mid_s_list = (0.140, 0.167, elbow_s_ref, 0.221, 0.246, 0.270, 0.292)
 
-        # Precompute elbow station (`idx_st = 2`) positions so Stations 0 & 1 form a smooth outward/downward
-        # Vinyl armpit gusset (`podpazni oblouk`) instead of folding 6-9 cm backward inside the ribcage!
-        elbow_s, elbow_ryw, elbow_rdt, elbow_yc, elbow_cd, elbow_pf = sleeve_stations[2]
+        mid_sleeve_stations: List[Tuple[float, float, float, float, float, float]] = []
+        for s_m in mid_s_list:
+            t_m = (s_m - s_bicep_end) / (s_cuff_start - s_bicep_end)
+            sm_m = t_m * t_m * (3.0 - 2.0 * t_m)
+            ry_m = 0.078 + (0.0725 - 0.078) * sm_m
+            rd_m = 0.079 + (0.0685 - 0.079) * sm_m
+            yc_m = 0.008 * (1.0 - t_m) + (-0.007) * t_m + 0.0075 * (math.sin(math.pi * t_m) ** 1.2)
+            cd_m = 8.0 * (t_m ** 1.35)
+            pf_m = 0.08 + (0.82 - 0.08) * sm_m
+            mid_sleeve_stations.append((s_m, ry_m, rd_m, yc_m, cd_m, pf_m))
+
+        sleeve_stations = (
+            [
+                (0.044, 0.082, 0.083, 0.004, 0.0, 0.00),
+                (s_bicep_end, 0.078, 0.079, 0.008, 0.0, 0.08),
+            ]
+            + mid_sleeve_stations
+            + [
+                (total_arm_len - 0.062, 0.0725, 0.068, -0.007, 8.0, 0.82),
+                (total_arm_len - 0.048, 0.059, 0.051, -0.010, 9.0, 0.90),
+                (total_arm_len - 0.030, 0.062, 0.054, -0.013, 9.5, 0.95),
+                (total_arm_len - 0.010, 0.059, 0.051, -0.017, 10.0, 1.00),
+                (total_arm_len - 0.016, 0.047, 0.038, -0.016, 10.0, 1.00),
+            ]
+        )
+
+        # Precompute reference elbow ring positions so Stations 0 & 1 keep the exact approved armpit gusset!
+        elbow_s, elbow_ryw, elbow_rdt, elbow_yc, elbow_cd, elbow_pf = (
+            elbow_s_ref, 0.075, 0.077, 0.014, 3.0, 0.30
+        )
         elbow_pa = max_pron_rad * elbow_pf
         elbow_pdor = _rotate_around_axis(base_dorsal_dir, arm_dir, elbow_pa).normalized()
         elbow_ppnk = _rotate_around_axis(base_pinky_dir, arm_dir, elbow_pa).normalized()
@@ -220,9 +244,24 @@ def _build_hoodie_body_and_sleeves(
             cuff_dorsal = local_dorsal
             cuff_pinky = p_pinky
 
+            # Broad C1 Gaussian elbow contour slimming (~3.5% outer .. ~6.8% inner-front crook at `elbow_s`)
+            # with wide sigma (0.078 m) so bicep -> elbow -> forearm tapers in one continuous Vinyl-Toy sweep
+            # with zero hourglass pinch in `Sit_Table` and zero visible step in Rest A-pose!
+            g_elbow = 0.0
+            if s_bicep_end < s_dist < s_cuff_start:
+                t_env = (s_dist - s_bicep_end) / (s_cuff_start - s_bicep_end)
+                env_c1 = math.sin(math.pi * t_env) ** 1.3
+                g_elbow = math.exp(-(((s_dist - elbow_s_ref) / 0.078) ** 2)) * env_c1
+
             ring_next: List[bmesh.types.BMVert] = []
             for k_th, th in enumerate(ring_thetas):
-                cyl_pt = c_pt + p_pinky * (ry_w * math.cos(th)) + local_dorsal * (rd_t * math.sin(th))
+                inner_front_w = 0.60 * max(0.0, -math.cos(th)) + 0.40 * max(0.0, -math.sin(th))
+                r_scale = 1.0 - g_elbow * (0.035 + 0.034 * inner_front_w)
+                cyl_pt = (
+                    c_pt
+                    + p_pinky * (ry_w * r_scale * math.cos(th))
+                    + local_dorsal * (rd_t * r_scale * math.sin(th))
+                )
                 # Smooth underarm + front-armpit gusset on Stations 0 & 1:
                 # Covers BOTH the underarm (`sin(th) < 0`) AND the front pectoral-sleeve fold (`cos(th) < -0.35`, `sin(th) < 0.45`)
                 # so no vertex in the lower/front armpit ever retreats inward behind `sleeve_ring0`!

@@ -167,49 +167,25 @@ func set_expression(state: ExpressionState) -> void:
 			_target_bs_smile = 0.0
 			_target_bs_shock = 0.0
 			_target_bs_frown = 0.0
-			_face_modifier.target_upper_lid_deg = 0.0
-			_face_modifier.target_lower_lid_deg = 0.0
-			_face_modifier.target_brow_offset_l = Vector3.ZERO
-			_face_modifier.target_brow_offset_r = Vector3.ZERO
-			_face_modifier.target_brow_rot_z_l_deg = 0.0
-			_face_modifier.target_brow_rot_z_r_deg = 0.0
-			_face_modifier.target_gaze_bias_deg = Vector2.ZERO
+			_face_modifier.apply_neutral_targets()
 
 		ExpressionState.SMILE:
 			_target_bs_smile = 1.0
 			_target_bs_shock = 0.0
 			_target_bs_frown = 0.0
-			_face_modifier.target_upper_lid_deg = 8.0
-			_face_modifier.target_lower_lid_deg = -14.0
-			_face_modifier.target_brow_offset_l = Vector3(0.0, 0.0055, 0.001)
-			_face_modifier.target_brow_offset_r = Vector3(0.0, 0.0055, 0.001)
-			_face_modifier.target_brow_rot_z_l_deg = -6.5
-			_face_modifier.target_brow_rot_z_r_deg = 6.5
-			_face_modifier.target_gaze_bias_deg = Vector2.ZERO
+			_face_modifier.apply_smile_targets()
 
 		ExpressionState.SHOCK:
 			_target_bs_smile = 0.0
 			_target_bs_shock = 1.0
 			_target_bs_frown = 0.0
-			_face_modifier.target_upper_lid_deg = -4.0
-			_face_modifier.target_lower_lid_deg = 4.0
-			_face_modifier.target_brow_offset_l = Vector3(0.0, 0.0175, 0.002)
-			_face_modifier.target_brow_offset_r = Vector3(0.0, 0.0175, 0.002)
-			_face_modifier.target_brow_rot_z_l_deg = -16.5
-			_face_modifier.target_brow_rot_z_r_deg = 16.5
-			_face_modifier.target_gaze_bias_deg = Vector2(0.0, -5.0)
+			_face_modifier.apply_shock_targets()
 
 		ExpressionState.SUSPICIOUS:
 			_target_bs_smile = 0.0
 			_target_bs_shock = 0.0
 			_target_bs_frown = 1.0
-			_face_modifier.target_upper_lid_deg = 35.0
-			_face_modifier.target_lower_lid_deg = -33.0
-			_face_modifier.target_brow_offset_l = Vector3(-0.003, -0.0085, 0.001)
-			_face_modifier.target_brow_offset_r = Vector3(0.003, -0.0105, 0.001)
-			_face_modifier.target_brow_rot_z_l_deg = 6.5
-			_face_modifier.target_brow_rot_z_r_deg = -8.0
-			_face_modifier.target_gaze_bias_deg = Vector2(-11.0, -1.5)
+			_face_modifier.apply_suspicious_targets()
 
 
 func get_expression() -> ExpressionState:

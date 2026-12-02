@@ -305,6 +305,102 @@ def render_v1c_qa_sheet(
     return outputs
 
 
+def render_v1k_elbows_sheet(
+    renders_dir: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    prefix: str = "char_rig_v1k",
+    tile_size: int = 800,
+) -> Dict[str, str]:
+    """Render 2x2 elbow polish QA sheet (`<prefix>_elbows_sheet.png`) under strict Godot 4 LBS:
+      - Tile 1 (TL): `sit_front` – Front view of character at table (`Sit_Table`) showing both elbows & hands
+      - Tile 2 (TR): `sit_left_elbow_3q` – 3/4 closeup on Left hoodie elbow in `Sit_Table`
+      - Tile 3 (BL): `sit_right_elbow_side` – Pure side profile (`-X`) of Right hoodie elbow in `Sit_Table`
+      - Tile 4 (BR): `idle_apose_3q` – `Idle_Stand` / relaxed 3/4 view proving smooth rest sleeve & armpit
+    """
+    os.makedirs(renders_dir, exist_ok=True)
+    scene = bpy.context.scene
+    cam_obj = scene.camera
+    if cam_obj is None:
+        studio = build_lookdev_studio()
+        cam_obj = studio["Studio_Camera"]
+
+    for obj in bpy.data.objects:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+
+    scene.render.resolution_x = tile_size
+    scene.render.resolution_y = tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+
+    if arm_obj.animation_data is not None:
+        arm_obj.animation_data.action = None
+        for tr in arm_obj.animation_data.nla_tracks:
+            tr.mute = True
+
+    outputs: Dict[str, str] = {}
+
+    def _shoot(name: str, cam_pos: Vector, tgt: Vector, lens_mm: float = 75.0) -> None:
+        bpy.context.view_layer.update()
+        cam_obj.location = cam_pos
+        cam_obj.data.lens = lens_mm
+        _aim_object_at(cam_obj, tgt)
+        out_p = os.path.join(renders_dir, f"{prefix}_{name}.png")
+        scene.render.filepath = out_p
+        bpy.ops.render.render(write_still=True)
+        outputs[name] = out_p
+
+    # Tile 1 (TL): Front view of seated character (`Sit_Table`) framing upper body, both elbows & hands
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_sit_table_pose(arm_obj, phase_rad=0.4)
+    _shoot("sit_front", Vector((0.0, -1.62, 0.90)), Vector((0.0, -0.18, 0.80)), 74.0)
+
+    # Tile 2 (TR): 3/4 closeup on Left hoodie elbow in `Sit_Table`
+    az_l = math.radians(40.0)
+    dist_l = 1.04
+    tgt_l = Vector((0.15, -0.18, 0.75))
+    _shoot(
+        "sit_left_elbow_3q",
+        Vector((tgt_l.x + math.sin(az_l) * dist_l, tgt_l.y - math.cos(az_l) * dist_l, 0.83)),
+        tgt_l,
+        80.0,
+    )
+
+    # Tile 3 (BL): Pure side profile (`-X` looking toward `+X`) of Right hoodie elbow in `Sit_Table`
+    _shoot("sit_right_elbow_side", Vector((-1.12, -0.18, 0.77)), Vector((-0.16, -0.18, 0.76)), 82.0)
+
+    # Tile 4 (BR): `Idle_Stand` 3/4 view proving smooth relaxed sleeve contour & intact armpit
+    reset_rig_and_expressions(arm_obj, head_obj)
+    apply_idle_stand_pose(arm_obj, phase_rad=0.35, blink_w=0.0)
+    az_id = math.radians(34.0)
+    _shoot(
+        "idle_apose_3q",
+        Vector((math.sin(az_id) * 2.05, -math.cos(az_id) * 2.05, 1.04)),
+        Vector((0.04, 0.0, 0.98)),
+        76.0,
+    )
+
+    reset_rig_and_expressions(arm_obj, head_obj)
+    az_3q = math.radians(36.0)
+    cam_obj.location = Vector((math.sin(az_3q) * 3.65, -math.cos(az_3q) * 3.65, 0.86))
+    cam_obj.data.lens = 70.0
+    _aim_object_at(cam_obj, Vector((0.0, 0.0, 0.80)))
+
+    sheet_path = os.path.join(renders_dir, f"{prefix}_elbows_sheet.png")
+    _compose_2x2_custom_sheet(
+        outputs,
+        ("sit_front", "sit_left_elbow_3q", "sit_right_elbow_side", "idle_apose_3q"),
+        sheet_path,
+        tile_size=tile_size,
+    )
+    outputs["elbows_sheet"] = sheet_path
+    return outputs
+
+
 def render_v1j_qa_sheet(
     renders_dir: str,
     arm_obj: bpy.types.Object,
@@ -1525,7 +1621,15 @@ def build_rig_and_export_hero(
     blend_path = os.path.join(project_root, "blender", "characters", "hero_grey_hoodie_rigged_v1.blend")
     glb_path = os.path.join(project_root, "godot", "assets", "characters", "hero_grey_hoodie.glb")
 
-    if qa_mode == "v1j":
+    if qa_mode == "v1k":
+        render_paths = render_v1k_elbows_sheet(
+            renders_dir=renders_dir,
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            prefix=prefix,
+            tile_size=800,
+        )
+    elif qa_mode == "v1j":
         render_paths = render_v1j_qa_sheet(
             renders_dir=renders_dir,
             arm_obj=arm_obj,
@@ -1647,5 +1751,5 @@ def build_rig_and_export_hero(
 
 if __name__ == "__main__":
     root_dir = os.path.abspath(os.path.join(_THIS_DIR, "..", "..", ".."))
-    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1j", qa_mode="v1j")
+    out = build_rig_and_export_hero(project_root=root_dir, prefix="char_rig_v1k", qa_mode="v1k")
     print("RIGGED_HERO_BUILD_RESULT:", out)

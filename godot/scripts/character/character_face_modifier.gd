@@ -7,6 +7,32 @@ const MAX_EYE_YAW_RAD: float = deg_to_rad(22.0)
 const MAX_EYE_PITCH_RAD: float = deg_to_rad(15.0)
 const BLINK_CLOSE_DEG: float = 58.0
 
+# Expression brow & eyelid pose presets (in Head space: +X = character left, +Y = up, +Z = forward).
+# Rest eyebrows carry a ~15 deg inward-downward slant, so SMILE uses -15.5/+15.5 deg Z + +10.5 mm Y
+# to flatten into a relaxed, warm, friendly arch, while SHOCK lifts even higher and SUSPICIOUS deepens the frown.
+const SMILE_UPPER_LID_DEG: float = 0.0
+const SMILE_LOWER_LID_DEG: float = -12.0
+const SMILE_BROW_OFFSET_L: Vector3 = Vector3(0.0, 0.0105, 0.0015)
+const SMILE_BROW_OFFSET_R: Vector3 = Vector3(0.0, 0.0105, 0.0015)
+const SMILE_BROW_ROT_Z_L_DEG: float = -15.5
+const SMILE_BROW_ROT_Z_R_DEG: float = 15.5
+
+const SHOCK_UPPER_LID_DEG: float = -4.0
+const SHOCK_LOWER_LID_DEG: float = 4.0
+const SHOCK_BROW_OFFSET_L: Vector3 = Vector3(0.0, 0.0185, 0.002)
+const SHOCK_BROW_OFFSET_R: Vector3 = Vector3(0.0, 0.0185, 0.002)
+const SHOCK_BROW_ROT_Z_L_DEG: float = -20.0
+const SHOCK_BROW_ROT_Z_R_DEG: float = 20.0
+const SHOCK_GAZE_BIAS_DEG: Vector2 = Vector2(0.0, -5.0)
+
+const SUSPICIOUS_UPPER_LID_DEG: float = 35.0
+const SUSPICIOUS_LOWER_LID_DEG: float = -33.0
+const SUSPICIOUS_BROW_OFFSET_L: Vector3 = Vector3(-0.003, -0.0085, 0.001)
+const SUSPICIOUS_BROW_OFFSET_R: Vector3 = Vector3(0.003, -0.0105, 0.001)
+const SUSPICIOUS_BROW_ROT_Z_L_DEG: float = 6.5
+const SUSPICIOUS_BROW_ROT_Z_R_DEG: float = -8.0
+const SUSPICIOUS_GAZE_BIAS_DEG: Vector2 = Vector2(-11.0, -1.5)
+
 var eye_tracking_enabled: bool = true
 var eye_target: Node3D = null
 
@@ -52,6 +78,46 @@ var _cur_brow_offset_l: Vector3 = Vector3.ZERO
 var _cur_brow_offset_r: Vector3 = Vector3.ZERO
 var _cur_brow_rot_z_l_deg: float = 0.0
 var _cur_brow_rot_z_r_deg: float = 0.0
+
+
+func apply_neutral_targets() -> void:
+	target_upper_lid_deg = 0.0
+	target_lower_lid_deg = 0.0
+	target_brow_offset_l = Vector3.ZERO
+	target_brow_offset_r = Vector3.ZERO
+	target_brow_rot_z_l_deg = 0.0
+	target_brow_rot_z_r_deg = 0.0
+	target_gaze_bias_deg = Vector2.ZERO
+
+
+func apply_smile_targets() -> void:
+	target_upper_lid_deg = SMILE_UPPER_LID_DEG
+	target_lower_lid_deg = SMILE_LOWER_LID_DEG
+	target_brow_offset_l = SMILE_BROW_OFFSET_L
+	target_brow_offset_r = SMILE_BROW_OFFSET_R
+	target_brow_rot_z_l_deg = SMILE_BROW_ROT_Z_L_DEG
+	target_brow_rot_z_r_deg = SMILE_BROW_ROT_Z_R_DEG
+	target_gaze_bias_deg = Vector2.ZERO
+
+
+func apply_shock_targets() -> void:
+	target_upper_lid_deg = SHOCK_UPPER_LID_DEG
+	target_lower_lid_deg = SHOCK_LOWER_LID_DEG
+	target_brow_offset_l = SHOCK_BROW_OFFSET_L
+	target_brow_offset_r = SHOCK_BROW_OFFSET_R
+	target_brow_rot_z_l_deg = SHOCK_BROW_ROT_Z_L_DEG
+	target_brow_rot_z_r_deg = SHOCK_BROW_ROT_Z_R_DEG
+	target_gaze_bias_deg = SHOCK_GAZE_BIAS_DEG
+
+
+func apply_suspicious_targets() -> void:
+	target_upper_lid_deg = SUSPICIOUS_UPPER_LID_DEG
+	target_lower_lid_deg = SUSPICIOUS_LOWER_LID_DEG
+	target_brow_offset_l = SUSPICIOUS_BROW_OFFSET_L
+	target_brow_offset_r = SUSPICIOUS_BROW_OFFSET_R
+	target_brow_rot_z_l_deg = SUSPICIOUS_BROW_ROT_Z_L_DEG
+	target_brow_rot_z_r_deg = SUSPICIOUS_BROW_ROT_Z_R_DEG
+	target_gaze_bias_deg = SUSPICIOUS_GAZE_BIAS_DEG
 
 
 func _skeleton_changed(_old_skeleton: Skeleton3D, new_skeleton: Skeleton3D) -> void:
