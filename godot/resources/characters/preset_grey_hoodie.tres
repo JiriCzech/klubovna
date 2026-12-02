@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="CharacterAppearance" format=3 uid="uid://bqhvdh45vfl2n"]
+
+[ext_resource type="Script" uid="uid://cp8g1mvk3n8o1" path="res://scripts/character/character_appearance.gd" id="1_r5r03"]
+
+[resource]
+script = ExtResource("1_r5r03")
+display_name = "Nováček (Šedá mikina)"
+skin_color = Color(0.89, 0.69, 0.56, 1)
+hoodie_id = "hoodie_basic"
+hoodie_color = Color(0.34, 0.37, 0.42, 1)
+hoodie_accent_color = Color(0.64, 0.65, 0.66, 1)
+pants_color = Color(0.21, 0.21, 0.22, 1)
+shoe_primary_color = Color(0.37, 0.38, 0.39, 1)
+shoe_sole_color = Color(0.84, 0.82, 0.76, 1)
+hat_id = "cap_classic"
+hat_color_primary = Color(0.85, 0.84, 0.8, 1)
+hat_color_secondary = Color(0.27, 0.29, 0.33, 1)
+hair_id = "hair_short_cap"
+hair_color = Color(0.35, 0.22, 0.14, 1)
+glasses_id = "none"
+eye_scale = 1.0
+brow_thickness = 1.0

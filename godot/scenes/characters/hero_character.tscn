@@ -1,0 +1,11 @@
+[gd_scene format=3 uid="uid://ca46l5ppvbg05"]
+
+[ext_resource type="Script" uid="uid://cfipv05om7oi8" path="res://scripts/character/character_rig.gd" id="1_char_rig"]
+[ext_resource type="Resource" uid="uid://bqhvdh45vfl2n" path="res://resources/characters/preset_grey_hoodie.tres" id="2_preset_grey"]
+[ext_resource type="PackedScene" uid="uid://b5gquyh45rm1p" path="res://assets/characters/hero_grey_hoodie.glb" id="3_hero_glb"]
+
+[node name="HeroCharacter" type="Node3D" unique_id=565496849]
+script = ExtResource("1_char_rig")
+appearance = ExtResource("2_preset_grey")
+
+[node name="Model" parent="." unique_id=1940304754 instance=ExtResource("3_hero_glb")]

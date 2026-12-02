@@ -1,0 +1,159 @@
+class_name CharacterAppearance
+extends Resource
+## Datový model pro modulární vzhled postavy v projektu Klubovna.
+## Čistě datová vrstva (Resource) bez vazby na 3D uzly, připravená na ukládání
+## i budoucí síťovou synchronizaci v multiplayeru.
+
+const DEFAULT_DISPLAY_NAME: String = "Nováček"
+const DEFAULT_SKIN_COLOR: Color = Color(0.89, 0.69, 0.56, 1.0)
+const DEFAULT_HOODIE_ID: String = "hoodie_basic"
+const DEFAULT_HOODIE_COLOR: Color = Color(0.34, 0.37, 0.42, 1.0)
+const DEFAULT_HOODIE_ACCENT_COLOR: Color = Color(0.64, 0.65, 0.66, 1.0)
+const DEFAULT_PANTS_COLOR: Color = Color(0.21, 0.21, 0.22, 1.0)
+const DEFAULT_SHOE_PRIMARY_COLOR: Color = Color(0.37, 0.38, 0.39, 1.0)
+const DEFAULT_SHOE_SOLE_COLOR: Color = Color(0.84, 0.82, 0.76, 1.0)
+const DEFAULT_HAT_ID: String = "cap_classic"
+const DEFAULT_HAT_COLOR_PRIMARY: Color = Color(0.85, 0.84, 0.80, 1.0)
+const DEFAULT_HAT_COLOR_SECONDARY: Color = Color(0.27, 0.29, 0.33, 1.0)
+const DEFAULT_HAIR_ID: String = "hair_short_cap"
+const DEFAULT_HAIR_COLOR: Color = Color(0.35, 0.22, 0.14, 1.0)
+const DEFAULT_GLASSES_ID: String = "none"
+const DEFAULT_EYE_SCALE: float = 1.0
+const DEFAULT_BROW_THICKNESS: float = 1.0
+
+const MIN_FEATURE_SCALE: float = 0.5
+const MAX_FEATURE_SCALE: float = 1.5
+
+@export var display_name: String = DEFAULT_DISPLAY_NAME
+@export var skin_color: Color = DEFAULT_SKIN_COLOR
+
+@export_group("Clothing")
+@export var hoodie_id: String = DEFAULT_HOODIE_ID
+@export var hoodie_color: Color = DEFAULT_HOODIE_COLOR
+@export var hoodie_accent_color: Color = DEFAULT_HOODIE_ACCENT_COLOR
+@export var pants_color: Color = DEFAULT_PANTS_COLOR
+@export var shoe_primary_color: Color = DEFAULT_SHOE_PRIMARY_COLOR
+@export var shoe_sole_color: Color = DEFAULT_SHOE_SOLE_COLOR
+
+@export_group("Headwear & Accessories")
+@export_enum("none", "cap_classic", "beanie") var hat_id: String = DEFAULT_HAT_ID
+@export var hat_color_primary: Color = DEFAULT_HAT_COLOR_PRIMARY
+@export var hat_color_secondary: Color = DEFAULT_HAT_COLOR_SECONDARY
+@export var hair_id: String = DEFAULT_HAIR_ID
+@export var hair_color: Color = DEFAULT_HAIR_COLOR
+@export var glasses_id: String = DEFAULT_GLASSES_ID
+
+@export_group("Face Proportions")
+@export_range(0.5, 1.5, 0.01) var eye_scale: float = DEFAULT_EYE_SCALE
+@export_range(0.5, 1.5, 0.01) var brow_thickness: float = DEFAULT_BROW_THICKNESS
+
+
+func to_dict() -> Dictionary:
+	return {
+		"display_name": display_name,
+		"skin_color": _color_to_array(skin_color),
+		"hoodie_id": hoodie_id,
+		"hoodie_color": _color_to_array(hoodie_color),
+		"hoodie_accent_color": _color_to_array(hoodie_accent_color),
+		"pants_color": _color_to_array(pants_color),
+		"shoe_primary_color": _color_to_array(shoe_primary_color),
+		"shoe_sole_color": _color_to_array(shoe_sole_color),
+		"hat_id": hat_id,
+		"hat_color_primary": _color_to_array(hat_color_primary),
+		"hat_color_secondary": _color_to_array(hat_color_secondary),
+		"hair_id": hair_id,
+		"hair_color": _color_to_array(hair_color),
+		"glasses_id": glasses_id,
+		"eye_scale": eye_scale,
+		"brow_thickness": brow_thickness,
+	}
+
+
+static func from_dict(data: Dictionary) -> CharacterAppearance:
+	var appearance: CharacterAppearance = new()
+	appearance.display_name = _parse_string(data.get("display_name", DEFAULT_DISPLAY_NAME), DEFAULT_DISPLAY_NAME)
+	appearance.skin_color = _parse_color(data.get("skin_color", DEFAULT_SKIN_COLOR), DEFAULT_SKIN_COLOR)
+	appearance.hoodie_id = _parse_string(data.get("hoodie_id", DEFAULT_HOODIE_ID), DEFAULT_HOODIE_ID)
+	appearance.hoodie_color = _parse_color(data.get("hoodie_color", DEFAULT_HOODIE_COLOR), DEFAULT_HOODIE_COLOR)
+	appearance.hoodie_accent_color = _parse_color(
+		data.get("hoodie_accent_color", DEFAULT_HOODIE_ACCENT_COLOR),
+		DEFAULT_HOODIE_ACCENT_COLOR
+	)
+	appearance.pants_color = _parse_color(data.get("pants_color", DEFAULT_PANTS_COLOR), DEFAULT_PANTS_COLOR)
+	appearance.shoe_primary_color = _parse_color(
+		data.get("shoe_primary_color", DEFAULT_SHOE_PRIMARY_COLOR),
+		DEFAULT_SHOE_PRIMARY_COLOR
+	)
+	appearance.shoe_sole_color = _parse_color(
+		data.get("shoe_sole_color", DEFAULT_SHOE_SOLE_COLOR),
+		DEFAULT_SHOE_SOLE_COLOR
+	)
+	appearance.hat_id = _parse_string(data.get("hat_id", DEFAULT_HAT_ID), DEFAULT_HAT_ID)
+	appearance.hat_color_primary = _parse_color(
+		data.get("hat_color_primary", DEFAULT_HAT_COLOR_PRIMARY),
+		DEFAULT_HAT_COLOR_PRIMARY
+	)
+	appearance.hat_color_secondary = _parse_color(
+		data.get("hat_color_secondary", DEFAULT_HAT_COLOR_SECONDARY),
+		DEFAULT_HAT_COLOR_SECONDARY
+	)
+	appearance.hair_id = _parse_string(data.get("hair_id", DEFAULT_HAIR_ID), DEFAULT_HAIR_ID)
+	appearance.hair_color = _parse_color(data.get("hair_color", DEFAULT_HAIR_COLOR), DEFAULT_HAIR_COLOR)
+	appearance.glasses_id = _parse_string(data.get("glasses_id", DEFAULT_GLASSES_ID), DEFAULT_GLASSES_ID)
+	appearance.eye_scale = clampf(
+		_parse_float(data.get("eye_scale", DEFAULT_EYE_SCALE), DEFAULT_EYE_SCALE),
+		MIN_FEATURE_SCALE,
+		MAX_FEATURE_SCALE
+	)
+	appearance.brow_thickness = clampf(
+		_parse_float(data.get("brow_thickness", DEFAULT_BROW_THICKNESS), DEFAULT_BROW_THICKNESS),
+		MIN_FEATURE_SCALE,
+		MAX_FEATURE_SCALE
+	)
+	return appearance
+
+
+static func _color_to_array(color: Color) -> Array[float]:
+	var values: Array[float] = [color.r, color.g, color.b, color.a]
+	return values
+
+
+static func _parse_string(value: Variant, fallback: String) -> String:
+	if value is String:
+		return value
+	if value is StringName:
+		return String(value)
+	return fallback
+
+
+static func _parse_float(value: Variant, fallback: float) -> float:
+	if value is float:
+		var float_val: float = value
+		return float_val if is_finite(float_val) else fallback
+	if value is int:
+		return float(value)
+	return fallback
+
+
+static func _parse_color(value: Variant, fallback: Color) -> Color:
+	if value is Color:
+		return value
+	if value is String:
+		var html_str: String = value
+		if Color.html_is_valid(html_str):
+			return Color.html(html_str)
+		return fallback
+	if value is Array:
+		var arr: Array = value
+		if arr.size() >= 3:
+			var r: float = _parse_float(arr[0], fallback.r)
+			var g: float = _parse_float(arr[1], fallback.g)
+			var b: float = _parse_float(arr[2], fallback.b)
+			var a: float = _parse_float(arr[3], 1.0) if arr.size() >= 4 else 1.0
+			return Color(r, g, b, a)
+	if value is PackedFloat32Array:
+		var packed: PackedFloat32Array = value
+		if packed.size() >= 3:
+			var a_val: float = packed[3] if packed.size() >= 4 else 1.0
+			return Color(packed[0], packed[1], packed[2], a_val)
+	return fallback
