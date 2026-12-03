@@ -6,6 +6,11 @@ extends Node3D
 ##   2. Plynulé smyčkované animace (Idle_Stand, Sit_Table, Walk_Loop)
 ##   3. Sekundární pružnou fyziku (SpringBoneSimulator3D + kolizní ochrana hrudi)
 ##   4. Oční tracking, automatické mrkání a komické výrazy přes CharacterFaceModifier + Blend Shapes
+##
+## Two kinds of model:
+##   - baked  : the scene has a child `Model` (one character GLB); the appearance recolours it
+##   - modular: no `Model` child; the rig assembles one from part files (CharacterAssembler) and the
+##              appearance also picks body type, head shape, face, hair, hat, glasses and garments
 
 enum ExpressionState {
 	NEUTRAL = 0,
@@ -48,6 +53,7 @@ var _beanie_mesh: MeshInstance3D = null
 var _glasses_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
 var _spring_simulator: SpringBoneSimulator3D = null
+var _assembler: CharacterAssembler = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
 
 var _instance_materials: Dictionary[StringName, StandardMaterial3D] = {}
@@ -77,6 +83,8 @@ var _model_rest_rot: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
 	_rng.randomize()
+	if get_node_or_null("Model") == null:
+		_build_modular_model()
 	_resolve_rig_nodes()
 	_duplicate_instance_materials()
 	_setup_animations()
@@ -106,6 +114,42 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 	if _skeleton == null:
 		return
 
+	if _assembler != null:
+		_apply_modular(new_appearance)
+	else:
+		_apply_baked(new_appearance)
+
+	if _face_modifier != null:
+		_face_modifier.eye_scale_factor = clampf(new_appearance.eye_scale, 0.5, 1.5)
+		_face_modifier.brow_thickness_factor = clampf(new_appearance.brow_thickness, 0.5, 1.5)
+
+
+func is_modular() -> bool:
+	return _assembler != null
+
+
+## Swap the parts that changed, then recolour. The skeleton, animation player, spring bones and face
+## modifier stay in place.
+func _apply_modular(new_appearance: CharacterAppearance) -> void:
+	var changed: Dictionary[String, bool] = _assembler.sync(new_appearance)
+	if changed["body"]:
+		_setup_animations()
+		if not _current_anim.is_empty():
+			play_anim(_current_anim, 0.0)
+	if changed["meshes"]:
+		_duplicate_instance_materials()
+		_resolve_head_mesh()
+	if changed["rests"]:
+		if _face_modifier != null:
+			_face_modifier.refresh_rests()
+		if _spring_simulator != null:
+			_spring_simulator.reset()
+	var colors: Dictionary[StringName, Color] = _assembler.catalog.material_colors(new_appearance)
+	for mat_name: StringName in colors:
+		_set_mat_albedo(mat_name, colors[mat_name])
+
+
+func _apply_baked(new_appearance: CharacterAppearance) -> void:
 	_set_mat_albedo(&"Mat_Skin", new_appearance.skin_color)
 	_set_mat_albedo(&"Mat_MouthInner", new_appearance.skin_color.darkened(0.66))
 	_set_mat_albedo(&"Mat_Hoodie", new_appearance.hoodie_color)
@@ -122,7 +166,7 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 	_set_mat_albedo(&"Mat_SneakerUpper", new_appearance.shoe_primary_color)
 	_set_mat_albedo(&"Mat_SneakerSole", new_appearance.shoe_sole_color)
 
-	# Until the runtime assembly (phase 6) a GLB carries one baked head set; ids that it does not carry hide it.
+	# A baked GLB carries one head set; ids that it does not carry hide it.
 	if _cap_mesh != null:
 		_cap_mesh.visible = (new_appearance.hat_id == "cap_classic")
 	if _beanie_mesh != null:
@@ -131,10 +175,6 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 		_glasses_mesh.visible = (new_appearance.glasses_id != "none")
 	if _hair_mesh != null:
 		_hair_mesh.visible = (new_appearance.hair_id != "bald")
-
-	if _face_modifier != null:
-		_face_modifier.eye_scale_factor = clampf(new_appearance.eye_scale, 0.5, 1.5)
-		_face_modifier.brow_thickness_factor = clampf(new_appearance.brow_thickness, 0.5, 1.5)
 
 
 func play_anim(anim_name: StringName, blend_time: float = 0.25) -> void:
@@ -220,6 +260,21 @@ func get_spring_simulator() -> SpringBoneSimulator3D:
 	return _spring_simulator
 
 
+func _build_modular_model() -> void:
+	var catalog: CharacterCatalog = CharacterCatalog.load_default()
+	if catalog == null:
+		push_error("CharacterRig: no part catalog in %s (run tools/build_parts.py)." % CharacterCatalog.DEFAULT_DIR)
+		return
+	if appearance == null:
+		appearance = CharacterAppearance.new()
+	var assembler: CharacterAssembler = CharacterAssembler.new(catalog)
+	var model: Node3D = assembler.build(appearance)
+	if model == null:
+		return
+	_assembler = assembler
+	add_child(model)
+
+
 func _resolve_rig_nodes() -> void:
 	_model_root = get_node_or_null("Model") as Node3D
 	if _model_root == null and get_child_count() > 0:
@@ -233,20 +288,27 @@ func _resolve_rig_nodes() -> void:
 	_skeleton = _model_root.get_node_or_null("Char_Armature/Skeleton3D") as Skeleton3D
 	_anim_player = _model_root.get_node_or_null("AnimationPlayer") as AnimationPlayer
 	if _skeleton != null:
-		_head_mesh = _skeleton.get_node_or_null("Char_Head") as MeshInstance3D
 		_cap_mesh = _skeleton.get_node_or_null("Outfit_Cap") as MeshInstance3D
 		_hair_mesh = _skeleton.get_node_or_null("Outfit_Hair") as MeshInstance3D
 		_beanie_mesh = _skeleton.get_node_or_null("Outfit_Beanie") as MeshInstance3D
 		_glasses_mesh = _skeleton.get_node_or_null("Outfit_Glasses") as MeshInstance3D
+	_resolve_head_mesh()
 
+
+func _resolve_head_mesh() -> void:
+	_head_mesh = _skeleton.get_node_or_null("Char_Head") as MeshInstance3D if _skeleton != null else null
+	_idx_bs_smile = -1
+	_idx_bs_shock = -1
+	_idx_bs_frown = -1
 	if _head_mesh != null and _head_mesh.mesh != null:
 		_idx_bs_smile = _head_mesh.find_blend_shape_by_name("Mouth_Smile")
 		_idx_bs_shock = _head_mesh.find_blend_shape_by_name("Mouth_Shock")
 		_idx_bs_frown = _head_mesh.find_blend_shape_by_name("Mouth_Frown")
 
 
+## Give every surface a per-instance material, one per material name. Safe to call again after parts
+## were swapped: surfaces that already carry an instance material keep it.
 func _duplicate_instance_materials() -> void:
-	_instance_materials.clear()
 	if _skeleton == null:
 		return
 
@@ -308,12 +370,26 @@ func _setup_animations() -> void:
 			continue
 		var dup_anim: Animation = orig_anim.duplicate() as Animation
 		dup_anim.loop_mode = Animation.LOOP_LINEAR
+		if _assembler != null:
+			_strip_bone_tracks(dup_anim, _assembler.head_child_bones())
 		local_lib.add_animation(anim_name, dup_anim)
 		if anim_name == ANIM_WALK_IMPORTED and not default_lib.has_animation(ANIM_WALK_LOOP):
 			local_lib.add_animation(ANIM_WALK_LOOP, dup_anim)
 
 	_anim_player.remove_animation_library(&"")
 	_anim_player.add_animation_library(&"", local_lib)
+	# The importer drops tracks that only hold the rest pose. Without this a bone that the next clip does
+	# not animate keeps the pose of the previous clip (toes stay bent after walking).
+	_anim_player.deterministic = true
+
+
+## Remove the tracks of `bones`: on a modular character the bones under Head rest where the head part
+## puts them, not where the body file's animation recorded them.
+func _strip_bone_tracks(anim: Animation, bones: PackedStringArray) -> void:
+	for track: int in range(anim.get_track_count() - 1, -1, -1):
+		var path: NodePath = anim.track_get_path(track)
+		if path.get_subname_count() > 0 and bones.has(String(path.get_subname(0))):
+			anim.remove_track(track)
 
 
 func _setup_face_modifier() -> void:

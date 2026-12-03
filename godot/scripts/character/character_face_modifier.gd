@@ -120,6 +120,11 @@ func apply_suspicious_targets() -> void:
 	target_gaze_bias_deg = SUSPICIOUS_GAZE_BIAS_DEG
 
 
+## Call after the rest pose of the face bones changed (another head part on a modular character).
+func refresh_rests() -> void:
+	_bones_cached = false
+
+
 func _skeleton_changed(_old_skeleton: Skeleton3D, new_skeleton: Skeleton3D) -> void:
 	_bones_cached = false
 	if new_skeleton != null:

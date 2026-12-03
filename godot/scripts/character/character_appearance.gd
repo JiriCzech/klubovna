@@ -6,6 +6,9 @@ extends Resource
 
 const DEFAULT_DISPLAY_NAME: String = "Nováček"
 const DEFAULT_SKIN_COLOR: Color = Color(0.89, 0.69, 0.56, 1.0)
+const DEFAULT_ARCHETYPE_ID: String = "hero"
+const DEFAULT_BOTTOMS_ID: String = "sweatpants_relaxed"
+const DEFAULT_SHOES_ID: String = "sneakers_chunky"
 const DEFAULT_HOODIE_ID: String = "hoodie_basic"
 const DEFAULT_HOODIE_COLOR: Color = Color(0.34, 0.37, 0.42, 1.0)
 const DEFAULT_HOODIE_ACCENT_COLOR: Color = Color(0.64, 0.65, 0.66, 1.0)
@@ -28,8 +31,16 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export var display_name: String = DEFAULT_DISPLAY_NAME
 @export var skin_color: Color = DEFAULT_SKIN_COLOR
 
+## Archetype of a modular character (ids from the part catalog): body type, head shape, facial features.
+@export_group("Archetype")
+@export var body_type: String = DEFAULT_ARCHETYPE_ID
+@export var head_shape: String = DEFAULT_ARCHETYPE_ID
+@export var face_id: String = DEFAULT_ARCHETYPE_ID
+
 @export_group("Clothing")
 @export var hoodie_id: String = DEFAULT_HOODIE_ID
+@export var bottoms_id: String = DEFAULT_BOTTOMS_ID
+@export var shoes_id: String = DEFAULT_SHOES_ID
 @export var hoodie_color: Color = DEFAULT_HOODIE_COLOR
 @export var hoodie_accent_color: Color = DEFAULT_HOODIE_ACCENT_COLOR
 @export var pants_color: Color = DEFAULT_PANTS_COLOR
@@ -54,7 +65,12 @@ func to_dict() -> Dictionary:
 	return {
 		"display_name": display_name,
 		"skin_color": _color_to_array(skin_color),
+		"body_type": body_type,
+		"head_shape": head_shape,
+		"face_id": face_id,
 		"hoodie_id": hoodie_id,
+		"bottoms_id": bottoms_id,
+		"shoes_id": shoes_id,
 		"hoodie_color": _color_to_array(hoodie_color),
 		"hoodie_accent_color": _color_to_array(hoodie_accent_color),
 		"pants_color": _color_to_array(pants_color),
@@ -76,7 +92,12 @@ static func from_dict(data: Dictionary) -> CharacterAppearance:
 	var appearance: CharacterAppearance = new()
 	appearance.display_name = _parse_string(data.get("display_name", DEFAULT_DISPLAY_NAME), DEFAULT_DISPLAY_NAME)
 	appearance.skin_color = _parse_color(data.get("skin_color", DEFAULT_SKIN_COLOR), DEFAULT_SKIN_COLOR)
+	appearance.body_type = _parse_string(data.get("body_type", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
+	appearance.head_shape = _parse_string(data.get("head_shape", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
+	appearance.face_id = _parse_string(data.get("face_id", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
 	appearance.hoodie_id = _parse_string(data.get("hoodie_id", DEFAULT_HOODIE_ID), DEFAULT_HOODIE_ID)
+	appearance.bottoms_id = _parse_string(data.get("bottoms_id", DEFAULT_BOTTOMS_ID), DEFAULT_BOTTOMS_ID)
+	appearance.shoes_id = _parse_string(data.get("shoes_id", DEFAULT_SHOES_ID), DEFAULT_SHOES_ID)
 	appearance.hoodie_color = _parse_color(data.get("hoodie_color", DEFAULT_HOODIE_COLOR), DEFAULT_HOODIE_COLOR)
 	appearance.hoodie_accent_color = _parse_color(
 		data.get("hoodie_accent_color", DEFAULT_HOODIE_ACCENT_COLOR),
