@@ -27,7 +27,7 @@ import bpy  # noqa: E402
 from character_engine.config import MorphSpec, make_canonical_spec, make_outfit_spec  # noqa: E402
 from character_engine.materials import build_character_materials, build_wardrobe_materials  # noqa: E402
 from character_engine.base_body import build_character_base  # noqa: E402
-from character_engine.wardrobe import build_wardrobe_outfit  # noqa: E402
+from character_engine.wardrobe import build_wardrobe_outfit, build_wardrobe_parts  # noqa: E402
 from character_engine.build_base_character import clear_scene  # noqa: E402
 from character_engine.rig import (  # noqa: E402
     audit_drawstring_clearance,
@@ -38,6 +38,7 @@ from character_engine.animations import build_core_animations  # noqa: E402
 from character_engine.exporter import (  # noqa: E402
     ensure_canonical_uvs,
     export_character_glb,
+    mark_body_regions,
     mark_exposed_body_faces,
 )
 from character_engine.morph import apply_morph  # noqa: E402
@@ -56,14 +57,18 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def build(
-    out_glb: str,
-    blend_path: str = "",
+def build_scene(
     spec_overrides: Optional[Dict[str, Any]] = None,
     morph: Optional[MorphSpec] = None,
     force_morph: bool = False,
     outfit_overrides: Optional[Dict[str, Any]] = None,
-) -> dict:
+    all_parts: bool = False,
+) -> Dict[str, Any]:
+    """Build, rig, animate and morph one character in the current scene (no export).
+
+    `all_parts` builds every head item at once and marks body skin regions instead of the exposed-skin
+    mask: the scene is then ready for the per-part export (`build_parts.py`).
+    """
     clear_scene()
 
     char_spec = make_canonical_spec(spec_overrides)
@@ -74,7 +79,11 @@ def build(
     build_wardrobe_materials(outfit_spec, materials)
 
     char_objs = build_character_base(char_spec, materials)
-    outfit_groups = build_wardrobe_outfit(char_spec, outfit_spec, char_objs, materials)
+    parts: Dict[str, Any] = {}
+    if all_parts:
+        outfit_groups, parts = build_wardrobe_parts(char_spec, outfit_spec, char_objs, materials)
+    else:
+        outfit_groups = build_wardrobe_outfit(char_spec, outfit_spec, char_objs, materials)
     outfit_group_names = {group: [o.name for o in objs] for group, objs in outfit_groups.items()}
 
     rig_info = build_character_rig(char_spec, char_objs, outfit_groups)
@@ -100,16 +109,54 @@ def build(
     )
 
     # Canonical-space bookkeeping must happen before the warp (it measures canonical landmarks).
-    mark_exposed_body_faces(char_objs["Char_Body"], char_spec, outfit_spec)
+    body_regions: Dict[str, int] = {}
+    if all_parts:
+        body_regions = mark_body_regions(char_objs["Char_Body"], char_spec)
+    else:
+        mark_exposed_body_faces(char_objs["Char_Body"], char_spec, outfit_spec)
     canonical_uvs = ensure_canonical_uvs(arm_obj)
     morph_report = apply_morph(arm_obj, char_spec, morph, force=force_morph)
 
+    return {
+        "char_spec": char_spec,
+        "outfit_spec": outfit_spec,
+        "char_objs": char_objs,
+        "outfit_groups": outfit_groups,
+        "outfit_group_names": outfit_group_names,
+        "parts": parts,
+        "arm_obj": arm_obj,
+        "head_obj": head_obj,
+        "rig_info": rig_info,
+        "actions": actions,
+        "body_regions": body_regions,
+        "canonical_uvs": canonical_uvs,
+        "morph_report": morph_report,
+        "drawstring_audit": drawstring_audit,
+        "legs_elbows_audit": legs_elbows_audit,
+    }
+
+
+def build(
+    out_glb: str,
+    blend_path: str = "",
+    spec_overrides: Optional[Dict[str, Any]] = None,
+    morph: Optional[MorphSpec] = None,
+    force_morph: bool = False,
+    outfit_overrides: Optional[Dict[str, Any]] = None,
+) -> dict:
+    scene = build_scene(spec_overrides, morph, force_morph, outfit_overrides)
+    outfit_spec = scene["outfit_spec"]
+    rig_info, actions = scene["rig_info"], scene["actions"]
+    outfit_group_names = scene["outfit_group_names"]
+    morph_report, canonical_uvs = scene["morph_report"], scene["canonical_uvs"]
+    drawstring_audit, legs_elbows_audit = scene["drawstring_audit"], scene["legs_elbows_audit"]
+
     glb_audit = export_character_glb(
         output_glb_path=out_glb,
-        arm_obj=arm_obj,
-        char_objs=char_objs,
-        outfit_groups=outfit_groups,
-        spec=char_spec,
+        arm_obj=scene["arm_obj"],
+        char_objs=scene["char_objs"],
+        outfit_groups=scene["outfit_groups"],
+        spec=scene["char_spec"],
         outfit_spec=outfit_spec,
     )
 

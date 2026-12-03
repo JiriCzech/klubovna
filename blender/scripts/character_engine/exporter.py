@@ -18,6 +18,7 @@ from mathutils import Vector
 from .config import CharacterSpec, OutfitSpec
 from .rig import _enforce_max_4_influences, _select_only
 from .animations import reset_rig_and_expressions
+from .wardrobe.catalog import BODY_REGIONS, HIPS_TOP_Z, region_u
 
 
 # Meshes baked at SubD level 2 in `.glb`:
@@ -41,6 +42,89 @@ FACE_SUBD_L2_NAMES: Set[str] = {
 
 
 EXPOSED_FACE_ATTR = "klub_exposed"
+REGION_FACE_ATTR = "klub_region"
+REGION_UV_NAME = "KlubRegion"
+
+# Dominant deform bone of a covered body face -> skin region (first match wins).
+_REGION_BY_BONE: Tuple[Tuple[str, str], ...] = (
+    ("UpperArm", "arm_upper"),
+    ("LowerArm", "arm_lower"), ("Hand", "arm_lower"), ("Thumb", "arm_lower"), ("Index", "arm_lower"),
+    ("Middle", "arm_lower"), ("Ring", "arm_lower"), ("Little", "arm_lower"),
+    ("UpperLeg", "leg_upper"),
+    ("LowerLeg", "leg_lower"),
+    ("Foot", "foot"), ("Toes", "foot"),
+)
+
+
+def mark_body_regions(body_obj: bpy.types.Object, spec: CharacterSpec) -> Dict[str, int]:
+    """Give every `Char_Body` face a skin region id (`BODY_REGIONS`) in CANONICAL space, for the part export.
+
+    The runtime skin shader hides whole regions under the garments that cover them, instead of the exporter
+    deleting the covered faces. Neck and hands are exactly the faces the baked export keeps, so a character
+    assembled with the default outfit shows the same skin as the baked hero. The covered rest is split by
+    the dominant deform bone of each face. Must run after the rig (weights) and before `morph.apply_morph`.
+    """
+    mesh = body_obj.data
+    always_visible = _exposed_predicate(spec, OutfitSpec())
+    group_region: Dict[int, int] = {}
+    for vg in body_obj.vertex_groups:
+        for needle, region in _REGION_BY_BONE:
+            if needle in vg.name:
+                group_region[vg.index] = BODY_REGIONS.index(region)
+                break
+    torso, hips = BODY_REGIONS.index("torso"), BODY_REGIONS.index("hips")
+    neck, hand = BODY_REGIONS.index("neck"), BODY_REGIONS.index("hand")
+
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    centers = [f.calc_center_median() for f in bm.faces]
+    bm.free()
+    regions: List[int] = []
+    for poly, center in zip(mesh.polygons, centers):
+        if always_visible(center):
+            regions.append(neck if (center.z >= 1.165 and math.hypot(center.x, center.y) < 0.125) else hand)
+            continue
+        score: Dict[int, float] = {}
+        for vi in poly.vertices:
+            for g in mesh.vertices[vi].groups:
+                region = group_region.get(g.group, torso)
+                score[region] = score.get(region, 0.0) + g.weight
+        region = max(score, key=score.get) if score else torso
+        if region == torso and center.z < HIPS_TOP_Z:
+            region = hips
+        regions.append(region)
+
+    attr = mesh.attributes.get(REGION_FACE_ATTR)
+    if attr is not None:
+        mesh.attributes.remove(attr)
+    attr = mesh.attributes.new(name=REGION_FACE_ATTR, type="INT", domain="FACE")
+    attr.data.foreach_set("value", regions)
+    return {name: regions.count(i) for i, name in enumerate(BODY_REGIONS)}
+
+
+def _write_region_uv(body_copy: bpy.types.Object) -> None:
+    """Turn the region face attribute into the second UV channel: every corner of a face gets u = region_u(id).
+
+    A UV channel survives the SubD bake and the glTF export untouched (no colour space, no quantisation to
+    8 bits), and faces of one region stay one UV point, so the subdivided faces keep the id of their parent.
+    """
+    mesh = body_copy.data
+    stored = mesh.attributes.get(REGION_FACE_ATTR)
+    if stored is None:
+        raise ValueError("Char_Body has no skin regions: call mark_body_regions() before the proportion morph")
+    regions = [0] * len(mesh.polygons)
+    stored.data.foreach_get("value", regions)
+    mesh.attributes.remove(stored)
+    layer = mesh.uv_layers.new(name=REGION_UV_NAME, do_init=False)
+    uvs = [0.0] * (len(mesh.loops) * 2)
+    for poly in mesh.polygons:
+        u = region_u(regions[poly.index])
+        for li in poly.loop_indices:
+            uvs[li * 2] = u
+            uvs[li * 2 + 1] = 0.5
+    layer.data.foreach_set("uv", uvs)
+    mesh.uv_layers.active_index = 0
+    mesh.uv_layers[0].active_render = True
 
 
 def mark_exposed_body_faces(
@@ -333,9 +417,46 @@ def export_character_glb(
     outfit_spec: OutfitSpec,
 ) -> Dict[str, Any]:
     """Non-destructively bake selective SubD + hidden-skin mask on temporary copies and export `.glb`."""
+    src_meshes: List[bpy.types.Object] = list(char_objs.values())
+    for objs in outfit_groups.values():
+        src_meshes.extend(objs)
+    return _export_meshes(
+        output_glb_path, arm_obj, char_objs["Char_Head"], [(m, m.name) for m in src_meshes], spec, outfit_spec,
+        animations=True, body_regions=False,
+    )
+
+
+def export_part_glb(
+    output_glb_path: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    items: List[Tuple[bpy.types.Object, str]],
+    spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    animations: bool = False,
+) -> Dict[str, Any]:
+    """Export one part: the full skeleton plus the given `(object, node name)` meshes.
+
+    `Char_Body` is exported whole with its skin regions in the second UV channel (nothing is deleted).
+    Only the body part carries the animations.
+    """
+    return _export_meshes(
+        output_glb_path, arm_obj, head_obj, items, spec, outfit_spec, animations=animations, body_regions=True,
+    )
+
+
+def _export_meshes(
+    output_glb_path: str,
+    arm_obj: bpy.types.Object,
+    head_obj: bpy.types.Object,
+    items: List[Tuple[bpy.types.Object, str]],
+    spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    animations: bool,
+    body_regions: bool,
+) -> Dict[str, Any]:
     os.makedirs(os.path.dirname(os.path.abspath(output_glb_path)), exist_ok=True)
 
-    head_obj = char_objs["Char_Head"]
     reset_rig_and_expressions(arm_obj, head_obj)
 
     # Unmute NLA tracks during export so `NLA_TRACKS` mode exports all 3 animations cleanly!
@@ -345,9 +466,8 @@ def export_character_glb(
             prev_nla_mute.append((tr, tr.mute))
             tr.mute = False
 
-    src_meshes: List[bpy.types.Object] = list(char_objs.values())
-    for objs in outfit_groups.values():
-        src_meshes.extend(objs)
+    src_meshes: List[bpy.types.Object] = [obj for obj, _name in items]
+    export_names: Dict[str, str] = {}
 
     temp_coll = bpy.data.collections.new("_Temp_GLB_Export")
     bpy.context.scene.collection.children.link(temp_coll)
@@ -364,9 +484,10 @@ def export_character_glb(
         # Temporarily rename originals & mesh datablocks so exported copies carry 100% clean names (`Char_Head_Mesh`, etc.)
         orig_names.append((arm_obj, arm_obj.name))
         arm_obj.name = f"__src__{orig_names[-1][1]}"
-        for m_obj in src_meshes:
+        for m_obj, export_name in items:
             orig_names.append((m_obj, m_obj.name))
             m_obj.name = f"__src__{orig_names[-1][1]}"
+            export_names[m_obj.name] = export_name
             orig_names.append((m_obj.data, m_obj.data.name))
             m_obj.data.name = f"__src__{orig_names[-1][1]}"
 
@@ -378,7 +499,7 @@ def export_character_glb(
         temp_coll.objects.link(arm_copy)
         temp_objects.append(arm_copy)
 
-        if arm_obj.animation_data is not None:
+        if animations and arm_obj.animation_data is not None:
             arm_copy.animation_data_create()
             for tr_src in arm_obj.animation_data.nla_tracks:
                 tr_dst = arm_copy.animation_data.nla_tracks.new()
@@ -392,7 +513,7 @@ def export_character_glb(
 
         # Duplicate & process each character/wardrobe mesh
         for src_m in src_meshes:
-            clean_name = src_m.name.replace("__src__", "", 1)
+            clean_name = export_names[src_m.name]
             m_copy = src_m.copy()
             m_copy.data = src_m.data.copy()
             m_copy.name = clean_name
@@ -413,7 +534,10 @@ def export_character_glb(
                 vg_m = m_copy.vertex_groups.get("_Mask_ExposedSkin")
                 if vg_m is not None:
                     m_copy.vertex_groups.remove(vg_m)
-                mask_stats = _mask_hidden_body_polygons(m_copy, spec, outfit_spec)
+                if body_regions:
+                    _write_region_uv(m_copy)
+                else:
+                    mask_stats = _mask_hidden_body_polygons(m_copy, spec, outfit_spec)
 
             if _ensure_uv_layer(m_copy):
                 uv_generated.append(clean_name)
@@ -437,8 +561,8 @@ def export_character_glb(
             export_influence_nb=4,
             export_morph=True,
             export_morph_normal=True,
-            export_morph_animation=True,
-            export_animations=True,
+            export_morph_animation=animations,
+            export_animations=animations,
             export_animation_mode="NLA_TRACKS",
             export_nla_strips=True,
             export_reset_pose_bones=True,

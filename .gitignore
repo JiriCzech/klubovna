@@ -33,3 +33,6 @@ Desktop.ini
 
 # Local build / harness output
 build/
+
+# Generated character parts (rebuild with: python tools/build_parts.py)
+godot/assets/characters/parts/

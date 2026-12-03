@@ -1,6 +1,7 @@
 """Modular wardrobe generators for the Klubovna Blender Character Engine."""
 
-from typing import Callable, Dict, List, Optional
+from functools import partial
+from typing import Callable, Dict, List, Optional, Tuple
 import bpy
 
 from ..config import CharacterSpec, OutfitSpec
@@ -28,7 +29,9 @@ GLASSES_BUILDERS: Dict[str, Optional[HeadItemBuilder]] = {
     "none": None,
     "glasses_round": build_glasses_round,
 }
-HAIR_IDS = ("bald", "hair_short_cap") + FULL_HAIR_IDS
+HAIR_BUILDERS: Dict[str, Optional[HeadItemBuilder]] = {"bald": None, "hair_short_cap": build_hair_short_cap}
+HAIR_BUILDERS.update({style: partial(build_hair_full, style) for style in FULL_HAIR_IDS})
+HAIR_IDS = tuple(HAIR_BUILDERS)
 UNDER_HAT_HAIR = "hair_short_cap"     # thin band that fits under every hat
 LEGACY_HAIR = {"hair_short_cap": "hair_short"}
 
@@ -83,8 +86,57 @@ def build_wardrobe_outfit(
     return built
 
 
+def build_wardrobe_parts(
+    char_spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    char_objs: Dict[str, bpy.types.Object],
+    materials: Dict[str, bpy.types.Material],
+) -> Tuple[Dict[str, List[bpy.types.Object]], Dict[str, Dict[str, List[Tuple[bpy.types.Object, str]]]]]:
+    """Build every registered head item next to the default garments, for the per-part export.
+
+    Returns `(outfit_groups, parts)`:
+      - outfit_groups: same shape as `build_wardrobe_outfit`, with all hair / hats / glasses in their groups,
+        so the rig binds them and the proportion morph deforms them together with the head
+      - parts: slot -> part id -> [(object, export name)]. Head items all want the same node name
+        (`Outfit_Hair`...), so in the scene each one is renamed to `Part_<slot>_<id>` right after it is built.
+    """
+    built: Dict[str, List[bpy.types.Object]] = {}
+    parts: Dict[str, Dict[str, List[Tuple[bpy.types.Object, str]]]] = {}
+
+    head_slots = (("hair", HAIR_BUILDERS), ("hat", HAT_BUILDERS), ("glasses", GLASSES_BUILDERS))
+    for slot, builders in head_slots:
+        built[slot] = []
+        parts[slot] = {}
+        for part_id, builder in builders.items():
+            if builder is None:
+                continue
+            entries: List[Tuple[bpy.types.Object, str]] = []
+            for obj in builder(char_spec, outfit_spec, char_objs, materials):
+                export_name = obj.name
+                obj.name = f"Part_{slot}_{part_id}" if export_name.startswith("Outfit_") else obj.name
+                obj.data.name = obj.name + "_Mesh"
+                entries.append((obj, export_name))
+                built[slot].append(obj)
+            parts[slot][part_id] = entries
+
+    garments = (
+        ("top", outfit_spec.hoodie_id, "hoodie_basic", build_hoodie_basic),
+        ("bottoms", outfit_spec.bottoms_id, "sweatpants_relaxed", build_sweatpants_relaxed),
+        ("shoes", outfit_spec.shoes_id, "sneakers_chunky", build_sneakers_chunky),
+    )
+    for slot, wanted, part_id, builder in garments:
+        if wanted != part_id:
+            raise ValueError(f"Part export supports {slot} '{part_id}' only, got '{wanted}'")
+        objs = builder(char_spec, outfit_spec, materials)
+        built[slot] = objs
+        parts[slot] = {part_id: [(obj, obj.name) for obj in objs]}
+    return built, parts
+
+
 __all__ = [
     "HAT_BUILDERS",
+    "HAIR_BUILDERS",
+    "build_wardrobe_parts",
     "GLASSES_BUILDERS",
     "HAIR_IDS",
     "build_hair_short_cap",
