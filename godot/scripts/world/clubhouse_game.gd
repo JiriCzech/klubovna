@@ -5,6 +5,8 @@ extends Control
 ##   ... -- --autotest=<dir>   plays through walking, carrying, the stove, the vase, the curtains,
 ##                             sitting and a whole card game from code, saves screenshots, prints
 ##                             GAME_OK / GAME_FAIL
+##   ... -- --shots=<dir>      saves the pause menu, the settings sheet and the fps counter as the
+##                             player sees them, prints MENU_SHOTS_OK
 ##
 ## Who decides what:
 ## - `ClubhouseState` holds the world state and the rules (the authority).
@@ -15,7 +17,6 @@ extends Control
 ## The 3D world renders into a SubViewport, so the test always renders 1920 x 1080.
 
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
-const CREATOR_SCENE: String = "res://scenes/creator/character_creator.tscn"
 const LOCAL_PARTICIPANT: int = 1
 const LOOK_SPEED: float = 0.0024
 const THROW_SPEED: float = 6.5
@@ -63,7 +64,9 @@ var _crosshair: Control = null
 var _prompt: Label = null
 var _hint: Label = null
 var _menu: Control = null
-var _quality_button: Button = null
+var _menu_panel: PanelContainer = null
+var _settings: SettingsPanel = null
+var _resume_button: Button = null
 var _hint_left: float = HINT_SEC
 var _autotest_dir: String = ""
 
@@ -72,6 +75,8 @@ func _ready() -> void:
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			_autotest_dir = arg.trim_prefix("--autotest=")
+		elif arg.begins_with("--shots="):
+			_take_menu_shots.call_deferred(arg.trim_prefix("--shots="))
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -90,7 +95,15 @@ func _ready() -> void:
 		_room.fire_flicker_enabled = false
 		_run_autotest.call_deferred()
 	else:
+		App.set_ui_base()
+		get_window().size_changed.connect(_fit_view)
+		_fit_view.call_deferred()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## The 3D view at the window's own pixels (the 2D around it is scaled to the window).
+func _fit_view() -> void:
+	UiKit.fit_native(_container, _world)
 
 
 func _exit_tree() -> void:
@@ -286,35 +299,40 @@ func _build_hud() -> void:
 	sheet_text.add_theme_color_override("font_color", Color(0.13, 0.16, 0.20))
 	sheet_column.add_child(sheet_text)
 
-	_menu = ColorRect.new()
-	(_menu as ColorRect).color = Color(0.0, 0.0, 0.0, 0.45)
+	_menu = Control.new()
+	_menu.theme = UiKit.theme()
 	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_menu.visible = false
 	add_child(_menu)
+	_menu.add_child(UiKit.blur_backdrop(0.42))
 	var center: CenterContainer = CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_menu.add_child(center)
-	var panel: PanelContainer = PanelContainer.new()
-	var panel_style: StyleBoxFlat = StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.11, 0.09, 0.08, 0.96)
-	panel_style.set_corner_radius_all(12)
-	panel_style.set_content_margin_all(22.0)
-	panel.add_theme_stylebox_override("panel", panel_style)
-	center.add_child(panel)
+	_menu_panel = PanelContainer.new()
+	_menu_panel.add_theme_stylebox_override("panel", UiKit.panel_style())
+	center.add_child(_menu_panel)
 	var column: VBoxContainer = VBoxContainer.new()
 	column.add_theme_constant_override("separation", 10)
-	column.custom_minimum_size.x = 300.0
-	panel.add_child(column)
+	column.custom_minimum_size.x = 380.0
+	_menu_panel.add_child(column)
 	var title: Label = Label.new()
 	title.text = "Klubovna"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 26)
+	title.add_theme_font_size_override("font_size", 32)
 	column.add_child(title)
-	column.add_child(_make_button("Pokračovat", func() -> void: _set_menu_open(false)))
-	_quality_button = _make_button("", _cycle_quality)
-	column.add_child(_quality_button)
-	column.add_child(_make_button("Upravit postavu", func() -> void: get_tree().change_scene_to_file(CREATOR_SCENE)))
-	column.add_child(_make_button("Ukončit hru", func() -> void: get_tree().quit()))
+	var title_gap: Control = Control.new()
+	title_gap.custom_minimum_size.y = 6.0
+	column.add_child(title_gap)
+	_resume_button = UiKit.button("Pokračovat", func() -> void: _set_menu_open(false), true)
+	column.add_child(_resume_button)
+	column.add_child(UiKit.button("Nastavení", func() -> void: _show_settings(true)))
+	column.add_child(UiKit.button("Upravit postavu", func() -> void: App.go_to(App.CREATOR_SCENE)))
+	column.add_child(UiKit.button("Hlavní nabídka", func() -> void: App.go_to(App.TITLE_SCENE)))
+	column.add_child(UiKit.button("Ukončit hru", App.quit_game))
+	_settings = SettingsPanel.new()
+	_settings.visible = false
+	_settings.closed.connect(func() -> void: _show_settings(false))
+	_settings.quality_changed.connect(_on_quality_changed)
+	center.add_child(_settings)
 
 
 func _make_label(font_size: int) -> Label:
@@ -325,15 +343,6 @@ func _make_label(font_size: int) -> Label:
 	label.add_theme_constant_override("shadow_offset_y", 1)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return label
-
-
-func _make_button(text: String, pressed: Callable) -> Button:
-	var button: Button = Button.new()
-	button.text = text
-	button.focus_mode = Control.FOCUS_NONE
-	button.custom_minimum_size.y = 44.0
-	button.pressed.connect(pressed)
-	return button
 
 
 # --------------------------------------------------------------------------------------------
@@ -348,7 +357,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
 		if key == KEY_ESCAPE:
-			if _rules_panel.visible:
+			if _settings.visible:
+				_show_settings(false)
+			elif _rules_panel.visible:
 				_rules_panel.visible = false
 			elif _player.is_focused():
 				_leave_focus()
@@ -376,7 +387,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion: InputEventMouseMotion = event
-		_player.add_look(-motion.relative.x * LOOK_SPEED, -motion.relative.y * LOOK_SPEED)
+		# screen_relative is in real pixels; relative would change with the size of the window.
+		var turn: Vector2 = motion.screen_relative * LOOK_SPEED * GameSettings.mouse_sensitivity()
+		_player.add_look(-turn.x, -turn.y)
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -428,8 +441,19 @@ func _set_menu_open(open: bool) -> void:
 	_menu.visible = open
 	_crosshair.visible = not open and not _player.is_focused()
 	_prompt.visible = not open
-	_quality_button.text = "Kvalita: %s" % QualitySettings.label(_quality)
+	_show_settings(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open or _player.is_focused() else Input.MOUSE_MODE_CAPTURED
+	if open:
+		_resume_button.grab_focus()
+
+
+func _show_settings(open: bool) -> void:
+	_settings.visible = open
+	_menu_panel.visible = not open
+	if open:
+		_settings.focus_back()
+	elif _menu.visible:
+		_resume_button.grab_focus()
 
 
 # --------------------------------------------------------------------------------------------
@@ -531,11 +555,9 @@ func _on_table_game_packed(_prop_id: String, _participant: int) -> void:
 	_point_friends_at_player()
 
 
-func _cycle_quality() -> void:
-	_quality = ((_quality + 1) % QualitySettings.Preset.size()) as QualitySettings.Preset
+func _on_quality_changed(preset: int) -> void:
+	_quality = preset as QualitySettings.Preset
 	QualitySettings.apply(_quality, _world, _room.environment)
-	QualitySettings.save_preset(_quality)
-	_quality_button.text = "Kvalita: %s" % QualitySettings.label(_quality)
 
 
 # --------------------------------------------------------------------------------------------
@@ -703,6 +725,27 @@ func _on_seat_left(_seat_id: String, participant: int) -> void:
 # --------------------------------------------------------------------------------------------
 # Autotest
 # --------------------------------------------------------------------------------------------
+
+func _take_menu_shots(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	await _seconds(2.0)
+	GameSettings.set_value(GameSettings.KEY_SHOW_FPS, true)
+	App.apply_settings()
+	await _seconds(1.2)
+	await _window_shot(dir.path_join("game_fps.png"))
+	_set_menu_open(true)
+	await _window_shot(dir.path_join("pause_menu.png"))
+	_show_settings(true)
+	await _window_shot(dir.path_join("pause_settings.png"))
+	print("MENU_SHOTS_OK")
+	get_tree().quit(0)
+
+
+func _window_shot(path: String) -> void:
+	await _frames(4)
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(path)
+
 
 func _fit_test_view() -> void:
 	var window_size: Vector2 = Vector2(get_window().size)
@@ -941,6 +984,7 @@ func _probe_real_input() -> PackedStringArray:
 	motion.position = size * 0.5
 	motion.global_position = motion.position
 	motion.relative = Vector2(260.0, 0.0)
+	motion.screen_relative = motion.relative
 	Input.parse_input_event(motion)
 	await _physics_frames(4)
 	if before.angle_to(_player.view_direction()) < 0.2:

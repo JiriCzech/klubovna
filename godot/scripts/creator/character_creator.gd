@@ -72,7 +72,8 @@ func _ready() -> void:
 	window.content_scale_size = UI_SIZE
 	window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
-	if window.mode == Window.MODE_WINDOWED:
+	# Only the self-test sizes the window; in the game the window is the player's.
+	if window.mode == Window.MODE_WINDOWED and not _autotest_dir.is_empty():
 		window.size = UI_SIZE
 
 	_build_stage()
@@ -110,6 +111,9 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed(&"ui_cancel") and _autotest_dir.is_empty() and get_tree().current_scene == self:
+		App.go_to(App.TITLE_SCENE)
+		return
 	# Mouse events reach this point only outside the panel: the free area turns the character.
 	if event is InputEventMouseButton:
 		var button: InputEventMouseButton = event
@@ -373,6 +377,17 @@ func _build_ui() -> void:
 	_toast.modulate.a = 0.0
 	layer.add_child(_toast)
 
+	# Run as a screen of the game (not embedded, not under test), the creator has a way back.
+	if _autotest_dir.is_empty() and get_tree().current_scene == self:
+		var back_button: Button = Button.new()
+		back_button.theme = panel.theme
+		back_button.text = "Zpět"
+		back_button.focus_mode = Control.FOCUS_NONE
+		back_button.custom_minimum_size = Vector2(110.0, 44.0)
+		back_button.position = Vector2(PANEL_MARGIN, PANEL_MARGIN)
+		back_button.pressed.connect(func() -> void: App.go_to(App.TITLE_SCENE))
+		layer.add_child(back_button)
+
 	_refresh_rows()
 
 
@@ -479,7 +494,7 @@ func confirm() -> void:
 		finished.emit(_look.duplicate() as CharacterAppearance)
 		# Run on its own (not embedded and not under test), the creator leads into the clubhouse.
 		if _autotest_dir.is_empty() and get_tree().current_scene == self and ClubhouseRoom.assets_available():
-			get_tree().change_scene_to_file(CLUBHOUSE_SCENE)
+			App.go_to(CLUBHOUSE_SCENE)
 
 
 func _show_toast(text: String) -> void:

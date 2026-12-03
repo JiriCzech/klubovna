@@ -1,0 +1,229 @@
+extends Control
+## The title screen: the clubhouse itself behind a short menu.
+##
+##   godot --path godot res://scenes/menu/title_screen.tscn
+##   ... -- --shots=<dir>   saves title.png and title_settings.png, prints TITLE_OK, quits
+##   ... -- --autotest=<dir>  goes straight into the clubhouse, which then runs its own test
+
+const VERSION_TEXT: String = "verze 0.1"
+const VIEW_EYE: Vector3 = Vector3(1.8, 1.55, 3.3)
+const VIEW_TARGET: Vector3 = Vector3(0.0, 1.05, -0.6)
+const VIEW_FOV: float = 70.0
+const FIRE_LEVEL: float = 0.85
+const MENU_LEFT: float = 132.0
+
+var _container: SubViewportContainer = null
+var _world: SubViewport = null
+var _room: ClubhouseRoom = null
+var _camera: Camera3D = null
+var _menu: VBoxContainer = null
+var _first_item: Button = null
+var _settings_layer: Control = null
+var _settings: SettingsPanel = null
+var _time: float = 0.0
+var _shots_dir: String = ""
+
+
+func _ready() -> void:
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--shots="):
+			_shots_dir = arg.trim_prefix("--shots=")
+		elif arg.begins_with("--autotest="):
+			# The exported game cannot be started on another scene; this is how its game test runs.
+			get_tree().change_scene_to_file.call_deferred(App.CLUBHOUSE_SCENE)
+			return
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	theme = UiKit.theme()
+	App.set_ui_base()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_build_backdrop()
+	_build_menu()
+	_build_settings()
+	get_window().size_changed.connect(_fit_view)
+	_fit_view.call_deferred()
+	_first_item.grab_focus.call_deferred()
+	if not _shots_dir.is_empty():
+		_take_shots.call_deferred()
+
+
+func _process(delta: float) -> void:
+	if _camera == null:
+		return
+	# A slow drift, so the room breathes behind the menu.
+	_time += delta
+	var eye: Vector3 = VIEW_EYE + Vector3(sin(_time * 0.11) * 0.20, sin(_time * 0.07 + 1.0) * 0.05, cos(_time * 0.09) * 0.12)
+	_camera.look_at_from_position(eye, VIEW_TARGET + Vector3(sin(_time * 0.05) * 0.25, 0.0, 0.0))
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed(&"ui_cancel") and _settings_layer.visible:
+		_show_settings(false)
+		get_viewport().set_input_as_handled()
+
+
+func _build_backdrop() -> void:
+	var black: ColorRect = ColorRect.new()
+	black.color = Color(0.03, 0.025, 0.02)
+	black.set_anchors_preset(Control.PRESET_FULL_RECT)
+	black.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(black)
+	if ClubhouseRoom.assets_available():
+		_container = SubViewportContainer.new()
+		_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_container)
+		_world = SubViewport.new()
+		_world.own_world_3d = true
+		_world.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_container.add_child(_world)
+		_room = ClubhouseRoom.new()
+		_room.name = "Room"
+		_world.add_child(_room)
+		_room.set_fire_level(FIRE_LEVEL)
+		_camera = Camera3D.new()
+		_camera.fov = VIEW_FOV
+		_camera.near = 0.05
+		_camera.far = 40.0
+		_world.add_child(_camera)
+		_camera.look_at_from_position(VIEW_EYE, VIEW_TARGET)
+		_camera.current = true
+		QualitySettings.apply(QualitySettings.load_preset(), _world, _room.environment)
+
+	# Darkness on the menu's side and along the bottom edge keeps the text readable over any view.
+	add_child(_shade(Vector2(0.0, 0.5), Vector2(0.62, 0.5), 0.86))
+	add_child(_shade(Vector2(0.5, 1.0), Vector2(0.5, 0.55), 0.55))
+
+
+func _shade(from: Vector2, to: Vector2, strength: float) -> TextureRect:
+	var gradient: Gradient = Gradient.new()
+	gradient.set_color(0, Color(0.02, 0.015, 0.012, strength))
+	gradient.set_color(1, Color(0.02, 0.015, 0.012, 0.0))
+	var texture: GradientTexture2D = GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.fill_from = from
+	texture.fill_to = to
+	texture.width = 256
+	texture.height = 256
+	var rect: TextureRect = TextureRect.new()
+	rect.texture = texture
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return rect
+
+
+func _build_menu() -> void:
+	_menu = VBoxContainer.new()
+	_menu.add_theme_constant_override("separation", 4)
+	_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_menu.offset_left = MENU_LEFT
+	_menu.grow_vertical = Control.GROW_DIRECTION_BOTH
+	add_child(_menu)
+
+	var title: Label = Label.new()
+	title.text = "KLUBOVNA"
+	title.add_theme_font_override("font", UiKit.title_font(10))
+	title.add_theme_font_size_override("font_size", 104)
+	title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.95))
+	title.add_theme_color_override("font_outline_color", Color(UiKit.COL_NEON, 0.45))
+	title.add_theme_constant_override("outline_size", 7)
+	title.add_theme_color_override("font_shadow_color", Color(UiKit.COL_NEON, 0.16))
+	title.add_theme_constant_override("shadow_outline_size", 44)
+	title.add_theme_constant_override("shadow_offset_x", 0)
+	title.add_theme_constant_override("shadow_offset_y", 0)
+	_menu.add_child(title)
+
+	var gap: Control = Control.new()
+	gap.custom_minimum_size.y = 44.0
+	_menu.add_child(gap)
+
+	_first_item = UiKit.menu_item("Hrát", _play)
+	_menu.add_child(_first_item)
+	_menu.add_child(UiKit.menu_item("Postava", func() -> void: App.go_to(App.CREATOR_SCENE)))
+	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
+	_menu.add_child(UiKit.menu_item("Ukončit hru", App.quit_game))
+
+	var version: Label = Label.new()
+	version.text = VERSION_TEXT
+	version.add_theme_font_size_override("font_size", 16)
+	version.add_theme_color_override("font_color", Color(UiKit.COL_TEXT_DIM, 0.7))
+	version.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	version.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	version.offset_left = MENU_LEFT + 26.0
+	version.offset_bottom = -44.0
+	version.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(version)
+
+
+func _build_settings() -> void:
+	_settings_layer = Control.new()
+	_settings_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_layer.visible = false
+	add_child(_settings_layer)
+	_settings_layer.add_child(UiKit.blur_backdrop(0.5))
+	var center: CenterContainer = CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_layer.add_child(center)
+	_settings = SettingsPanel.new()
+	_settings.closed.connect(func() -> void: _show_settings(false))
+	_settings.quality_changed.connect(_on_quality_changed)
+	center.add_child(_settings)
+
+
+## A new player makes a character first; the creator then leads into the clubhouse.
+func _play() -> void:
+	var has_character: bool = CharacterStore.load_character() != null
+	App.go_to(App.CLUBHOUSE_SCENE if has_character or CharacterCatalog.load_default() == null else App.CREATOR_SCENE)
+
+
+func _show_settings(open: bool) -> void:
+	_settings_layer.visible = open
+	_menu.visible = not open
+	if open:
+		_settings.focus_back()
+	else:
+		_first_item.grab_focus()
+
+
+func _on_quality_changed(preset: int) -> void:
+	if _room != null:
+		QualitySettings.apply(preset as QualitySettings.Preset, _world, _room.environment)
+
+
+func _fit_view() -> void:
+	if _container != null:
+		UiKit.fit_native(_container, _world)
+
+
+func _take_shots() -> void:
+	DirAccess.make_dir_recursive_absolute(_shots_dir)
+	await get_tree().create_timer(1.6).timeout
+	await _save_shot("title.png")
+	_show_settings(true)
+	await _save_shot("title_settings.png")
+	# To the whole screen and back, the way the settings sheet does it (nothing is saved in this mode).
+	_show_settings(false)
+	var window: Window = get_window()
+	var windowed_size: Vector2i = window.size
+	GameSettings.set_value(GameSettings.KEY_FULLSCREEN, true)
+	GameSettings.apply_window(window)
+	await get_tree().create_timer(1.0).timeout
+	await _save_shot("title_fullscreen.png")
+	var went_full: bool = window.mode == Window.MODE_FULLSCREEN and _world != null and _world.size == window.size
+	print("TITLE_FULLSCREEN window %s, 3D view %s" % [window.size, _world.size if _world != null else Vector2i.ZERO])
+	GameSettings.set_value(GameSettings.KEY_FULLSCREEN, false)
+	GameSettings.apply_window(window)
+	await get_tree().create_timer(0.6).timeout
+	if not went_full or window.mode != Window.MODE_WINDOWED:
+		print("TITLE_FAIL full screen and back: mode %d, window %s (was %s)" % [window.mode, window.size, windowed_size])
+		get_tree().quit(1)
+		return
+	print("TITLE_OK")
+	get_tree().quit(0)
+
+
+func _save_shot(file_name: String) -> void:
+	for _i: int in range(4):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(_shots_dir.path_join(file_name))
