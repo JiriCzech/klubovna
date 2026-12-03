@@ -105,6 +105,26 @@ def _mask_hidden_body_polygons(
     }
 
 
+def _ensure_uv_layer(obj: bpy.types.Object) -> bool:
+    """Give `obj` a fallback Smart-UV map when it has none (garments with authored UVs are left untouched).
+
+    Runs on the pre-SubD cage so the SubD bake interpolates the UVs. Without UVs Godot cannot generate
+    tangents (import error) and no texture / normal map can ever be applied.
+    """
+    mesh = obj.data
+    if len(mesh.uv_layers) > 0:
+        return False
+    mesh.uv_layers.new(name="UVMap")
+    if mesh.shape_keys is not None:
+        obj.active_shape_key_index = 0
+    _select_only(obj)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.003, scale_to_bounds=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return True
+
+
 def _bake_subd_preserving_shape_keys(obj: bpy.types.Object, subd_level: int) -> None:
     """Apply `Subdivision Surface` at `subd_level` while 100% preserving Shape Keys, vertex groups & normals."""
     arm_mods = [m for m in obj.modifiers if m.type == "ARMATURE"]
@@ -263,6 +283,7 @@ def export_character_glb(
     temp_arm_data = None
     mask_stats: Dict[str, int] = {}
     total_baked_quads = 0
+    uv_generated: List[str] = []
 
     try:
         # Temporarily rename originals & mesh datablocks so exported copies carry 100% clean names (`Char_Head_Mesh`, etc.)
@@ -319,6 +340,9 @@ def export_character_glb(
                     m_copy.vertex_groups.remove(vg_m)
                 mask_stats = _mask_hidden_body_polygons(m_copy, spec, outfit_spec)
 
+            if _ensure_uv_layer(m_copy):
+                uv_generated.append(clean_name)
+
             subd_lvl = 2 if clean_name in FACE_SUBD_L2_NAMES else 1
             _bake_subd_preserving_shape_keys(m_copy, subd_level=subd_lvl)
             total_baked_quads += len(m_copy.data.polygons)
@@ -367,5 +391,6 @@ def export_character_glb(
 
     glb_audit = inspect_glb_header(output_glb_path)
     glb_audit["baked_export_quads"] = total_baked_quads
+    glb_audit["uv_generated"] = uv_generated
     glb_audit.update(mask_stats)
     return glb_audit

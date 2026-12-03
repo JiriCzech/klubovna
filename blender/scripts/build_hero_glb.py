@@ -1,0 +1,110 @@
+"""Headless, render-free build of the rigged hero character and its `.glb`.
+
+Runs the same pipeline as `character_engine/build_rigged_hero.py` (build -> rig -> animate -> audit
+-> export) but skips every QA render, so it works under `blender -b` and is fast enough for
+regression checks and the validation harness.
+
+Usage:
+    blender -b --factory-startup -P blender/scripts/build_hero_glb.py -- --out <path.glb> [--blend <path.blend>] [--report <path.json>]
+"""
+
+import argparse
+import json
+import os
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import bpy  # noqa: E402
+
+from character_engine.config import CharacterSpec, OutfitSpec  # noqa: E402
+from character_engine.materials import build_character_materials, build_wardrobe_materials  # noqa: E402
+from character_engine.base_body import build_character_base  # noqa: E402
+from character_engine.wardrobe import build_wardrobe_outfit  # noqa: E402
+from character_engine.build_base_character import clear_scene  # noqa: E402
+from character_engine.rig import (  # noqa: E402
+    audit_drawstring_clearance,
+    audit_legs_and_elbows,
+    build_character_rig,
+)
+from character_engine.animations import build_core_animations  # noqa: E402
+from character_engine.exporter import export_character_glb  # noqa: E402
+
+
+def _parse_args() -> argparse.Namespace:
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser(description="Headless hero character build")
+    parser.add_argument("--out", required=True, help="Output .glb path")
+    parser.add_argument("--blend", default="", help="Optional .blend path to save after the build")
+    parser.add_argument("--report", default="", help="Optional JSON report path")
+    return parser.parse_args(argv)
+
+
+def build(out_glb: str, blend_path: str = "") -> dict:
+    clear_scene()
+
+    char_spec = CharacterSpec()
+    outfit_spec = OutfitSpec()
+
+    materials = build_character_materials(char_spec)
+    build_wardrobe_materials(outfit_spec, materials)
+
+    char_objs = build_character_base(char_spec, materials)
+    outfit_groups = build_wardrobe_outfit(char_spec, outfit_spec, char_objs, materials)
+
+    rig_info = build_character_rig(char_spec, char_objs, outfit_groups)
+    arm_obj = rig_info["armature"]
+    head_obj = char_objs["Char_Head"]
+    actions = build_core_animations(arm_obj, head_obj)
+
+    top_map = {o.name: o for o in outfit_groups.get("top", [])}
+    drawstring_audit = {}
+    if "Outfit_Hoodie_Body" in top_map and "Outfit_Hoodie_Drawstrings" in top_map:
+        drawstring_audit = audit_drawstring_clearance(
+            arm_obj=arm_obj,
+            head_obj=head_obj,
+            hoodie_body_obj=top_map["Outfit_Hoodie_Body"],
+            strings_obj=top_map["Outfit_Hoodie_Drawstrings"],
+        )
+    legs_elbows_audit = audit_legs_and_elbows(
+        spec=char_spec,
+        arm_obj=arm_obj,
+        head_obj=head_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+    )
+
+    glb_audit = export_character_glb(
+        output_glb_path=out_glb,
+        arm_obj=arm_obj,
+        char_objs=char_objs,
+        outfit_groups=outfit_groups,
+        spec=char_spec,
+        outfit_spec=outfit_spec,
+    )
+
+    if blend_path:
+        os.makedirs(os.path.dirname(os.path.abspath(blend_path)), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+
+    return {
+        "glb_path": out_glb,
+        "blend_path": blend_path,
+        "bone_count": rig_info["bone_count"],
+        "shape_keys": rig_info["shape_keys"],
+        "actions": list(actions.keys()),
+        "glb_audit": glb_audit,
+        "drawstring_audit": drawstring_audit,
+        "legs_elbows_audit": legs_elbows_audit,
+    }
+
+
+if __name__ == "__main__":
+    args = _parse_args()
+    result = build(os.path.abspath(args.out), os.path.abspath(args.blend) if args.blend else "")
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, indent=2, default=str)
+    print("HERO_GLB_BUILD_OK", result["glb_path"])
