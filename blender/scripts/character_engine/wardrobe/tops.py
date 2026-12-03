@@ -1,6 +1,11 @@
-"""Modular grey hoodie (`hoodie_basic`): relaxed body/sleeves, sculpted 2-fold rear hood, flush kangaroo pocket, drawstrings."""
+"""Tops. Hoodie (`hoodie_basic`): relaxed body/sleeves, sculpted 2-fold rear hood, flush kangaroo pocket, drawstrings.
+
+Sweater (`sweater_crew`), T-shirt (`tshirt_basic`) and the two-colour long tee (`tee_long`) are the hoodie's
+body with other proportions (`TopShape`), so the rig can weight them with the same routine.
+"""
 
 import math
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Set, Tuple
 import bpy
 import bmesh
@@ -19,14 +24,90 @@ from ..base_body import (
 )
 
 
-def _build_hoodie_body_and_sleeves(
+@dataclass(frozen=True)
+class TopShape:
+    """Proportions of one top on the hoodie's quad layout.
+
+    Every top shares the layout (same grid, same sleeve rings), so the rig weights all of them with the
+    one routine tuned for the hoodie. Radii are in metres per height level of the torso grid.
+    """
+
+    name: str = "Outfit_Hoodie_Body"
+    materials: Tuple[str, ...] = ("Mat_Hoodie",)
+    rx: Tuple[float, ...] = (0.182, 0.187, 0.186, 0.181, 0.196, 0.196, 0.197, 0.206, 0.205, 0.182, 0.116)
+    ry_front: Tuple[float, ...] = (0.140, 0.146, 0.145, 0.140, 0.160, 0.160, 0.149, 0.141, 0.129, 0.112, 0.095)
+    ry_back: Tuple[float, ...] = (0.134, 0.139, 0.138, 0.134, 0.145, 0.146, 0.143, 0.139, 0.131, 0.116, 0.100)
+    # Steps from the neck opening to its recessed cap: (scale of the opening, height, material index).
+    # One step is a plain opening; three steps (out and up, in, down) make a raised collar band.
+    collar: Tuple[Tuple[float, float, int], ...] = ((0.80, 1.178, 0),)
+    # Sleeve half sizes (across, thick) at the armpit ring, the bicep ring and where the cuff starts.
+    sleeve_armpit: Tuple[float, float] = (0.082, 0.083)
+    sleeve_bicep: Tuple[float, float] = (0.078, 0.079)
+    sleeve_fore: Tuple[float, float] = (0.0725, 0.0685)
+    # The five cuff rings: start of the cuff, groove, bulge, end, inner lip.
+    cuff: Tuple[Tuple[float, float], ...] = ((0.0725, 0.068), (0.059, 0.051), (0.062, 0.054), (0.059, 0.051), (0.047, 0.038))
+    short_sleeve: bool = False
+    # Material indices: waistband rows, sleeves, cuffs (or the hem band of a short sleeve).
+    hem_mat: int = 0
+    sleeve_mat: int = 0
+    cuff_mat: int = 0
+
+
+HOODIE_SHAPE = TopShape()
+
+SWEATER_SHAPE = TopShape(
+    name="Outfit_Sweater_Body",
+    materials=("Mat_Sweater", "Mat_SweaterRib"),
+    rx=(0.183, 0.188, 0.187, 0.183, 0.191, 0.191, 0.194, 0.204, 0.203, 0.180, 0.115),
+    ry_front=(0.140, 0.146, 0.145, 0.141, 0.152, 0.153, 0.146, 0.139, 0.128, 0.111, 0.095),
+    ry_back=(0.134, 0.139, 0.138, 0.135, 0.142, 0.143, 0.141, 0.138, 0.130, 0.115, 0.100),
+    collar=((1.04, 1.203, 1), (0.90, 1.207, 1), (0.82, 1.186, 1)),
+    sleeve_armpit=(0.080, 0.081),
+    sleeve_bicep=(0.075, 0.076),
+    sleeve_fore=(0.069, 0.066),
+    cuff=((0.069, 0.065), (0.058, 0.050), (0.061, 0.053), (0.058, 0.050), (0.047, 0.038)),
+    hem_mat=1,
+    cuff_mat=1,
+)
+
+# Thin jersey: straight body without a waistband, close sleeves, flat collar band.
+_TEE_SHAPE = TopShape(
+    name="Outfit_TeeLong_Body",
+    materials=("Mat_TeeLong", "Mat_TeeLongSleeve"),
+    rx=(0.184, 0.185, 0.185, 0.185, 0.184, 0.182, 0.187, 0.197, 0.197, 0.176, 0.113),
+    ry_front=(0.141, 0.142, 0.143, 0.143, 0.145, 0.146, 0.141, 0.135, 0.125, 0.109, 0.093),
+    ry_back=(0.135, 0.136, 0.136, 0.136, 0.136, 0.136, 0.136, 0.134, 0.127, 0.113, 0.098),
+    collar=((1.02, 1.197, 1), (0.90, 1.199, 1), (0.82, 1.184, 1)),
+    sleeve_armpit=(0.077, 0.078),
+    sleeve_bicep=(0.072, 0.073),
+    sleeve_fore=(0.063, 0.060),
+    cuff=((0.063, 0.059), (0.057, 0.049), (0.058, 0.050), (0.057, 0.049), (0.047, 0.038)),
+)
+TEE_LONG_SHAPE = replace(_TEE_SHAPE, sleeve_mat=1, cuff_mat=1)
+TSHIRT_SHAPE = replace(
+    _TEE_SHAPE, name="Outfit_Tshirt_Body", materials=("Mat_Tshirt", "Mat_TshirtTrim"), short_sleeve=True, cuff_mat=1
+)
+# The T-shirt with full sleeves: never exported, it only lends its skin weights to the short-sleeved one.
+TSHIRT_PROXY_SHAPE = replace(_TEE_SHAPE, name="Outfit_Tshirt_WeightProxy", materials=("Mat_Tshirt", "Mat_TshirtTrim"))
+
+# Custom properties the rig reads (see `rig.build_character_rig`).
+PROP_TOP_BODY = "klub_top_body"            # mesh on the hoodie layout: gets the full top weighting
+PROP_WEIGHT_SOURCE = "klub_weight_source"  # name of the object this mesh copies its weights from
+PROP_WEIGHT_PROXY = "klub_weight_proxy"    # helper mesh: deleted after the rig, never exported
+# Vertex attribute: 1.0 on the vertices of a sleeve (rings after the armhole and the end cap), 0.0 elsewhere.
+ATTR_SLEEVE = "klub_sleeve"
+
+
+def _build_top_body(
     char_spec: CharacterSpec,
     outfit_spec: OutfitSpec,
     coll: bpy.types.Collection,
     materials: Dict[str, bpy.types.Material],
+    shape: TopShape = HOODIE_SHAPE,
 ) -> bpy.types.Object:
-    """Build unified 100% quad hoodie torso + ribbed waist hem + sleeves + ribbed wrist cuffs."""
+    """Build one 100% quad top: torso + waist rows + sleeves + cuffs (or short sleeves with a hem band)."""
     bm = bmesh.new()
+    sleeve_layer = bm.verts.layers.float.new(ATTR_SLEEVE)
     nx, ny, nz = 6, 6, 10
     verts_map, faces_map = _build_grid_box(bm, nx, ny, nz)
 
@@ -43,45 +124,7 @@ def _build_hoodie_body_and_sleeves(
         1.160,  # iz=9: upper shoulder slope
         1.192,  # iz=10: neck collar base
     ]
-    rx_levels = [
-        0.182,
-        0.187,
-        0.186,
-        0.181,
-        0.196,
-        0.196,
-        0.197,
-        0.206,
-        0.205,
-        0.182,
-        0.116,
-    ]
-    ry_front_levels = [
-        0.140,
-        0.146,
-        0.145,
-        0.140,
-        0.160,  # Cozy rounded front belly matching side profile!
-        0.160,
-        0.149,
-        0.141,
-        0.129,
-        0.112,
-        0.095,
-    ]
-    ry_back_levels = [
-        0.134,
-        0.139,
-        0.138,
-        0.134,
-        0.145,
-        0.146,
-        0.143,
-        0.139,
-        0.131,
-        0.116,
-        0.100,
-    ]
+    rx_levels, ry_front_levels, ry_back_levels = shape.rx, shape.ry_front, shape.ry_back
 
     for (ix, iy, iz), v in verts_map.items():
         u = -1.0 + 2.0 * (ix / nx)
@@ -96,6 +139,11 @@ def _build_hoodie_body_and_sleeves(
 
         v.co = Vector((sx * rx, sy * ry, z))
 
+    if shape.hem_mat:
+        for (side, _i, row), face in faces_map.items():
+            if side == "-Z" or (side in ("+X", "-X", "+Y", "-Y") and row <= 2):
+                face.material_index = shape.hem_mat
+
     # Recessed collar opening at top center 4x4 patch
     collar_patch = [faces_map[("+Z", ix, iy)] for ix in range(1, 5) for iy in range(1, 5)]
     collar_verts: Set[bmesh.types.BMVert] = set()
@@ -109,10 +157,18 @@ def _build_hoodie_body_and_sleeves(
             v.co.y = 0.010 + dy / rn
             v.co.z = 1.190
 
-    def _collar_inward(co: Vector) -> Vector:
-        return Vector((co.x * 0.80, 0.012 + (co.y - 0.012) * 0.80, 1.178))
+    patch_faces: List[bmesh.types.BMFace] = collar_patch
+    scale_prev = 1.0
+    for scale, z_step, step_mat in shape.collar:
+        ratio = scale / scale_prev
 
-    _extrude_quad_patch(bm, collar_patch, _collar_inward, cap_mat_index=0, wall_mat_index=0)
+        def _collar_step(co: Vector, ratio: float = ratio, z_step: float = z_step) -> Vector:
+            return Vector((co.x * ratio, 0.012 + (co.y - 0.012) * ratio, z_step))
+
+        patch_faces, _walls, _vert_map = _extrude_quad_patch(
+            bm, patch_faces, _collar_step, cap_mat_index=step_mat, wall_mat_index=step_mat
+        )
+        scale_prev = scale
 
     # Sleeves + Ribbed Wrist Cuffs
     ang_rad = math.radians(char_spec.arm_angle_deg)
@@ -159,11 +215,11 @@ def _build_hoodie_body_and_sleeves(
                 if is_front:
                     rv.co.y -= 0.0045
 
-        def _bridge_sleeve(r_a: List[bmesh.types.BMVert], r_b: List[bmesh.types.BMVert]) -> None:
+        def _bridge_sleeve(r_a: List[bmesh.types.BMVert], r_b: List[bmesh.types.BMVert], mat_index: int = 0) -> None:
             if side_sign > 0:
-                _bridge_rings(bm, r_a, r_b, mat_index=0)
+                _bridge_rings(bm, r_a, r_b, mat_index=mat_index)
             else:
-                _bridge_rings(bm, list(reversed(r_a)), list(reversed(r_b)), mat_index=0)
+                _bridge_rings(bm, list(reversed(r_a)), list(reversed(r_b)), mat_index=mat_index)
 
         arm_dir = Vector((side_sign * math.sin(ang_rad), 0.0, -math.cos(ang_rad))).normalized()
         base_dorsal_dir = Vector((side_sign * math.cos(ang_rad), 0.0, math.sin(ang_rad))).normalized()
@@ -185,31 +241,52 @@ def _build_hoodie_body_and_sleeves(
         s_cuff_start = total_arm_len - 0.062      # 0.313 m
         mid_s_list = (0.140, 0.167, elbow_s_ref, 0.221, 0.246, 0.270, 0.292)
 
+        bicep_ry, bicep_rd = shape.sleeve_bicep
+        fore_ry, fore_rd = shape.sleeve_fore
         mid_sleeve_stations: List[Tuple[float, float, float, float, float, float]] = []
         for s_m in mid_s_list:
             t_m = (s_m - s_bicep_end) / (s_cuff_start - s_bicep_end)
             sm_m = t_m * t_m * (3.0 - 2.0 * t_m)
-            ry_m = 0.078 + (0.0725 - 0.078) * sm_m
-            rd_m = 0.079 + (0.0685 - 0.079) * sm_m
+            ry_m = bicep_ry + (fore_ry - bicep_ry) * sm_m
+            rd_m = bicep_rd + (fore_rd - bicep_rd) * sm_m
             yc_m = 0.008 * (1.0 - t_m) + (-0.007) * t_m + 0.0075 * (math.sin(math.pi * t_m) ** 1.2)
             cd_m = 8.0 * (t_m ** 1.35)
             pf_m = 0.08 + (0.82 - 0.08) * sm_m
             mid_sleeve_stations.append((s_m, ry_m, rd_m, yc_m, cd_m, pf_m))
 
-        sleeve_stations = (
-            [
-                (0.044, 0.082, 0.083, 0.004, 0.0, 0.00),
-                (s_bicep_end, 0.078, 0.079, 0.008, 0.0, 0.08),
+        armpit_station = (0.044, shape.sleeve_armpit[0], shape.sleeve_armpit[1], 0.004, 0.0, 0.00)
+        bicep_station = (s_bicep_end, bicep_ry, bicep_rd, 0.008, 0.0, 0.08)
+        if shape.short_sleeve:
+            # Hem band, its edge, then back inside to a cap that closes the empty sleeve behind the opening.
+            # The arm skin shows from the ring at s = 0.10 on; the cap at s = 0.118 hides where it starts.
+            sleeve_stations = [
+                armpit_station,
+                bicep_station,
+                (0.143, bicep_ry, bicep_rd, 0.009, 0.0, 0.10),
+                (0.158, bicep_ry + 0.001, bicep_rd + 0.001, 0.009, 0.0, 0.12),
+                (0.155, bicep_ry - 0.007, bicep_rd - 0.007, 0.009, 0.0, 0.12),
+                (0.126, bicep_ry - 0.010, bicep_rd - 0.010, 0.008, 0.0, 0.09),
             ]
-            + mid_sleeve_stations
-            + [
-                (total_arm_len - 0.062, 0.0725, 0.068, -0.007, 8.0, 0.82),
-                (total_arm_len - 0.048, 0.059, 0.051, -0.010, 9.0, 0.90),
-                (total_arm_len - 0.030, 0.062, 0.054, -0.013, 9.5, 0.95),
-                (total_arm_len - 0.010, 0.059, 0.051, -0.017, 10.0, 1.00),
-                (total_arm_len - 0.016, 0.047, 0.038, -0.016, 10.0, 1.00),
-            ]
-        )
+            station_mats = [shape.sleeve_mat] * 3 + [shape.cuff_mat] * 2 + [shape.sleeve_mat]
+            cap_half = (0.5 * bicep_ry, 0.5 * bicep_rd)
+        else:
+            cuff = shape.cuff
+            sleeve_stations = (
+                [armpit_station, bicep_station]
+                + mid_sleeve_stations
+                + [
+                    (total_arm_len - 0.062, cuff[0][0], cuff[0][1], -0.007, 8.0, 0.82),
+                    (total_arm_len - 0.048, cuff[1][0], cuff[1][1], -0.010, 9.0, 0.90),
+                    (total_arm_len - 0.030, cuff[2][0], cuff[2][1], -0.013, 9.5, 0.95),
+                    (total_arm_len - 0.010, cuff[3][0], cuff[3][1], -0.017, 10.0, 1.00),
+                    (total_arm_len - 0.016, cuff[4][0], cuff[4][1], -0.016, 10.0, 1.00),
+                ]
+            )
+            station_mats = [shape.sleeve_mat] * (len(sleeve_stations) - 4) + [shape.cuff_mat] * 4
+            cap_half = (0.025, 0.020)
+        # The ring next to the armhole keeps the body's colour: it folds when the arm reaches forward,
+        # and a fold in a second colour reads as a flap.
+        station_mats[0] = 0
 
         # Precompute reference elbow ring positions so Stations 0 & 1 keep the exact approved armpit gusset!
         elbow_s, elbow_ryw, elbow_rdt, elbow_yc, elbow_cd, elbow_pf = (
@@ -248,7 +325,7 @@ def _build_hoodie_body_and_sleeves(
             # with wide sigma (0.078 m) so bicep -> elbow -> forearm tapers in one continuous Vinyl-Toy sweep
             # with zero hourglass pinch in `Sit_Table` and zero visible step in Rest A-pose!
             g_elbow = 0.0
-            if s_bicep_end < s_dist < s_cuff_start:
+            if s_bicep_end < s_dist < s_cuff_start and not shape.short_sleeve:
                 t_env = (s_dist - s_bicep_end) / (s_cuff_start - s_bicep_end)
                 env_c1 = math.sin(math.pi * t_env) ** 1.3
                 g_elbow = math.exp(-(((s_dist - elbow_s_ref) / 0.078) ** 2)) * env_c1
@@ -286,7 +363,9 @@ def _build_hoodie_body_and_sleeves(
                 else:
                     ring_next.append(bm.verts.new(cyl_pt))
 
-            _bridge_sleeve(ring_prev, ring_next)
+            for sleeve_vert in ring_next:
+                sleeve_vert[sleeve_layer] = 1.0
+            _bridge_sleeve(ring_prev, ring_next, station_mats[st_idx])
             ring_prev = ring_next
 
         cap_c = cuff_end_center - arm_dir * 0.008
@@ -300,23 +379,27 @@ def _build_hoodie_body_and_sleeves(
         for iu in range(1, 4):
             for iv in range(1, 4):
                 su, sv = _spherify_square(-1.0 + 0.5 * iu, -1.0 + 0.5 * iv)
-                cuff_cap[(iu, iv)] = bm.verts.new(cap_c - cuff_pinky * (0.025 * su) + cuff_dorsal * (0.020 * sv))
+                cuff_cap[(iu, iv)] = bm.verts.new(cap_c - cuff_pinky * (cap_half[0] * su) + cuff_dorsal * (cap_half[1] * sv))
+                cuff_cap[(iu, iv)][sleeve_layer] = 1.0
         for iu in range(4):
             for iv in range(4):
                 if side_sign > 0:
-                    bm.faces.new((cuff_cap[(iu, iv)], cuff_cap[(iu + 1, iv)], cuff_cap[(iu + 1, iv + 1)], cuff_cap[(iu, iv + 1)]))
+                    cap_face = bm.faces.new((cuff_cap[(iu, iv)], cuff_cap[(iu + 1, iv)], cuff_cap[(iu + 1, iv + 1)], cuff_cap[(iu, iv + 1)]))
                 else:
-                    bm.faces.new((cuff_cap[(iu, iv + 1)], cuff_cap[(iu + 1, iv + 1)], cuff_cap[(iu + 1, iv)], cuff_cap[(iu, iv)]))
+                    cap_face = bm.faces.new((cuff_cap[(iu, iv + 1)], cuff_cap[(iu + 1, iv + 1)], cuff_cap[(iu + 1, iv)], cuff_cap[(iu, iv)]))
+                cap_face.material_index = station_mats[-1]
 
-    return _finalize_quad_object(
+    top_obj = _finalize_quad_object(
         bm=bm,
-        name="Outfit_Hoodie_Body",
+        name=shape.name,
         collection=coll,
-        materials=[materials["Mat_Hoodie"]],
+        materials=[materials[m] for m in shape.materials],
         origin=(0.0, 0.0, 0.0),
         subd_viewport=outfit_spec.subd_viewport,
         subd_render=outfit_spec.subd_render,
     )
+    top_obj[PROP_TOP_BODY] = True
+    return top_obj
 
 
 def _build_hoodie_hood(
@@ -773,10 +856,49 @@ def build_hoodie_basic(
 ) -> List[bpy.types.Object]:
     """Generate complete modular grey hoodie in collection 'Outfit_Hoodie_Basic'."""
     coll = _get_or_create_collection("Outfit_Hoodie_Basic")
-    hoodie_body = _build_hoodie_body_and_sleeves(char_spec, outfit_spec, coll, materials)
+    hoodie_body = _build_top_body(char_spec, outfit_spec, coll, materials, HOODIE_SHAPE)
     return [
         hoodie_body,
         _build_hoodie_hood(outfit_spec, coll, materials),
         _build_kangaroo_pocket(outfit_spec, coll, materials, hoodie_body_obj=hoodie_body),
         _build_hoodie_drawstrings(outfit_spec, coll, materials, hoodie_body_obj=hoodie_body),
     ]
+
+
+def build_sweater_crew(
+    char_spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    materials: Dict[str, bpy.types.Material],
+) -> List[bpy.types.Object]:
+    """Crew-neck sweater: straight body, ribbed waistband, cuffs and collar in the accent colour."""
+    coll = _get_or_create_collection("Outfit_Sweater_Crew")
+    return [_build_top_body(char_spec, outfit_spec, coll, materials, SWEATER_SHAPE)]
+
+
+def build_tee_long(
+    char_spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    materials: Dict[str, bpy.types.Material],
+) -> List[bpy.types.Object]:
+    """Thin long-sleeved tee: body in the main colour, sleeves and collar band in the accent colour."""
+    coll = _get_or_create_collection("Outfit_Tee_Long")
+    return [_build_top_body(char_spec, outfit_spec, coll, materials, TEE_LONG_SHAPE)]
+
+
+def build_tshirt_basic(
+    char_spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    materials: Dict[str, bpy.types.Material],
+) -> List[bpy.types.Object]:
+    """T-shirt with short sleeves; collar band and sleeve hems in the accent colour.
+
+    The second object is its long-sleeved twin: the rig weights the twin (it has the layout the weighting
+    expects), copies the weights onto the T-shirt and deletes the twin.
+    """
+    coll = _get_or_create_collection("Outfit_Tshirt_Basic")
+    proxy = _build_top_body(char_spec, outfit_spec, coll, materials, TSHIRT_PROXY_SHAPE)
+    proxy[PROP_WEIGHT_PROXY] = True
+    tshirt = _build_top_body(char_spec, outfit_spec, coll, materials, TSHIRT_SHAPE)
+    del tshirt[PROP_TOP_BODY]
+    tshirt[PROP_WEIGHT_SOURCE] = proxy.name
+    return [tshirt, proxy]

@@ -30,6 +30,7 @@ const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIM
 const CARD_BOX_ID: String = "card_game"
 ## Friends who already sit at the table: seat id -> seed of their looks. (They will arrive by themselves in G3.)
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
+const FRIEND_OUTFIT_SEED: int = 7
 const DEAL_REPEAT_SEC: float = 0.11
 const PROMPT_BOTTOM: float = -150.0
 const PROMPT_BOTTOM_FOCUS: float = -34.0
@@ -180,25 +181,31 @@ func _build_friends() -> void:
 	if catalog == null:
 		return
 	var taken_names: PackedStringArray = PackedStringArray([_player.appearance.display_name])
-	var participant: int = LOCAL_PARTICIPANT
+	var seats: PackedStringArray = PackedStringArray()
+	var looks: Array[CharacterAppearance] = []
 	for seat_id: String in FRIEND_SEATS:
 		if not _state.seat_is_free(seat_id):
 			continue
-		participant += 1
 		var look: CharacterAppearance = null
 		for attempt: int in range(8):
 			look = CharacterGenerator.random_appearance(FRIEND_SEATS[seat_id] + attempt * 101, catalog)
 			if not taken_names.has(look.display_name):
 				break
 		taken_names.append(look.display_name)
+		seats.append(seat_id)
+		looks.append(look)
+	# Around one table everybody wears something else.
+	CharacterGenerator.spread_outfits(looks, _player.appearance, catalog, FRIEND_OUTFIT_SEED)
+	for index: int in seats.size():
+		var participant: int = LOCAL_PARTICIPANT + 1 + index
 		var friend: PlayerController = PlayerController.new()
-		friend.name = "Friend_%s" % seat_id
+		friend.name = "Friend_%s" % seats[index]
 		friend.participant_id = participant
 		friend.has_view = false
-		friend.appearance = look
+		friend.appearance = looks[index]
 		_world.add_child(friend)
 		_participants[participant] = friend
-		_state.request_sit(participant, seat_id)
+		_state.request_sit(participant, seats[index])
 	_point_friends_at_player()
 
 

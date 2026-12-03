@@ -8,6 +8,7 @@ import math
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.kdtree import KDTree
 
 from .config import CharacterSpec
 from .base_body import _compute_thumb_frame, _project_front_y_on_head, _rotate_around_axis
@@ -797,6 +798,12 @@ def _transfer_weights_from_source(
     _attach_armature_modifier(dst_obj, arm_obj)
 
 
+def _read_vertex_weights(obj: bpy.types.Object) -> List[Dict[str, float]]:
+    """Per vertex: bone name -> weight, as currently stored in the vertex groups."""
+    names = {vg.index: vg.name for vg in obj.vertex_groups}
+    return [{names[g.group]: g.weight for g in v.groups if g.group in names} for v in obj.data.vertices]
+
+
 def _weight_hood_and_drawstrings(
     hood_obj: bpy.types.Object,
     strings_obj: bpy.types.Object,
@@ -1061,7 +1068,9 @@ def build_character_rig(
         ),
     ]
 
-    if hoodie_body is not None:
+    # Every top on the hoodie's quad layout (hoodie, sweater, long tee, the T-shirt's long-sleeved twin)
+    # goes through the same weighting. The loop variable keeps the hoodie's name on purpose.
+    for hoodie_body in [o for o in outfit_groups.get("top", []) if o.get("klub_top_body")]:
         _transfer_weights_from_source(body_obj, hoodie_body, arm_obj, allowed_bones=upper_body_bones, smooth_Repeat=1)
         vg_h_hips = hoodie_body.vertex_groups.get("Hips") or hoodie_body.vertex_groups.new(name="Hips")
         vg_h_spine = hoodie_body.vertex_groups.get("Spine") or hoodie_body.vertex_groups.new(name="Spine")
@@ -1396,6 +1405,71 @@ def build_character_rig(
 
         _enforce_max_4_influences(hoodie_body)
 
+    # Tops that copy their weights from a twin with the full layout (the short-sleeved T-shirt).
+    # The twin's sleeve is a soft cushion that lags behind the arm, which is fine while the arm skin is
+    # hidden. Below a short sleeve the skin shows and follows the arm bones fully, so the outer part of the
+    # sleeve takes the weights of the arm under it; otherwise the arm leaves the sleeve when it reaches
+    # forward. The weights come from arm vertices only: a plain nearest-surface transfer gives the underside
+    # of the sleeve the weights of the torso's side, which is closer, and the hem then stays behind.
+    for top_obj in outfit_groups.get("top", []):
+        source_name = top_obj.get("klub_weight_source")
+        if not source_name:
+            continue
+        _transfer_weights_from_source(
+            bpy.data.objects[source_name], top_obj, arm_obj, allowed_bones=upper_body_bones, smooth_Repeat=0
+        )
+        twin_weights = _read_vertex_weights(top_obj)
+        body_weights = _read_vertex_weights(body_obj)
+        sleeve_attr = top_obj.data.attributes.get("klub_sleeve")
+        if sleeve_attr is None:
+            raise RuntimeError(f"{top_obj.name} has no sleeve tag (attribute klub_sleeve)")
+        on_sleeve = [item.value > 0.5 for item in sleeve_attr.data]
+        for side_tag, s_sign, sh_o, a_dir in arm_axes_w:
+            arm_bones = (f"{side_tag}Shoulder", f"{side_tag}UpperArm", f"{side_tag}LowerArm")
+            arm_verts = []
+            for bv in body_obj.data.vertices:
+                rel = bv.co - sh_o
+                s_arm = rel.dot(a_dir)
+                if bv.co.x * s_sign <= 0.0 or s_arm < 0.02 or s_arm > 0.26:
+                    continue
+                if (rel - a_dir * s_arm).length > 0.085:
+                    continue
+                if sum(body_weights[bv.index].get(b, 0.0) for b in arm_bones) < 0.6:
+                    continue
+                arm_verts.append(bv.index)
+            if not arm_verts:
+                raise RuntimeError(f"no arm vertices found for the {side_tag} sleeve of {top_obj.name}")
+            tree = KDTree(len(arm_verts))
+            for slot, index in enumerate(arm_verts):
+                tree.insert(body_obj.data.vertices[index].co, slot)
+            tree.balance()
+            for v in top_obj.data.vertices:
+                if not on_sleeve[v.index] or v.co.x * s_sign <= 0.0:
+                    continue
+                t_arm = min(1.0, max(0.0, ((v.co - sh_o).dot(a_dir) - 0.035) / 0.060))
+                follow = t_arm * t_arm * (3.0 - 2.0 * t_arm)
+                if follow <= 0.0:
+                    continue
+                skin: Dict[str, float] = {}
+                total = 0.0
+                for _co, slot, dist in tree.find_n(v.co, 4):
+                    share = 1.0 / max(dist, 1e-4) ** 2
+                    total += share
+                    for name, w in body_weights[arm_verts[slot]].items():
+                        if name in upper_body_bones:
+                            skin[name] = skin.get(name, 0.0) + w * share
+                blended = {name: w * (1.0 - follow) for name, w in twin_weights[v.index].items()}
+                for name, w in skin.items():
+                    blended[name] = blended.get(name, 0.0) + w / total * follow
+                for vg in top_obj.vertex_groups:
+                    vg.remove([v.index])
+                for name, w in blended.items():
+                    if w > 1e-4:
+                        group = top_obj.vertex_groups.get(name) or top_obj.vertex_groups.new(name=name)
+                        group.add([v.index], w, "REPLACE")
+        _enforce_max_4_influences(top_obj)
+
+    hoodie_body = top_objs.get("Outfit_Hoodie_Body")
     if hoodie_pocket is not None and hoodie_body is not None:
         # Transfer directly from `Outfit_Hoodie_Body` (pure Hips/Spine/Chest -> 0 thigh distortion in Sit_Table!)
         _transfer_weights_from_source(
@@ -1412,7 +1486,7 @@ def build_character_rig(
     for bot_obj in outfit_groups.get("bottoms", []):
         # Sync upper waistband of sweatpants cleanly with Hips/Spine so thighs bend cleanly beneath hoodie hem without clipping!
         _transfer_weights_from_source(body_obj, bot_obj, arm_obj, allowed_bones=lower_body_bones, smooth_Repeat=2)
-        if bot_obj.name == "Outfit_Sweatpants":
+        if bot_obj.get("klub_pants"):
             vg_sp = bot_obj.vertex_groups.get("Spine") or bot_obj.vertex_groups.new(name="Spine")
             vg_hp = bot_obj.vertex_groups.get("Hips") or bot_obj.vertex_groups.new(name="Hips")
             for v in bot_obj.data.vertices:

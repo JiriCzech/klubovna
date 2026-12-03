@@ -10,9 +10,10 @@ from .hair_full import FULL_HAIR_IDS, build_hair_full
 from .hats import build_cap_classic
 from .beanie import build_beanie
 from .glasses import build_glasses_round
-from .tops import build_hoodie_basic
-from .bottoms import build_sweatpants_relaxed
-from .shoes import build_sneakers_chunky
+from .catalog import SKIN_REGION_ONLY
+from .tops import PROP_WEIGHT_PROXY, build_hoodie_basic, build_sweater_crew, build_tee_long, build_tshirt_basic
+from .bottoms import build_jeans_straight, build_shorts_relaxed, build_sweatpants_relaxed
+from .shoes import build_plimsolls, build_slippers, build_sneakers_chunky
 
 HeadItemBuilder = Callable[
     [CharacterSpec, OutfitSpec, Dict[str, bpy.types.Object], Dict[str, bpy.types.Material]],
@@ -34,6 +35,47 @@ HAIR_BUILDERS.update({style: partial(build_hair_full, style) for style in FULL_H
 HAIR_IDS = tuple(HAIR_BUILDERS)
 UNDER_HAT_HAIR = "hair_short_cap"     # thin band that fits under every hat
 LEGACY_HAIR = {"hair_short_cap": "hair_short"}
+
+GarmentBuilder = Callable[[CharacterSpec, OutfitSpec, Dict[str, bpy.types.Material]], List[bpy.types.Object]]
+
+# Garment slots: slot -> part id -> builder. `GARMENT_FIELDS` names the OutfitSpec field that picks the part.
+GARMENT_BUILDERS: Dict[str, Dict[str, GarmentBuilder]] = {
+    "top": {
+        "hoodie_basic": build_hoodie_basic,
+        "sweater_crew": build_sweater_crew,
+        "tshirt_basic": build_tshirt_basic,
+        "tee_long": build_tee_long,
+    },
+    "bottoms": {
+        "sweatpants_relaxed": build_sweatpants_relaxed,
+        "jeans_straight": build_jeans_straight,
+        "shorts_relaxed": build_shorts_relaxed,
+    },
+    "shoes": {
+        "sneakers_chunky": build_sneakers_chunky,
+        "plimsolls": build_plimsolls,
+        "slippers": build_slippers,
+    },
+}
+GARMENT_FIELDS: Dict[str, str] = {"top": "hoodie_id", "bottoms": "bottoms_id", "shoes": "shoes_id"}
+
+
+def drop_weight_proxies(outfit_groups: Dict[str, List[bpy.types.Object]]) -> List[str]:
+    """Delete the helper meshes that only lent their skin weights (call after the rig). Returns their names."""
+    dropped: List[str] = []
+    for slot, objs in outfit_groups.items():
+        keep: List[bpy.types.Object] = []
+        for obj in objs:
+            if obj.get(PROP_WEIGHT_PROXY):
+                dropped.append(obj.name)
+                mesh = obj.data
+                bpy.data.objects.remove(obj, do_unlink=True)
+                if mesh is not None and mesh.users == 0:
+                    bpy.data.meshes.remove(mesh)
+            else:
+                keep.append(obj)
+        outfit_groups[slot] = keep
+    return dropped
 
 
 def resolve_hair(outfit_spec: OutfitSpec) -> Optional[str]:
@@ -74,14 +116,16 @@ def build_wardrobe_outfit(
     if glasses_builder is not None:
         built["glasses"] = glasses_builder(char_spec, outfit_spec, char_objs, materials)
 
-    if outfit_spec.hoodie_id == "hoodie_basic":
-        built["top"] = build_hoodie_basic(char_spec, outfit_spec, materials)
-
-    if outfit_spec.bottoms_id == "sweatpants_relaxed":
-        built["bottoms"] = build_sweatpants_relaxed(char_spec, outfit_spec, materials)
-
-    if outfit_spec.shoes_id == "sneakers_chunky":
-        built["shoes"] = build_sneakers_chunky(char_spec, outfit_spec, materials)
+    for slot, builders in GARMENT_BUILDERS.items():
+        part_id = getattr(outfit_spec, GARMENT_FIELDS[slot])
+        if not part_id:
+            continue
+        if part_id not in builders:
+            raise ValueError(f"Unknown {slot} '{part_id}' (known: {tuple(builders)})")
+        if part_id in SKIN_REGION_ONLY:
+            # The baked export deletes covered skin with one fixed rule (long sleeves, long legs).
+            raise ValueError(f"{slot} '{part_id}' shows arm or leg skin: it exists only in the part export")
+        built[slot] = builders[part_id](char_spec, outfit_spec, materials)
 
     return built
 
@@ -92,7 +136,7 @@ def build_wardrobe_parts(
     char_objs: Dict[str, bpy.types.Object],
     materials: Dict[str, bpy.types.Material],
 ) -> Tuple[Dict[str, List[bpy.types.Object]], Dict[str, Dict[str, List[Tuple[bpy.types.Object, str]]]]]:
-    """Build every registered head item next to the default garments, for the per-part export.
+    """Build every registered head item and every registered garment, for the per-part export.
 
     Returns `(outfit_groups, parts)`:
       - outfit_groups: same shape as `build_wardrobe_outfit`, with all hair / hats / glasses in their groups,
@@ -119,21 +163,21 @@ def build_wardrobe_parts(
                 built[slot].append(obj)
             parts[slot][part_id] = entries
 
-    garments = (
-        ("top", outfit_spec.hoodie_id, "hoodie_basic", build_hoodie_basic),
-        ("bottoms", outfit_spec.bottoms_id, "sweatpants_relaxed", build_sweatpants_relaxed),
-        ("shoes", outfit_spec.shoes_id, "sneakers_chunky", build_sneakers_chunky),
-    )
-    for slot, wanted, part_id, builder in garments:
-        if wanted != part_id:
-            raise ValueError(f"Part export supports {slot} '{part_id}' only, got '{wanted}'")
-        objs = builder(char_spec, outfit_spec, materials)
-        built[slot] = objs
-        parts[slot] = {part_id: [(obj, obj.name) for obj in objs]}
+    # Every garment of every slot is built side by side; each one becomes its own part file.
+    for slot, builders in GARMENT_BUILDERS.items():
+        built[slot] = []
+        parts[slot] = {}
+        for part_id, builder in builders.items():
+            objs = builder(char_spec, outfit_spec, materials)
+            built[slot].extend(objs)
+            parts[slot][part_id] = [(obj, obj.name) for obj in objs if not obj.get(PROP_WEIGHT_PROXY)]
     return built, parts
 
 
 __all__ = [
+    "GARMENT_BUILDERS",
+    "GARMENT_FIELDS",
+    "drop_weight_proxies",
     "HAT_BUILDERS",
     "HAIR_BUILDERS",
     "build_wardrobe_parts",

@@ -18,7 +18,7 @@ from mathutils import Vector
 from .config import CharacterSpec, OutfitSpec
 from .rig import _enforce_max_4_influences, _select_only
 from .animations import reset_rig_and_expressions
-from .wardrobe.catalog import BODY_REGIONS, HIPS_TOP_Z, region_u
+from .wardrobe.catalog import ARM_MID_FROM_S, BODY_REGIONS, HIPS_TOP_Z, LEG_MID_BELOW_Z, region_u
 
 
 # Meshes baked at SubD level 2 in `.glb`:
@@ -73,6 +73,11 @@ def mark_body_regions(body_obj: bpy.types.Object, spec: CharacterSpec) -> Dict[s
                 group_region[vg.index] = BODY_REGIONS.index(region)
                 break
     torso, hips = BODY_REGIONS.index("torso"), BODY_REGIONS.index("hips")
+    arm_upper, arm_mid = BODY_REGIONS.index("arm_upper"), BODY_REGIONS.index("arm_mid")
+    leg_upper, leg_mid = BODY_REGIONS.index("leg_upper"), BODY_REGIONS.index("leg_mid")
+    ang_rad = math.radians(spec.arm_angle_deg)
+    shoulder = Vector((spec.shoulder_half_width - 0.010, 0.006, spec.shoulder_z - 0.020))
+    arm_dir = Vector((math.sin(ang_rad), 0.0, -math.cos(ang_rad))).normalized()
     neck, hand = BODY_REGIONS.index("neck"), BODY_REGIONS.index("hand")
 
     bm = bmesh.new()
@@ -92,6 +97,12 @@ def mark_body_regions(body_obj: bpy.types.Object, spec: CharacterSpec) -> Dict[s
         region = max(score, key=score.get) if score else torso
         if region == torso and center.z < HIPS_TOP_Z:
             region = hips
+        elif region == arm_upper:
+            # Mirror the right arm onto the left one: both share the same distance along the arm.
+            if (Vector((abs(center.x), center.y, center.z)) - shoulder).dot(arm_dir) >= ARM_MID_FROM_S:
+                region = arm_mid
+        elif region == leg_upper and center.z < LEG_MID_BELOW_Z:
+            region = leg_mid
         regions.append(region)
 
     attr = mesh.attributes.get(REGION_FACE_ATTR)

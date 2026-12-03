@@ -216,4 +216,9 @@ func _add_colors(out: Dictionary[StringName, Color], channels: Dictionary, appea
 			push_warning("CharacterCatalog: material %s wants unknown colour '%s'." % [mat_name, key])
 			continue
 		var color: Color = value
-		out[StringName(String(mat_name))] = color.darkened(darken) if darken > 0.0 else color
+		# `darken` below zero asks for a lighter shade (a turned-up hem shows the pale reverse of the cloth).
+		if darken > 0.0:
+			color = color.darkened(darken)
+		elif darken < 0.0:
+			color = color.lightened(-darken)
+		out[StringName(String(mat_name))] = color

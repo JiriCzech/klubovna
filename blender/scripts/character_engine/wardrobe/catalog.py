@@ -18,7 +18,16 @@ from typing import Any, Dict, List, Tuple
 # hides them. The id is stored per face in the second UV channel of `Char_Body` (see `region_u`).
 BODY_REGIONS: Tuple[str, ...] = (
     "neck", "hand", "torso", "hips", "arm_upper", "arm_lower", "leg_upper", "leg_lower", "foot",
+    "arm_mid", "leg_mid",
 )
+# Short garments: the upper arm and the thigh are each split in two, so a short sleeve or a short leg
+# hides only the part it covers. Both limits lie on a ring of the body mesh (canonical space).
+ARM_MID_FROM_S = 0.105      # upper-arm faces further than this along the arm axis are "arm_mid"
+LEG_MID_BELOW_Z = 0.50      # thigh faces below this height are "leg_mid"
+ARMS_COVERED: Tuple[str, ...] = ("arm_upper", "arm_mid", "arm_lower")
+LEGS_COVERED: Tuple[str, ...] = ("leg_upper", "leg_mid", "leg_lower")
+# Parts that leave arm or leg skin visible. The baked single-file export cannot show that skin.
+SKIN_REGION_ONLY: Tuple[str, ...] = ("tshirt_basic", "shorts_relaxed")
 HIPS_TOP_Z = 0.725      # canonical waistline: trunk faces below it belong to the bottoms ("hips"), not the top
 REGION_U_STEPS = 16     # region id -> u = (id + 0.5) / REGION_U_STEPS, room for 16 regions
 
@@ -51,7 +60,8 @@ SLOTS: List[Dict[str, Any]] = [
 ]
 
 # colors: material name -> appearance colour key, [key, darken] for a darker shade of that colour,
-#         or None for a material that keeps the colour authored in Blender.
+#         (a negative darken lightens instead), or None for a material that keeps the colour authored
+#         in Blender.
 # hides : body regions covered by the part.
 # pieces: extra files split off the part: piece name -> {"objects": [...], "deps": (...)}.
 PART_INFO: Dict[str, Dict[str, Dict[str, Any]]] = {
@@ -88,15 +98,40 @@ PART_INFO: Dict[str, Dict[str, Dict[str, Any]]] = {
                 "Mat_HoodiePocketInner": ["hoodie_color", 0.66],
                 "Mat_HoodieDrawstring": "hoodie_accent_color",
             },
-            "hides": ["torso", "arm_upper", "arm_lower"],
+            "hides": ["torso", *ARMS_COVERED],
             "pieces": {"hood": {"objects": ["Outfit_Hoodie_Hood"], "deps": DEPS_BODY_HEAD}},
+        },
+        "sweater_crew": {
+            "label": "Svetr",
+            "colors": {"Mat_Sweater": "hoodie_color", "Mat_SweaterRib": "hoodie_accent_color"},
+            "hides": ["torso", *ARMS_COVERED],
+        },
+        "tshirt_basic": {
+            "label": "Tričko",
+            "colors": {"Mat_Tshirt": "hoodie_color", "Mat_TshirtTrim": "hoodie_accent_color"},
+            "hides": ["torso", "arm_upper"],
+        },
+        "tee_long": {
+            "label": "Dvoubarevné triko",
+            "colors": {"Mat_TeeLong": "hoodie_color", "Mat_TeeLongSleeve": "hoodie_accent_color"},
+            "hides": ["torso", *ARMS_COVERED],
         },
     },
     "bottoms": {
         "sweatpants_relaxed": {
             "label": "Tepláky",
             "colors": {"Mat_Sweatpants": "pants_color", "Mat_Socks": None},
-            "hides": ["hips", "leg_upper", "leg_lower"],
+            "hides": ["hips", *LEGS_COVERED],
+        },
+        "jeans_straight": {
+            "label": "Džíny",
+            "colors": {"Mat_Jeans": "pants_color", "Mat_JeansCuff": ["pants_color", -0.30], "Mat_Socks": None},
+            "hides": ["hips", *LEGS_COVERED],
+        },
+        "shorts_relaxed": {
+            "label": "Kraťasy",
+            "colors": {"Mat_Shorts": "pants_color", "Mat_Socks": None},
+            "hides": ["hips", "leg_upper"],
         },
     },
     "shoes": {
@@ -106,6 +141,24 @@ PART_INFO: Dict[str, Dict[str, Dict[str, Any]]] = {
                 "Mat_SneakerUpper": "shoe_primary_color",
                 "Mat_SneakerSole": "shoe_sole_color",
                 "Mat_HoodieDrawstring": "hoodie_accent_color",     # laces share the drawstring material
+            },
+            "hides": ["foot"],
+        },
+        "plimsolls": {
+            "label": "Plátěnky",
+            "colors": {
+                "Mat_PlimsollUpper": "shoe_primary_color",
+                "Mat_PlimsollSole": "shoe_sole_color",
+                "Mat_PlimsollLace": "shoe_sole_color",
+            },
+            "hides": ["foot"],
+        },
+        "slippers": {
+            "label": "Bačkory",
+            "colors": {
+                "Mat_SlipperUpper": "shoe_primary_color",
+                "Mat_SlipperSole": ["shoe_primary_color", 0.45],
+                "Mat_SlipperTrim": "shoe_sole_color",
             },
             "hides": ["foot"],
         },

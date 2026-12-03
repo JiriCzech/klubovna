@@ -27,7 +27,7 @@ import bpy  # noqa: E402
 from character_engine.config import MorphSpec, make_canonical_spec, make_outfit_spec  # noqa: E402
 from character_engine.materials import build_character_materials, build_wardrobe_materials  # noqa: E402
 from character_engine.base_body import build_character_base  # noqa: E402
-from character_engine.wardrobe import build_wardrobe_outfit, build_wardrobe_parts  # noqa: E402
+from character_engine.wardrobe import build_wardrobe_outfit, build_wardrobe_parts, drop_weight_proxies  # noqa: E402
 from character_engine.build_base_character import clear_scene  # noqa: E402
 from character_engine.rig import (  # noqa: E402
     audit_drawstring_clearance,
@@ -87,6 +87,8 @@ def build_scene(
     outfit_group_names = {group: [o.name for o in objs] for group, objs in outfit_groups.items()}
 
     rig_info = build_character_rig(char_spec, char_objs, outfit_groups)
+    if drop_weight_proxies(outfit_groups):
+        outfit_group_names = {group: [o.name for o in objs] for group, objs in outfit_groups.items()}
     arm_obj = rig_info["armature"]
     head_obj = char_objs["Char_Head"]
     actions = build_core_animations(arm_obj, head_obj)

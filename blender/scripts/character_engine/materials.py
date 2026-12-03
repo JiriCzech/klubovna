@@ -114,6 +114,30 @@ def build_wardrobe_materials(
     materials["Mat_Sweatpants"] = _make_pbr_mat(
         "Mat_Sweatpants", outfit.sweatpants_srgb, roughness=0.82, spec_ior=0.32, sheen_weight=0.28, sheen_roughness=0.58
     )
+    # Garments added after the hoodie outfit reuse its colour channels; Godot recolours them by name.
+    cloth = dict(roughness=0.82, spec_ior=0.32, sheen_weight=0.28, sheen_roughness=0.58)
+    lighter = tuple(c + (1.0 - c) * 0.30 for c in outfit.sweatpants_srgb)
+    for name, srgb in (
+        ("Mat_Sweater", outfit.hoodie_srgb),
+        ("Mat_SweaterRib", outfit.hoodie_drawstring_srgb),
+        ("Mat_Tshirt", outfit.hoodie_srgb),
+        ("Mat_TshirtTrim", outfit.hoodie_drawstring_srgb),
+        ("Mat_TeeLong", outfit.hoodie_srgb),
+        ("Mat_TeeLongSleeve", outfit.hoodie_drawstring_srgb),
+        ("Mat_Jeans", outfit.sweatpants_srgb),
+        ("Mat_JeansCuff", lighter),
+        ("Mat_Shorts", outfit.sweatpants_srgb),
+        ("Mat_PlimsollUpper", outfit.sneaker_upper_srgb),
+        ("Mat_SlipperUpper", outfit.sneaker_upper_srgb),
+        ("Mat_SlipperTrim", outfit.sneaker_sole_srgb),
+    ):
+        materials[name] = _make_pbr_mat(name, srgb, **cloth)
+    for name, srgb in (
+        ("Mat_PlimsollSole", outfit.sneaker_sole_srgb),
+        ("Mat_PlimsollLace", outfit.sneaker_sole_srgb),
+        ("Mat_SlipperSole", tuple(c * 0.55 for c in outfit.sneaker_upper_srgb)),
+    ):
+        materials[name] = _make_pbr_mat(name, srgb, roughness=0.58, spec_ior=0.42)
     materials["Mat_CapFront"] = _make_pbr_mat(
         "Mat_CapFront", outfit.cap_front_srgb, roughness=0.74, spec_ior=0.36, sheen_weight=0.22
     )

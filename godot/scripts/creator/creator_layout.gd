@@ -4,7 +4,7 @@ extends RefCounted
 ##
 ## A tab holds rows. Row kinds:
 ##   axis  : one archetype axis of the part catalog ("body", "head", "face") -> appearance property
-##   slot  : the parts of one catalog slot ("hair", "hat", "glasses")         -> appearance property
+##   slot  : the parts of one catalog slot ("hair", "hat", "top", ...)        -> appearance property
 ##   color : swatches of one CharacterPalettes palette                         -> appearance property
 ## `focus` is the camera framing of the tab: "body" or "face".
 ## `needs` hides a row unless the named slot property holds a real part (no hat -> no hat colours).
@@ -44,17 +44,23 @@ const TABS: Array[Dictionary] = [
 	{
 		"id": "clothes", "label": "Oblečení", "focus": "body",
 		"rows": [
-			{"kind": "color", "palette": "cloth", "prop": "hoodie_color", "label": "Mikina"},
-			{"kind": "color", "palette": "cloth", "prop": "hoodie_accent_color", "label": "Šňůrky"},
-			{"kind": "color", "palette": "cloth", "prop": "pants_color", "label": "Kalhoty"},
-			{"kind": "color", "palette": "cloth", "prop": "shoe_primary_color", "label": "Boty"},
+			{"kind": "slot", "slot": "top", "prop": "hoodie_id", "label": "Vršek"},
+			{"kind": "color", "palette": "cloth", "prop": "hoodie_color", "label": "Barva vršku"},
+			{"kind": "color", "palette": "cloth", "prop": "hoodie_accent_color", "label": "Doplňková barva"},
+			{"kind": "slot", "slot": "bottoms", "prop": "bottoms_id", "label": "Kalhoty"},
+			{"kind": "color", "palette": "cloth", "prop": "pants_color", "label": "Barva kalhot"},
+			{"kind": "slot", "slot": "shoes", "prop": "shoes_id", "label": "Boty"},
+			{"kind": "color", "palette": "cloth", "prop": "shoe_primary_color", "label": "Barva bot"},
 			{"kind": "color", "palette": "sole", "prop": "shoe_sole_color", "label": "Podrážka"},
 		],
 	},
 ]
 
 ## Appearance property that holds the part of a slot (for `needs`).
-const SLOT_PROPS: Dictionary[String, String] = {"hat": "hat_id", "glasses": "glasses_id", "hair": "hair_id"}
+const SLOT_PROPS: Dictionary[String, String] = {
+	"hat": "hat_id", "glasses": "glasses_id", "hair": "hair_id",
+	"top": "hoodie_id", "bottoms": "bottoms_id", "shoes": "shoes_id",
+}
 
 ## The look a new player starts from: bare head with short hair, so every choice is visible at once.
 const START_HAIR: String = "hair_short"

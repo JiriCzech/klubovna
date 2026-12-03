@@ -37,6 +37,8 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export var head_shape: String = DEFAULT_ARCHETYPE_ID
 @export var face_id: String = DEFAULT_ARCHETYPE_ID
 
+## Part ids of the catalog slots "top", "bottoms" and "shoes". The top keeps its first name, `hoodie_id`
+## (and `hoodie_color` / `hoodie_accent_color`), so saved characters stay readable.
 @export_group("Clothing")
 @export var hoodie_id: String = DEFAULT_HOODIE_ID
 @export var bottoms_id: String = DEFAULT_BOTTOMS_ID

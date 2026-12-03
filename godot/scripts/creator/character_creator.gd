@@ -612,6 +612,9 @@ func _run_autotest() -> void:
 	await _shot("05_extras_beanie_glasses.png")
 
 	_select_tab("clothes")
+	_set_prop("hoodie_id", "tshirt_basic")
+	_set_prop("bottoms_id", "shorts_relaxed")
+	_set_prop("shoes_id", "slippers")
 	_set_prop("hoodie_color", CharacterPalettes.CLOTH[5])
 	_set_prop("pants_color", CharacterPalettes.CLOTH[9])
 	_set_prop("shoe_primary_color", CharacterPalettes.CLOTH[3])
@@ -627,7 +630,7 @@ func _run_autotest() -> void:
 			await get_tree().process_frame
 	for face: Dictionary in _catalog.axis_options("face"):
 		_set_prop("face_id", String(face["id"]))
-		for slot_id: String in ["hair", "hat", "glasses"]:
+		for slot_id: String in ["hair", "hat", "glasses", "top", "bottoms", "shoes"]:
 			for option: Dictionary in _catalog.part_options(slot_id):
 				_set_prop(CreatorLayout.SLOT_PROPS[slot_id], String(option["id"]))
 				await get_tree().process_frame

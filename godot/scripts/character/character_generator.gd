@@ -13,6 +13,12 @@ const HAT_CHANCE: float = 0.40
 const GLASSES_CHANCE: float = 0.30
 
 
+## Garment slot -> the appearance property that holds its part id.
+const OUTFIT_SLOTS: Dictionary[String, StringName] = {
+	"top": &"hoodie_id", "bottoms": &"bottoms_id", "shoes": &"shoes_id",
+}
+
+
 static func random_appearance(seed_value: int, catalog: CharacterCatalog) -> CharacterAppearance:
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = seed_value
@@ -37,7 +43,39 @@ static func random_appearance(seed_value: int, catalog: CharacterCatalog) -> Cha
 	look.hat_color_primary = _pick_color(rng, CharacterPalettes.CLOTH)
 	look.hat_color_secondary = _pick_color(rng, CharacterPalettes.CLOTH)
 	look.glasses_color = _pick_color(rng, CharacterPalettes.FRAME)
+	# Garments are drawn last, so the choices above stay what they were before the wardrobe grew.
+	look.hoodie_id = _pick_id(rng, catalog.part_options("top"))
+	look.bottoms_id = _pick_id(rng, catalog.part_options("bottoms"))
+	look.shoes_id = _pick_id(rng, catalog.part_options("shoes"))
 	return look
+
+
+## Dresses a group so that it does not look like a uniform: within one slot nobody repeats a piece until
+## every piece is worn, and the piece `avoid` wears (the player) is handed out last.
+static func spread_outfits(
+	looks: Array[CharacterAppearance], avoid: CharacterAppearance, catalog: CharacterCatalog, seed_value: int
+) -> void:
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = seed_value
+	for slot_id: String in OUTFIT_SLOTS:
+		var ids: Array[String] = []
+		for option: Dictionary in catalog.part_options(slot_id):
+			ids.append(String(option["id"]))
+		if ids.is_empty():
+			continue
+		# Shuffled with our own generator: Array.shuffle() uses the global one and would not repeat.
+		for last: int in range(ids.size() - 1, 0, -1):
+			var other: int = rng.randi_range(0, last)
+			var kept: String = ids[last]
+			ids[last] = ids[other]
+			ids[other] = kept
+		var property: StringName = OUTFIT_SLOTS[slot_id]
+		var avoided: String = String(avoid.get(property)) if avoid != null else ""
+		if ids.has(avoided):
+			ids.erase(avoided)
+			ids.append(avoided)
+		for index: int in looks.size():
+			looks[index].set(property, ids[index % ids.size()])
 
 
 static func _pick_id(rng: RandomNumberGenerator, options: Array[Dictionary]) -> String:
