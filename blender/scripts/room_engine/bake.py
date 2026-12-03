@@ -30,7 +30,7 @@ LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
     "M_TableTop": (0.40, 0.25, 0.14),
     "M_Poster": (0.50, 0.44, 0.40),
     "M_Wallpaper": (0.20, 0.34, 0.33),
-    "M_Rug": (0.44, 0.27, 0.21),
+    "M_Rug": (0.55, 0.47, 0.36),
     "M_RugSmall": (0.47, 0.34, 0.25),
     "M_Fabric": (0.94, 0.94, 0.94),
     "M_Paint": (1.0, 1.0, 1.0),

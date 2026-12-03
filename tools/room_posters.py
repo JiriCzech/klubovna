@@ -240,6 +240,264 @@ POSTERS = [poster_game_night, poster_rocket, poster_robot, poster_arcade, poster
 
 
 # ----------------------------------------------------------------------------------------------
+# Board game covers (each draws on a `w` x `h` canvas; the bottom `TITLE_BAND` rows are the title,
+# which is also what the side of the box shows)
+# ----------------------------------------------------------------------------------------------
+
+TITLE_BAND = 48
+ICE: Color = (206, 226, 232)
+STONE: Color = (150, 146, 138)
+PLUM: Color = (58, 44, 88)
+
+
+def _title(d: ImageDraw.ImageDraw, w: int, h: int, text: str, band: Color, ink: Color) -> None:
+    d.rectangle((0, h - TITLE_BAND, w, h), fill=band)
+    centered_text(d, text, w, h - TITLE_BAND + 6, 4, ink)
+
+
+def _stars(d: ImageDraw.ImageDraw, w: int, h: int, seed: int, count: int, color: Color) -> None:
+    rng = random.Random(seed)
+    for _ in range(count):
+        x, y, r = rng.uniform(4, w - 6), rng.uniform(4, h - 6), rng.choice((2, 2, 3))
+        d.rectangle((x, y, x + r, y + r), fill=color)
+
+
+def cover_lighthouse(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=NAVY)
+    _stars(d, w, ph * 0.6, 5, 26, CREAM)
+    d.polygon([(118, 44), (w, 6), (w, 96)], fill=MUSTARD)
+    d.polygon([(92, 150), (148, 150), (136, 62), (104, 62)], fill=CREAM)
+    for y0 in (84, 118):
+        d.rectangle((99, y0, 141, y0 + 15), fill=RED)
+    d.rectangle((100, 34, 140, 62), fill=DARK)
+    d.rectangle((108, 40, 132, 56), fill=MUSTARD)
+    d.polygon([(96, 34), (144, 34), (120, 14)], fill=RED)
+    d.rectangle((0, 150, w, ph), fill=TEAL)
+    for i in range(7):
+        d.polygon([(i * 40 - 8, 162), (i * 40 + 12, 152), (i * 40 + 32, 162)], fill=CREAM)
+    _title(d, w, h, "MAJÁK", RED, CREAM)
+
+
+def cover_night_train(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=PLUM)
+    _stars(d, w, ph * 0.5, 9, 30, CREAM)
+    d.ellipse((176, 16, 226, 66), fill=CREAM)
+    d.polygon([(0, 132), (70, 84), (150, 128), (210, 96), (w, 124), (w, ph), (0, ph)], fill=NAVY)
+    d.rectangle((0, 158, w, 164), fill=DARK)
+    for i in range(3):
+        x = 14 + i * 80
+        d.rounded_rectangle((x, 112, x + 72, 152), 6, fill=RED)
+        for j in range(3):
+            d.rectangle((x + 8 + j * 20, 120, x + 22 + j * 20, 134), fill=MUSTARD)
+        for wx in (x + 14, x + 58):
+            d.ellipse((wx - 8, 146, wx + 8, 162), fill=DARK)
+    _title(d, w, h, "NOČNÍ VLAK", MUSTARD, DARK)
+
+
+def cover_fox(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=TEAL)
+    d.ellipse((38, 118, 218, 250), fill=GREEN)
+    cx = w * 0.5
+    d.polygon([(cx - 70, 30), (cx - 30, 78), (cx - 78, 96)], fill=ORANGE)
+    d.polygon([(cx + 70, 30), (cx + 30, 78), (cx + 78, 96)], fill=ORANGE)
+    d.polygon([(cx - 84, 74), (cx + 84, 74), (cx, 168)], fill=ORANGE)
+    d.polygon([(cx - 84, 74), (cx - 20, 110), (cx, 168)], fill=WHITE)
+    d.polygon([(cx + 84, 74), (cx + 20, 110), (cx, 168)], fill=WHITE)
+    d.polygon([(cx - 26, 74), (cx + 26, 74), (cx, 150)], fill=ORANGE)
+    for sx in (-1, 1):
+        d.ellipse((cx + sx * 34 - 8, 92, cx + sx * 34 + 8, 108), fill=DARK)
+    d.ellipse((cx - 12, 150, cx + 12, 172), fill=DARK)
+    _title(d, w, h, "LIŠČÍ NORA", ORANGE, DARK)
+
+
+def cover_well(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=MUSTARD)
+    d.rectangle((0, 146, w, ph), fill=GREEN)
+    cx = w * 0.5
+    for sx in (-1, 1):
+        d.rectangle((cx + sx * 56 - 6, 52, cx + sx * 56 + 6, 130), fill=DARK)
+    d.polygon([(cx - 82, 58), (cx + 82, 58), (cx, 12)], fill=RED)
+    d.line((cx, 58, cx, 96), fill=DARK, width=3)
+    d.rectangle((cx - 12, 96, cx + 12, 116), fill=NAVY)
+    d.rounded_rectangle((cx - 70, 118, cx + 70, 172), 10, fill=STONE)
+    for row in range(3):
+        for col in range(5):
+            x = cx - 70 + col * 28 + (14 if row % 2 else 0)
+            d.rectangle((x, 122 + row * 16, x + 24, 134 + row * 16), outline=DARK, width=2)
+    d.ellipse((cx - 62, 108, cx + 62, 132), fill=DARK)
+    _title(d, w, h, "STUDNĚ", NAVY, CREAM)
+
+
+def cover_cheese(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=RED)
+    d.polygon([(34, 140), (206, 140), (222, 96), (96, 60)], fill=MUSTARD)
+    d.polygon([(34, 140), (96, 60), (96, 100)], fill=ORANGE)
+    d.polygon([(34, 140), (206, 140), (206, 160), (34, 160)], fill=ORANGE)
+    for x, y, r in ((120, 104, 12), (164, 118, 9), (92, 126, 7), (188, 102, 6), (70, 150, 5), (150, 150, 6)):
+        d.ellipse((x - r, y - r, x + r, y + r), fill=(150, 96, 30))
+    # The dragon: only its tail curls round the cheese.
+    for i in range(7):
+        x, y = 30 + i * 30, 34 - 16 * math.sin(i * 0.9)
+        d.polygon([(x - 16, y + 14), (x + 16, y + 14), (x, y - 14)], fill=GREEN)
+    d.polygon([(214, 28), (250, 12), (238, 52)], fill=GREEN)
+    _title(d, w, h, "DRAČÍ SÝR", DARK, MUSTARD)
+
+
+def cover_maze(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    rng = random.Random(21)
+    d.rectangle((0, 0, w, ph), fill=GREEN)
+    cell, x0, y0 = 24, 20, 14
+    cols, rows = 9, 6
+    d.rectangle((x0, y0, x0 + cols * cell, y0 + rows * cell), outline=CREAM, width=5)
+    for row in range(rows):
+        for col in range(cols):
+            x, y = x0 + col * cell, y0 + row * cell
+            if rng.random() < 0.5 and col < cols - 1:
+                d.line((x + cell, y, x + cell, y + cell), fill=CREAM, width=4)
+            elif row < rows - 1:
+                d.line((x, y + cell, x + cell, y + cell), fill=CREAM, width=4)
+    d.ellipse((x0 + 6, y0 + 6, x0 + 18, y0 + 18), fill=RED)
+    d.rectangle((x0 + cols * cell - 18, y0 + rows * cell - 18, x0 + cols * cell - 6, y0 + rows * cell - 6), fill=MUSTARD)
+    _title(d, w, h, "BLUDIŠTĚ", CREAM, (30, 84, 48))
+
+
+def cover_comet(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=NAVY)
+    _stars(d, w, ph, 13, 46, CREAM)
+    d.polygon([(168, 104), (10, 20), (30, 58), (4, 70), (40, 96), (16, 122)], fill=ORANGE)
+    d.polygon([(168, 104), (50, 50), (70, 82), (52, 100)], fill=MUSTARD)
+    d.ellipse((140, 76, 196, 132), fill=CREAM)
+    d.ellipse((196, 140, 236, 180), fill=TEAL)
+    d.line((186, 166, 246, 152), fill=CREAM, width=3)
+    _title(d, w, h, "KOMETA", PINK, NAVY)
+
+
+def cover_ice(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=TEAL)
+    d.rectangle((0, 0, w, 60), fill=ICE)
+    d.polygon([(0, 60), (40, 74), (86, 58), (130, 76), (176, 60), (220, 74), (w, 60)], fill=ICE)
+    d.ellipse((96, 16, 160, 44), fill=NAVY)
+    d.line((128, 30, 128, 118), fill=CREAM, width=2)
+    for x, y, s in ((128, 132, 1.0), (56, 150, 0.7), (204, 108, 0.8)):
+        d.ellipse((x - 26 * s, y - 13 * s, x + 26 * s, y + 13 * s), fill=ORANGE)
+        d.polygon([(x + 22 * s, y), (x + 44 * s, y - 14 * s), (x + 44 * s, y + 14 * s)], fill=ORANGE)
+        d.ellipse((x - 18 * s, y - 5 * s, x - 10 * s, y + 3 * s), fill=DARK)
+    _title(d, w, h, "POD LEDEM", ICE, NAVY)
+
+
+def cover_walls(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=TEAL)
+    d.ellipse((24, 18, 70, 64), fill=MUSTARD)
+    d.rectangle((0, 96, w, ph), fill=STONE)
+    for i in range(7):
+        d.rectangle((i * 40 - 4, 80, i * 40 + 20, 98), fill=STONE)
+    for tx in (58, 170):
+        d.rectangle((tx, 44, tx + 44, ph), fill=CREAM)
+        for i in range(3):
+            d.rectangle((tx - 4 + i * 20, 32, tx + 8 + i * 20, 46), fill=CREAM)
+        d.rectangle((tx + 16, 70, tx + 28, 96), fill=DARK)
+        d.line((tx + 22, 32, tx + 22, 6), fill=DARK, width=3)
+        d.polygon([(tx + 22, 6), (tx + 46, 13), (tx + 22, 20)], fill=RED)
+    for row in range(4):
+        for col in range(9):
+            x = col * 32 - (16 if row % 2 else 0)
+            d.rectangle((x, 104 + row * 20, x + 30, 122 + row * 20), outline=DARK, width=2)
+    d.rounded_rectangle((104, 124, 150, ph + 20), 20, fill=DARK)
+    _title(d, w, h, "HRADBY", DARK, CREAM)
+
+
+def cover_hive(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=MUSTARD)
+    r = 26
+    for row in range(5):
+        for col in range(7):
+            cx = col * r * 1.74 + (r * 0.87 if row % 2 else 0)
+            cy = row * r * 1.5 + 14
+            filled = (row * 7 + col) % 5 == 0
+            d.polygon(_regular_polygon(cx, cy, r - 3, 6, math.pi / 6), fill=ORANGE if filled else (236, 190, 70))
+    bx, by = 150, 100
+    d.ellipse((bx - 30, by - 20, bx + 30, by + 20), fill=DARK)
+    for sx in (-10, 10):
+        d.rectangle((bx + sx - 4, by - 19, bx + sx + 4, by + 19), fill=MUSTARD)
+    d.ellipse((bx - 26, by - 46, bx + 2, by - 14), fill=WHITE)
+    d.ellipse((bx - 2, by - 46, bx + 26, by - 14), fill=WHITE)
+    _title(d, w, h, "ÚL", DARK, MUSTARD)
+
+
+def cover_five_in_row(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=CREAM)
+    cell = 30
+    for i in range(1, 9):
+        d.line((i * cell - 8, 0, i * cell - 8, ph), fill=(150, 170, 190), width=2)
+    for i in range(1, 7):
+        d.line((0, i * cell - 6, w, i * cell - 6), fill=(150, 170, 190), width=2)
+    marks = {(1, 4): "x", (2, 3): "x", (3, 2): "x", (4, 1): "x", (5, 0): "x", (2, 2): "o", (3, 3): "o", (4, 3): "o", (1, 1): "o", (5, 2): "o", (6, 4): "o"}
+    for (col, row), mark in marks.items():
+        cx, cy = col * cell + 7, row * cell + 9
+        if mark == "x":
+            d.line((cx - 9, cy - 9, cx + 9, cy + 9), fill=RED, width=5)
+            d.line((cx - 9, cy + 9, cx + 9, cy - 9), fill=RED, width=5)
+        else:
+            d.ellipse((cx - 10, cy - 10, cx + 10, cy + 10), outline=NAVY, width=5)
+    d.line((5 * cell + 20, -4, 1 * cell - 6, 4 * cell + 22), fill=RED, width=3)
+    _title(d, w, h, "PIŠKVORKY", NAVY, CREAM)
+
+
+def cover_post(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=PINK)
+    for i in range(12):
+        d.polygon([(i * 24 - 12, 0), (i * 24, 0), (i * 24 - 12, 12)], fill=NAVY if i % 2 else RED)
+        d.polygon([(i * 24 - 12, ph), (i * 24, ph), (i * 24, ph - 12)], fill=NAVY if i % 2 else RED)
+    d.rectangle((40, 44, 216, 150), fill=CREAM)
+    d.polygon([(40, 44), (216, 44), (128, 108)], fill=WHITE)
+    d.line((40, 44, 128, 108), fill=STONE, width=3)
+    d.line((216, 44, 128, 108), fill=STONE, width=3)
+    d.ellipse((112, 92, 144, 124), fill=RED)
+    d.rectangle((176, 54, 206, 84), fill=TEAL)
+    _title(d, w, h, "POŠTA", TEAL, CREAM)
+
+
+GAME_COVERS = [cover_lighthouse, cover_night_train, cover_fox, cover_well, cover_cheese, cover_maze,
+               cover_comet, cover_ice, cover_walls, cover_hive, cover_five_in_row, cover_post]
+
+
+def board_chess(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    d.rectangle((0, 0, w, h), fill=(86, 54, 34))
+    cell = (w - 32) / 8.0
+    for row in range(8):
+        for col in range(8):
+            d.rectangle((16 + col * cell, 16 + row * cell, 16 + (col + 1) * cell, 16 + (row + 1) * cell),
+                        fill=(226, 204, 160) if (row + col) % 2 == 0 else (110, 70, 44))
+
+
+def cover_puzzle(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    ph = h - TITLE_BAND
+    d.rectangle((0, 0, w, ph), fill=(150, 196, 214))
+    d.ellipse((184, 18, 224, 58), fill=WHITE)
+    d.polygon([(0, 150), (70, 54), (120, 120), (170, 40), (w, 140), (w, ph), (0, ph)], fill=STONE)
+    d.polygon([(70, 54), (52, 80), (88, 80)], fill=WHITE)
+    d.polygon([(170, 40), (150, 72), (192, 72)], fill=WHITE)
+    d.polygon([(0, 150), (60, 128), (130, 150), (200, 132), (w, 150), (w, ph), (0, ph)], fill=GREEN)
+    for i in range(1, 5):
+        d.line((i * 51, 0, i * 51, ph), fill=DARK, width=1)
+    for i in range(1, 4):
+        d.line((0, i * 46, w, i * 46), fill=DARK, width=1)
+    _title(d, w, h, "PUZZLE 500", CREAM, DARK)
+
+
+# ----------------------------------------------------------------------------------------------
 # Screens
 # ----------------------------------------------------------------------------------------------
 
@@ -356,6 +614,8 @@ def build_atlas(path: str, size: int, rects: Dict[str, Sequence[int]]) -> None:
     atlas = Image.new("RGB", (size, size), (20, 18, 18))
     scale = 2
     for index, painter in enumerate(POSTERS):
+        if "poster_%d" % index not in rects:        # a poster nobody hangs up: its cell is used for something else
+            continue
         x, y, w, h = rects["poster_%d" % index]
         canvas = Image.new("RGB", (w * scale, h * scale), CREAM)
         painter(_ScaledDraw(canvas, scale), w, h)
@@ -363,6 +623,14 @@ def build_atlas(path: str, size: int, rects: Dict[str, Sequence[int]]) -> None:
     for name, painter in SCREENS.items():
         x, y, w, h = rects[name]
         canvas = Image.new("RGB", (w * scale, h * scale), DARK)
+        painter(_ScaledDraw(canvas, scale), w, h)
+        atlas.paste(canvas.resize((w, h), Image.LANCZOS), (x, y))
+    # Printed cardboard: board game covers, the chess board and the jigsaw box.
+    boards = {"game_%d" % index: painter for index, painter in enumerate(GAME_COVERS)}
+    boards.update({"chess": board_chess, "puzzle": cover_puzzle})
+    for name, painter in boards.items():
+        x, y, w, h = rects[name]
+        canvas = Image.new("RGB", (w * scale, h * scale), CREAM)
         painter(_ScaledDraw(canvas, scale), w, h)
         atlas.paste(canvas.resize((w, h), Image.LANCZOS), (x, y))
     atlas.save(path)

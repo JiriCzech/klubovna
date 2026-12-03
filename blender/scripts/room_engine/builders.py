@@ -3,7 +3,7 @@
 Groups (one exported object each):
     Shell      walls, floor, ceiling, beams, trim, door, window, rugs, hearth, posters  (lightmapped, casts no shadow)
     Furniture  table, chairs, shelves, desk, arcade, couch, stove, lamp shade       (lightmapped, casts shadows)
-    Detail     game boxes, monitors, buttons and other small props       (lightmapped at low density, casts shadows)
+    Detail     games on the shelf, monitors, buttons and other small things (lightmapped at low density, casts shadows)
     Emissive   neon tubes, screens, lamp bulbs and shades, fire, cord     (unlit)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
     Backdrop   the night outside the window                               (unlit, hidden while baking)
@@ -14,6 +14,7 @@ Z up, the wall at Y = 0 and the front facing -Y. `wall_matrix()` puts them on an
 """
 
 import math
+import random
 from typing import Any, Dict, List, Sequence, Tuple
 
 import bmesh
@@ -188,14 +189,29 @@ def build_window(kit: Kit) -> None:
 
 def build_rugs(kit: Kit) -> None:
     rug = L.RUG
-    r, thick = rug["radius"], rug["thickness"]
-    disc = mk.cylinder(r, thick, 72, bevel=0.004)
-    uv_layer = disc.loops.layers.uv[mk.UV_NAME]
-    for face in disc.faces:
+    sx, sy = rug["size"]
+    thick = rug["thickness"]
+    base = place((rug["center"][0], rug["center"][1], 0.0), rot_z_deg=rug["rot_z_deg"])
+    body = mk.box(sx, sy, thick, 0.003, 1)
+    uv_layer = body.loops.layers.uv[mk.UV_NAME]
+    for face in body.faces:
         for loop in face.loops:
-            loop[uv_layer].uv = (0.5 + loop.vert.co.x / (2.0 * r), 0.5 + loop.vert.co.y / (2.0 * r))
-    kit.add("Shell", disc, place((0.0, 0.0, thick * 0.5)), "M_Rug")
+            loop[uv_layer].uv = (0.5 + loop.vert.co.x / sx, 0.5 + loop.vert.co.y / sy)
+    kit.add("Shell", body, base @ place((0.0, 0.0, thick * 0.5)), "M_Rug")
+    # Fringe on the two short ends: the warp threads, knotted in small bundles. Own random numbers,
+    # so the rest of the room does not change with the number of tassels.
+    rng = random.Random(411)
+    step = 0.03
+    count = int(sy / step)
+    for end in (-1.0, 1.0):
+        for i in range(count):
+            length = rng.uniform(0.05, 0.075)
+            y = -sy * 0.5 + (sy - count * step) * 0.5 + step * (i + 0.5)
+            kit.paint("Detail", mk.box(length, 0.013, 0.004, 0.0),
+                      base @ place((end * (sx * 0.5 + length * 0.5 - 0.006), y, 0.0025), rot_z_deg=rng.uniform(-10.0, 10.0)),
+                      shade(rug["fringe"], rng.uniform(0.9, 1.05)))
 
+    small = L.RUG_SMALL
     small = L.RUG_SMALL
     sx, sy = small["size"]
     runner = mk.box(sx, sy, small["thickness"], 0.003, 1)
@@ -265,84 +281,239 @@ def build_seating(kit: Kit) -> None:
 # Wall furniture
 # ----------------------------------------------------------------------------------------------
 
-def _spine_label(color: Color) -> Color:
-    return shade(color, 1.5) if sum(color) < 1.6 else shade(color, 0.5)
+def _print_uv(name: str, title_only: bool = False) -> Tuple[float, float, float, float]:
+    """(u0, v_top, u1, v_bottom) of a printed cover in Blender UV space; `title_only` = just its title band."""
+    x, y, w, h = L.ATLAS_RECTS[name]
+    s = float(L.ATLAS_SIZE)
+    top = y + h - L.GAME_TITLE_BAND if title_only else y
+    return (x / s, 1.0 - top / s, (x + w) / s, 1.0 - (y + h) / s)
 
 
-def _flat_box(kit: Kit, matrix: Matrix, size: Sequence[float], color: Color) -> None:
-    """Board game box lying flat (local origin = centre); the long side faces -Y with a title strip and a logo."""
-    kit.paint("Detail", mk.box(size[0], size[1], size[2], 0.004, 1), matrix, color)
-    front = -size[1] * 0.5 - 0.0006
-    kit.paint("Detail", mk.box(size[0] * 0.50, 0.003, size[2] * 0.42, 0.0), matrix @ place((size[0] * 0.08, front, 0.0)), _spine_label(color))
-    kit.paint("Detail", mk.box(size[2] * 0.50, 0.003, size[2] * 0.50, 0.0), matrix @ place((-size[0] * 0.34, front, 0.0)), kit.rng.choice(L.BOX_PALETTE))
+def _printed(kit: Kit, matrix: Matrix, corners: Sequence[Sequence[float]], uv: Tuple[float, float, float, float]) -> None:
+    """A printed face; corners = bottom-left, bottom-right, top-right, top-left seen from the front."""
+    u0, vt, u1, vb = uv
+    kit.add("Detail", mk.quad(corners, [(u0, vb), (u1, vb), (u1, vt), (u0, vt)]), matrix, "M_Poster", smooth=False)
 
 
-def _upright_box(kit: Kit, matrix: Matrix, thickness: float, depth: float, height: float, color: Color) -> None:
-    """Board game box standing on its side (local origin = centre of its base); the spine faces -Y."""
-    kit.paint("Detail", mk.box(thickness, depth, height, 0.004, 1), matrix @ place((0.0, 0.0, height * 0.5)), color)
-    front = -depth * 0.5 - 0.0006
-    kit.paint("Detail", mk.box(thickness * 0.56, 0.003, height * 0.46, 0.0), matrix @ place((0.0, front, height * 0.56)), _spine_label(color))
-    kit.paint("Detail", mk.box(thickness * 0.56, 0.003, thickness * 0.56, 0.0), matrix @ place((0.0, front, height * 0.14)), kit.rng.choice(L.BOX_PALETTE))
+def _game_box(kit: Kit, matrix: Matrix, name: str, side: Color, size: Sequence[float] = L.GAME_BOX) -> None:
+    """Board game box lying flat: local origin = centre of its underside, cover up, title side at -Y.
+
+    A lid over a slightly smaller base (the base shows as a darker line under the lid), the printed
+    cover on top and the title on the front side.
+    """
+    w, d, h = size
+    lid = h * 0.85
+    kit.paint("Detail", mk.box(w - 0.006, d - 0.006, h - 0.004, 0.002, 1), matrix @ place((0.0, 0.0, (h - 0.004) * 0.5)), shade(side, 0.6))
+    kit.paint("Detail", mk.box(w, d, lid, 0.003, 1), matrix @ place((0.0, 0.0, h - lid * 0.5)), side)
+    m, top, front = 0.004, h + 0.0008, -d * 0.5 - 0.0008
+    _printed(kit, matrix, [(-w * 0.5 + m, -d * 0.5 + m, top), (w * 0.5 - m, -d * 0.5 + m, top),
+                           (w * 0.5 - m, d * 0.5 - m, top), (-w * 0.5 + m, d * 0.5 - m, top)], _print_uv(name))
+    _printed(kit, matrix, [(-w * 0.5 + m, front, h - lid + m), (w * 0.5 - m, front, h - lid + m),
+                           (w * 0.5 - m, front, h - m), (-w * 0.5 + m, front, h - m)], _print_uv(name, True))
 
 
-def _fill_cubby(kit: Kit, matrix: Matrix, width: float, depth: float, clear: float, style: str) -> None:
-    """Fill one shelf compartment (local origin = centre of its floor, front at -Y) with board game boxes."""
-    rng = kit.rng
+def _game(kit: Kit, matrix: Matrix, index: int) -> None:
+    _game_box(kit, matrix, "game_%d" % index, L.GAME_SIDES[index])
 
-    def stack(center_x: float, max_width: float, count: int) -> None:
-        z = 0.0
-        for _ in range(count):
-            bh = rng.uniform(0.05, 0.085)
-            if z + bh > clear - 0.015:
-                break
-            bw = min(rng.uniform(0.30, 0.41), max_width)
-            bd = min(rng.uniform(0.27, 0.32), depth - 0.03)
-            _flat_box(kit, matrix @ place((center_x + rng.uniform(-0.012, 0.012), -0.012 - 0.03 * rng.random(), z + bh * 0.5),
-                                          rot_z_deg=rng.uniform(-3.0, 3.0)), (bw, bd, bh), rng.choice(L.BOX_PALETTE))
-            z += bh
 
-    def row(x0: float, x1: float) -> None:
-        x = x0
-        lean = rng.choice((0.0, 0.0, rng.uniform(-5.0, 5.0)))
-        while True:
-            th = rng.uniform(0.065, 0.10)
-            if x + th > x1:
-                break
-            bh = min(rng.uniform(0.27, 0.32), clear - 0.015)
-            bd = min(rng.uniform(0.27, 0.31), depth - 0.03)
-            _upright_box(kit, matrix @ place((x + th * 0.5, -0.012, 0.0), rot_y_deg=lean), th, bd, bh, rng.choice(L.BOX_PALETTE))
-            x += th + 0.003
+def _games_lying(kit: Kit, cubby: Matrix, games: Sequence[int], turns: Sequence[float]) -> float:
+    """A stack of games lying on each other, each turned a little. Returns the height of the stack."""
+    z = 0.0
+    for index, turn in zip(games, turns):
+        _game(kit, cubby @ place((0.012 * turn, -0.03, z), rot_z_deg=turn), index)
+        z += L.GAME_BOX[2]
+    return z
 
-    def display(center_x: float) -> None:
-        # One box stands face out and leans back: a cover with a picture panel, a title band and a motif.
-        color = rng.choice(L.BOX_PALETTE)
-        accent = rng.choice([c for c in L.BOX_PALETTE if c != color])
-        side = min(0.29, clear - 0.03)
-        lean = place((center_x, -0.075, 0.0), rot_x_deg=-8.0)
-        kit.paint("Detail", mk.box(side, 0.06, side, 0.005, 1), matrix @ lean @ place((0.0, 0.0, side * 0.5)), color)
-        face = -0.03 - 0.0008
-        kit.paint("Detail", mk.box(side * 0.80, 0.003, side * 0.50, 0.0), matrix @ lean @ place((0.0, face, side * 0.62)), L.CREAM)
-        kit.paint("Detail", mk.box(side * 0.26, 0.003, side * 0.26, 0.0),
-                  matrix @ lean @ place((0.0, face - 0.0015, side * 0.62), rot_y_deg=45.0), accent)
-        kit.paint("Detail", mk.box(side * 0.80, 0.003, side * 0.13, 0.0), matrix @ lean @ place((0.0, face, side * 0.20)), _spine_label(color))
 
-    half = width * 0.5 - 0.012
-    if style == "stack":
-        stack(0.0, width - 0.03, rng.randint(3, 5))
-    elif style == "display":
-        display(-half + 0.155)
-        row(-half + 0.32, half)
-    elif style == "row":
-        row(-half, half - rng.uniform(0.0, 0.10))
-    elif style == "mixed":
-        split = rng.uniform(-0.03, 0.05)
-        row(-half, split)
-        stack((split + half) * 0.5 + 0.01, half - split - 0.03, rng.randint(1, 3))
-    elif style == "card_game":
-        # The clubhouse card game stands alone, face out, where the eye lands first.
-        # The box itself is a loose prop (`props.py`); only the spare deck beside it is fixed.
-        kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), matrix @ place((0.14, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
-        kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), matrix @ place((0.14, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
+def _games_upright(kit: Kit, cubby: Matrix, x0: float, games: Sequence[int], lean_last_deg: float = 0.0) -> float:
+    """Games standing on their side like books, titles to the front, from `x0` to the right.
+    The last one may lean on its neighbours. Returns the x where the row ends."""
+    w, _d, h = L.GAME_BOX
+    x = x0
+    for i, index in enumerate(games):
+        lean = lean_last_deg if i == len(games) - 1 else 0.0
+        x += w * math.sin(math.radians(lean))                 # room for the top of a leaning box
+        _game(kit, cubby @ place((x, -0.03, 0.0), rot_y_deg=-lean) @ place((h, 0.0, w * 0.5), rot_y_deg=-90.0), index)
+        x += h + 0.002
+    return x
+
+
+def _game_displayed(kit: Kit, cubby: Matrix, x: float, index: int) -> None:
+    """One game standing face out, leaning back on a small wooden block."""
+    _w, d, h = L.GAME_BOX
+    _game(kit, cubby @ place((x, -0.045, 0.0), rot_x_deg=-9.0) @ place((0.0, 0.0, d * 0.5), rot_x_deg=90.0), index)
+    kit.wood("Detail", (0.12, 0.05, 0.12), cubby @ place((x, 0.012, 0.06)), color=L.WOOD_TINT_DARK, bevel=0.004)
+
+
+def _chess_set(kit: Kit, cubby: Matrix) -> None:
+    """A chess board with a game left half played."""
+    side, thick = 0.30, 0.016
+    board = cubby @ place((0.0, -0.02, 0.0), rot_z_deg=-4.0)
+    kit.wood("Detail", (side, side, thick), board @ place((0.0, 0.0, thick * 0.5)), color=L.WOOD_TINT_DARK, bevel=0.003)
+    half = side * 0.5 - 0.003
+    _printed(kit, board, [(-half, -half, thick + 0.0008), (half, -half, thick + 0.0008), (half, half, thick + 0.0008), (-half, half, thick + 0.0008)],
+             _print_uv("chess"))
+    square = 2.0 * half * (224.0 / 256.0) / 8.0
+    shapes = {
+        "pawn": [(0.0, 0.0), (0.011, 0.0), (0.012, 0.004), (0.006, 0.012), (0.005, 0.022), (0.008, 0.026), (0.0085, 0.031), (0.006, 0.036), (0.0, 0.038)],
+        "rook": [(0.0, 0.0), (0.013, 0.0), (0.013, 0.005), (0.008, 0.012), (0.008, 0.032), (0.011, 0.034), (0.011, 0.044), (0.0, 0.044)],
+        "king": [(0.0, 0.0), (0.014, 0.0), (0.014, 0.005), (0.007, 0.014), (0.006, 0.040), (0.010, 0.044), (0.011, 0.052), (0.004, 0.056), (0.0, 0.062)],
+    }
+    light, dark = (0.88, 0.82, 0.68), (0.17, 0.11, 0.09)
+    pieces = [("king", 4, 0, light), ("rook", 0, 0, light), ("pawn", 0, 1, light), ("pawn", 1, 2, light), ("pawn", 5, 1, light), ("pawn", 3, 3, light),
+              ("king", 4, 7, dark), ("rook", 7, 7, dark), ("pawn", 7, 6, dark), ("pawn", 2, 5, dark), ("pawn", 4, 4, dark), ("rook", 3, 6, dark)]
+    for shape, col, row, color in pieces:
+        kit.paint("Detail", mk.lathe(shapes[shape], 12), board @ place(((col - 3.5) * square, (row - 3.5) * square, thick)), color, "M_Gloss")
+    # Two taken pieces beside the board.
+    kit.paint("Detail", mk.lathe(shapes["pawn"], 12), cubby @ place((0.185, -0.11, 0.0)), dark, "M_Gloss")
+    kit.paint("Detail", mk.lathe(shapes["pawn"], 12), cubby @ place((0.193, -0.075, 0.012), rot_x_deg=90.0, rot_z_deg=30.0), light, "M_Gloss")
+
+
+def _tin_robot(kit: Kit, cubby: Matrix) -> None:
+    """A wind-up tin robot, the mascot of the poster on the wall."""
+    base = cubby @ place((0.02, -0.06, 0.0), rot_z_deg=12.0)
+    teal, cream, red, dark = (0.14, 0.50, 0.52), L.CREAM, (0.72, 0.20, 0.17), (0.10, 0.10, 0.11)
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.box(0.034, 0.05, 0.02, 0.004, 2), base @ place((sx * 0.026, -0.006, 0.01)), dark, "M_Gloss")
+        kit.paint("Detail", mk.box(0.026, 0.03, 0.05, 0.004, 2), base @ place((sx * 0.026, 0.0, 0.045)), teal, "M_Gloss")
+        kit.paint("Detail", mk.box(0.02, 0.026, 0.085, 0.004, 2), base @ place((sx * 0.064, 0.0, 0.118), rot_x_deg=sx * 14.0), teal, "M_Gloss")
+        kit.paint("Detail", mk.box(0.026, 0.03, 0.024, 0.004, 2), base @ place((sx * 0.064, -sx * 0.011, 0.072), rot_x_deg=sx * 14.0), red, "M_Gloss")
+        kit.paint("Detail", mk.cylinder(0.011, 0.006, 12), base @ place((sx * 0.02, -0.034, 0.215), rot_x_deg=90.0), L.MUSTARD, "M_Gloss")
+        kit.paint("Detail", mk.cylinder(0.005, 0.008, 8), base @ place((sx * 0.02, -0.035, 0.215), rot_x_deg=90.0), dark, "M_Gloss")
+    kit.paint("Detail", mk.box(0.10, 0.07, 0.10, 0.008, 2), base @ place((0.0, 0.0, 0.118)), teal, "M_Gloss")
+    kit.paint("Detail", mk.box(0.062, 0.006, 0.05, 0.002, 1), base @ place((0.0, -0.037, 0.122)), cream)
+    for i, color in enumerate((red, L.MUSTARD, dark)):
+        kit.paint("Detail", mk.cylinder(0.006, 0.006, 10), base @ place((-0.018 + 0.018 * i, -0.041, 0.132), rot_x_deg=90.0), color, "M_Gloss")
+    kit.paint("Detail", mk.box(0.044, 0.004, 0.006, 0.0), base @ place((0.0, -0.041, 0.108)), dark)
+    kit.paint("Detail", mk.box(0.03, 0.03, 0.014, 0.003, 1), base @ place((0.0, 0.0, 0.175)), dark, "M_Gloss")
+    kit.paint("Detail", mk.box(0.084, 0.062, 0.066, 0.008, 2), base @ place((0.0, 0.0, 0.214)), cream, "M_Gloss")
+    kit.paint("Detail", mk.box(0.04, 0.004, 0.008, 0.0), base @ place((0.0, -0.032, 0.194)), dark)
+    kit.paint("Detail", mk.cylinder(0.003, 0.04, 6), base @ place((0.0, 0.0, 0.266)), dark, "M_Gloss")
+    kit.paint("Detail", mk.lathe([(0.0, -0.009), (0.007, -0.006), (0.009, 0.0), (0.007, 0.006), (0.0, 0.009)], 10), base @ place((0.0, 0.0, 0.292)), red, "M_Gloss")
+
+
+def _pot_plant(kit: Kit, cubby: Matrix) -> None:
+    rng = random.Random(97)
+    pot = cubby @ place((0.0, -0.03, 0.0))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.05, 0.0), (0.068, 0.10), (0.073, 0.10), (0.073, 0.118), (0.058, 0.118), (0.0, 0.108)], 14), pot, (0.62, 0.33, 0.20))
+    kit.paint("Detail", mk.cylinder(0.085, 0.008, 16), pot @ place((0.0, 0.0, -0.004 + 0.008)), (0.50, 0.26, 0.16))
+    for i in range(9):
+        angle = i * 360.0 / 9.0 + rng.uniform(-14.0, 14.0)
+        lean = rng.uniform(16.0, 58.0)
+        leaf = mk.lathe([(0.0, 0.0), (0.016, 0.04), (0.02, 0.09), (0.012, 0.14), (0.0, 0.17)], 6)
+        bmesh.ops.scale(leaf, vec=Vector((1.0, 0.35, rng.uniform(0.8, 1.15))), verts=leaf.verts)
+        kit.paint("Detail", leaf, pot @ place((0.0, 0.0, 0.10), rot_z_deg=angle, rot_y_deg=lean), (0.20, rng.uniform(0.40, 0.52), 0.22))
+
+
+def _hourglass_and_dice(kit: Kit, cubby: Matrix) -> None:
+    wood, glass = (0.42, 0.26, 0.14), (0.78, 0.86, 0.86)
+    glass_base = cubby @ place((-0.07, -0.02, 0.0))
+    for z in (0.005, 0.135):
+        kit.paint("Detail", mk.cylinder(0.04, 0.01, 16, 0.002), glass_base @ place((0.0, 0.0, z)), wood, "M_Gloss")
+    kit.paint("Detail", mk.lathe([(0.0, 0.010), (0.028, 0.014), (0.030, 0.034), (0.006, 0.068), (0.004, 0.070), (0.006, 0.072),
+                                  (0.030, 0.106), (0.028, 0.126), (0.0, 0.130)], 14), glass_base, glass, "M_Gloss")
+    kit.paint("Detail", mk.lathe([(0.0, 0.011), (0.026, 0.014), (0.027, 0.03), (0.014, 0.046), (0.0, 0.052)], 12), glass_base, (0.86, 0.66, 0.34))
+    for k in range(3):
+        a = math.radians(90.0 + 120.0 * k)
+        kit.paint("Detail", mk.cylinder(0.003, 0.13, 6), glass_base @ place((0.034 * math.cos(a), 0.034 * math.sin(a), 0.07)), wood, "M_Gloss")
+    dice = [((0.06, -0.09, 0.011), 14.0, (0.90, 0.88, 0.80)), ((0.095, -0.06, 0.011), -31.0, (0.72, 0.20, 0.17)),
+            ((0.075, -0.074, 0.033), 52.0, (0.90, 0.88, 0.80)), ((0.13, -0.10, 0.011), 5.0, (0.12, 0.30, 0.52))]
+    for position, turn, color in dice:
+        kit.paint("Detail", mk.box(0.022, 0.022, 0.022, 0.004, 2), cubby @ place(position, rot_z_deg=turn), color, "M_Gloss")
+
+
+def _dominoes(kit: Kit, cubby: Matrix) -> None:
+    """Dominoes: a wooden box with a row of tiles standing in it and three tiles laid out in front."""
+    wood, ivory, pip = (0.42, 0.26, 0.14), (0.90, 0.87, 0.78), (0.10, 0.10, 0.11)
+    case = cubby @ place((-0.02, 0.03, 0.0), rot_z_deg=5.0)
+    kit.paint("Detail", mk.box(0.22, 0.075, 0.008, 0.002, 1), case @ place((0.0, 0.0, 0.004)), wood)
+    for y in (-0.034, 0.034):
+        kit.paint("Detail", mk.box(0.22, 0.007, 0.034, 0.002, 1), case @ place((0.0, y, 0.021)), wood)
+    for x in (-0.1065, 0.1065):
+        kit.paint("Detail", mk.box(0.007, 0.075, 0.034, 0.002, 1), case @ place((x, 0.0, 0.021)), wood)
+    for i in range(14):
+        tilt = -8.0 if i > 10 else 0.0
+        tile = case @ place((-0.094 + i * 0.0125, 0.0, 0.008), rot_y_deg=tilt)
+        kit.paint("Detail", mk.box(0.0095, 0.05, 0.026, 0.0015, 1), tile @ place((0.0, 0.0, 0.013)), ivory, "M_Gloss")
+    spots = {1: [(0, 0)], 2: [(-1, -1), (1, 1)], 3: [(-1, -1), (0, 0), (1, 1)], 4: [(-1, -1), (1, -1), (-1, 1), (1, 1)],
+             5: [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)], 6: [(-1, -1), (-1, 0), (-1, 1), (1, -1), (1, 0), (1, 1)]}
+    laid = [((-0.10, -0.115), 0.0, (6, 4)), ((-0.046, -0.115), 0.0, (4, 2)), ((-0.006, -0.128), 90.0, (2, 2))]
+    for (x, y), turn, halves in laid:
+        tile = cubby @ place((x, y, 0.0), rot_z_deg=turn)
+        kit.paint("Detail", mk.box(0.05, 0.026, 0.0095, 0.0015, 1), tile @ place((0.0, 0.0, 0.00475)), ivory, "M_Gloss")
+        kit.paint("Detail", mk.box(0.0012, 0.022, 0.0008, 0.0), tile @ place((0.0, 0.0, 0.0098)), pip)
+        for half, count in zip((-1.0, 1.0), halves):
+            for px, py in spots[count]:
+                kit.paint("Detail", mk.cylinder(0.0021, 0.0008, 8), tile @ place((half * 0.0125 + px * 0.0065, py * 0.0068, 0.0098)), pip)
+
+
+def _pencils_and_pads(kit: Kit, cubby: Matrix) -> None:
+    """What a card evening needs: a mug of pencils and spare score pads."""
+    rng = random.Random(53)
+    mug = cubby @ place((-0.09, -0.01, 0.0))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.036, 0.0), (0.04, 0.095), (0.035, 0.095), (0.033, 0.008), (0.0, 0.008)], 16), mug, L.PETROL, "M_Gloss")
+    kit.paint("Detail", mk.tube([(0.038, 0.0, 0.075), (0.062, 0.0, 0.066), (0.064, 0.0, 0.036), (0.04, 0.0, 0.024)], 0.005, 6), mug, L.PETROL, "M_Gloss")
+    for i, color in enumerate(((0.80, 0.22, 0.18), (0.93, 0.80, 0.25), (0.20, 0.55, 0.32), (0.18, 0.32, 0.62), (0.93, 0.80, 0.25))):
+        angle, lean = i * 72.0 + rng.uniform(-20.0, 20.0), rng.uniform(7.0, 13.0)
+        pencil = mug @ place((0.0, 0.0, 0.012), rot_z_deg=angle, rot_y_deg=lean)
+        kit.paint("Detail", mk.cylinder(0.0036, 0.14, 6), pencil @ place((0.0, 0.0, 0.07)), color, "M_Gloss")
+        kit.paint("Detail", mk.cylinder(0.0036, 0.014, 6, radius_top=0.0006), pencil @ place((0.0, 0.0, 0.147)), (0.86, 0.72, 0.52))
+    z = 0.0
+    for turn, sheets in ((6.0, 0.016), (-9.0, 0.012)):
+        pad = cubby @ place((0.075, -0.045, z), rot_z_deg=turn)
+        kit.paint("Detail", mk.box(0.105, 0.148, sheets, 0.002, 1), pad @ place((0.0, 0.0, sheets * 0.5)), (0.93, 0.90, 0.82))
+        kit.paint("Detail", mk.box(0.105, 0.016, sheets + 0.001, 0.002, 1), pad @ place((0.0, 0.066, sheets * 0.5)), (0.66, 0.12, 0.11))
+        z += sheets
+    kit.paint("Detail", mk.cylinder(0.0036, 0.15, 6), cubby @ place((0.07, -0.05, z + 0.0036), rot_x_deg=90.0, rot_z_deg=-38.0), (0.80, 0.22, 0.18), "M_Gloss")
+
+
+def _meeples_and_tin(kit: Kit, cubby: Matrix) -> None:
+    """A biscuit tin for game pieces, its lid beside it, and a few wooden figures that got out."""
+    tin = cubby @ place((-0.05, 0.02, 0.0))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.09, 0.0), (0.09, 0.07), (0.084, 0.07), (0.084, 0.008), (0.0, 0.008)], 20), tin, (0.72, 0.20, 0.17), "M_Gloss")
+    kit.paint("Detail", mk.cylinder(0.0905, 0.016, 20), tin @ place((0.0, 0.0, 0.034)), L.CREAM, "M_Gloss")
+    kit.paint("Detail", mk.cylinder(0.093, 0.016, 20, 0.003), cubby @ place((0.13, 0.07, 0.03), rot_x_deg=74.0, rot_z_deg=-20.0), (0.72, 0.20, 0.17), "M_Gloss")
+    outline = [(-0.012, 0.0), (-0.004, 0.0), (0.0, 0.007), (0.004, 0.0), (0.012, 0.0), (0.007, 0.013), (0.014, 0.016), (0.014, 0.021),
+               (0.005, 0.021), (0.006, 0.027), (0.003, 0.031), (-0.003, 0.031), (-0.006, 0.027), (-0.005, 0.021), (-0.014, 0.021),
+               (-0.014, 0.016), (-0.007, 0.013)]
+    standing = [((0.05, -0.10), 80.0, (0.80, 0.22, 0.18)), ((0.09, -0.085), 105.0, (0.18, 0.32, 0.62)), ((0.125, -0.11), 62.0, (0.93, 0.80, 0.25)),
+                ((0.01, -0.12), 96.0, (0.20, 0.55, 0.32))]
+    for (x, y), turn, color in standing:
+        kit.paint("Detail", mk.prism(outline, 0.011), cubby @ place((x, y, 0.0), rot_z_deg=turn), color)
+    kit.paint("Detail", mk.prism(outline, 0.011), cubby @ place((0.16, -0.075, 0.0055), rot_y_deg=90.0, rot_z_deg=25.0), (0.80, 0.22, 0.18))
+    for i, color in enumerate(((0.18, 0.32, 0.62), (0.93, 0.80, 0.25), (0.20, 0.55, 0.32))):
+        kit.paint("Detail", mk.prism(outline, 0.011), tin @ place((-0.03 + 0.03 * i, 0.01 * (i - 1), 0.046), rot_z_deg=40.0 * i, rot_x_deg=20.0), color)
+
+
+def _basket(kit: Kit, cubby: Matrix, color: Color, cloth: bool) -> None:
+    """Storage basket that fills a bottom compartment: wicker with woven bands, or felt."""
+    w, d, h = 0.40, 0.31, 0.25
+    base = cubby @ place((0.0, -0.012, 0.0))
+    body = mk.box(w, d, h, 0.02, 3)
+    if cloth:
+        kit.fabric("Detail", body, base @ place((0.0, 0.0, h * 0.5)), color)
+        kit.fabric("Detail", mk.box(w + 0.006, d + 0.006, 0.05, 0.012, 2), base @ place((0.0, 0.0, h - 0.02)), shade(color, 1.18))
+    else:
+        kit.paint("Detail", body, base @ place((0.0, 0.0, h * 0.5)), color)
+        for z in (0.05, 0.11, 0.17):
+            kit.paint("Detail", mk.box(w + 0.006, d + 0.006, 0.014, 0.006, 2), base @ place((0.0, 0.0, z)), shade(color, 0.82))
+        kit.paint("Detail", mk.box(w + 0.01, d + 0.01, 0.022, 0.008, 2), base @ place((0.0, 0.0, h - 0.011)), shade(color, 1.12))
+    kit.paint("Detail", mk.box(0.11, 0.004, 0.032, 0.012, 3), base @ place((0.0, -d * 0.5 - 0.004, h - 0.06)), (0.07, 0.06, 0.05))
+
+
+def _blankets(kit: Kit, cubby: Matrix, colors: Sequence[Color]) -> None:
+    z = 0.0
+    for i, color in enumerate(colors):
+        thick = 0.062 - 0.006 * i
+        kit.fabric("Detail", mk.box(0.37 - 0.02 * i, 0.29, thick, 0.022, 3), cubby @ place((0.006 * (i - 1), -0.015, z + thick * 0.5), rot_z_deg=2.5 * (i - 1)), color)
+        z += thick - 0.004
+
+
+def _spare_deck(kit: Kit, cubby: Matrix) -> None:
+    # The clubhouse card game stands alone, face out, where the eye lands first.
+    # The box itself is a loose prop (`props.py`); only the spare deck beside it is fixed.
+    kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), cubby @ place((0.14, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
+    kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), cubby @ place((0.14, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
 
 
 def shelf_cubby_matrix(row: int, col: int) -> Matrix:
@@ -359,7 +530,8 @@ def shelf_cubby_matrix(row: int, col: int) -> Matrix:
 
 
 def build_shelf_unit(kit: Kit) -> None:
-    """The games shelf on the north wall: a grid of compartments full of board game boxes."""
+    """The games shelf on the north wall. Every compartment is set by hand: twelve games, each with its
+    own cover, and the things a games corner collects. Rows count from the floor, columns from the left."""
     s = L.SHELF
     w, d, h = s["width"], s["depth"], s["height"]
     cols, rows = s["columns"], s["rows"]
@@ -376,16 +548,44 @@ def build_shelf_unit(kit: Kit) -> None:
     for r in range(rows + 1):
         z = plinth + board * 0.5 + r * (inner_h + board)
         kit.wood("Furniture", (w - 2.0 * board, d - 0.016, board), base @ place((0.0, -d * 0.5 - 0.008, z)), color=L.WOOD_TINT_FURNITURE, bevel=0.004)
-    # Mostly flat stacks: wide boxes lying on each other are what tells board games from books.
-    styles = ["stack", "stack", "stack", "mixed", "mixed", "display", "display", "row"]
-    for r in range(rows):
-        for c in range(cols):
-            style = "card_game" if (r, c) == tuple(s["card_game_cell"]) else kit.rng.choice(styles)
-            _fill_cubby(kit, shelf_cubby_matrix(r, c), inner_w, d - 0.016, inner_h, style)
-    # On top: two big boxes, a cup and a dice tower of three cubes.
+
+    wicker, felt = (0.56, 0.40, 0.22), (0.42, 0.44, 0.45)
+    left = -inner_w * 0.5 + 0.012
+    contents = {
+        # Top row, at eye level.
+        (3, 0): lambda m: _games_lying(kit, m, (0, 6), (3.0, -4.0)),
+        (3, 1): lambda m: _tin_robot(kit, m),
+        (3, 2): lambda m: _game_displayed(kit, m, 0.0, 1),
+        (3, 3): lambda m: _games_upright(kit, m, left, (8, 9)),
+        (3, 4): lambda m: _pot_plant(kit, m),
+        (2, 0): lambda m: _game_displayed(kit, m, -0.02, 2),
+        (2, 1): lambda m: _chess_set(kit, m),
+        (2, 2): lambda m: _spare_deck(kit, m),
+        (2, 3): lambda m: _games_lying(kit, m, (4, 5), (-3.0, 5.0)),
+        (2, 4): lambda m: _hourglass_and_dice(kit, m),
+        (1, 0): lambda m: _games_upright(kit, m, left, (3, 10, 11), lean_last_deg=9.0),
+        (1, 1): lambda m: _dominoes(kit, m),
+        (1, 2): lambda m: _games_lying(kit, m, (7,), (-2.0,)),
+        (1, 3): lambda m: _pencils_and_pads(kit, m),
+        (1, 4): lambda m: _meeples_and_tin(kit, m),
+        # Bottom row: storage.
+        (0, 0): lambda m: _basket(kit, m, wicker, False),
+        (0, 1): lambda m: _blankets(kit, m, (L.MUSTARD, L.PETROL, L.CREAM)),
+        (0, 2): lambda m: _basket(kit, m, felt, True),
+        (0, 3): lambda m: _basket(kit, m, wicker, False),
+        (0, 4): lambda m: _blankets(kit, m, (L.COUCH_CUSHION, L.CREAM)),
+    }
+    assert tuple(s["card_game_cell"]) == (2, 2), "the card game's compartment moved: update the shelf contents"
+    for (r, c), fill in contents.items():
+        fill(shelf_cubby_matrix(r, c))
+    # The upright games in the top row are held by a wooden bookend.
+    end = shelf_cubby_matrix(3, 3) @ place((left + 2.0 * (L.GAME_BOX[2] + 0.002) + 0.02, -0.03, 0.0))
+    kit.wood("Detail", (0.04, 0.12, 0.012), end @ place((0.04, 0.0, 0.006)), color=L.WOOD_TINT_DARK, bevel=0.002)
+    kit.wood("Detail", (0.012, 0.12, 0.14), end @ place((0.0, 0.0, 0.07)), color=L.WOOD_TINT_DARK, bevel=0.002)
+
+    # On top: the jigsaw nobody finished, the club's cup and a tower of three dice.
     top = base @ place((0.0, -d * 0.5, h))
-    _flat_box(kit, top @ place((-0.78, 0.0, 0.045), rot_z_deg=4.0), (0.42, 0.30, 0.09), L.BOX_PALETTE[4])
-    _flat_box(kit, top @ place((-0.76, 0.0, 0.125), rot_z_deg=-5.0), (0.36, 0.28, 0.07), L.BOX_PALETTE[1])
+    _game_box(kit, top @ place((-0.74, 0.0, 0.0), rot_z_deg=7.0), "puzzle", (0.86, 0.80, 0.66), (0.34, 0.30, 0.055))
     cup = mk.lathe([(0.0, 0.0), (0.045, 0.0), (0.05, 0.012), (0.018, 0.03), (0.016, 0.07), (0.05, 0.10), (0.065, 0.17), (0.058, 0.175), (0.0, 0.14)], 16)
     kit.paint("Detail", cup, top @ place((0.88, 0.0, 0.0)), (0.86, 0.66, 0.22), "M_Gloss")
     for i, color in enumerate(((0.90, 0.88, 0.80), (0.80, 0.22, 0.18), (0.18, 0.32, 0.62))):
@@ -405,6 +605,35 @@ def _crt(kit: Kit, matrix: Matrix, scale: float, rect: str, color: Color) -> Dic
     corners = [(-sw * 0.5, y, zc - sh * 0.5), (sw * 0.5, y, zc - sh * 0.5), (sw * 0.5, y, zc + sh * 0.5), (-sw * 0.5, y, zc + sh * 0.5)]
     kit.add("Emissive", atlas_quad(rect, corners), matrix, "M_Screen", smooth=False)
     return {"position": tuple(matrix @ Vector((0.0, y - 0.25, zc)))}
+
+
+def _desk_shelf_things(kit: Kit, top: Matrix) -> None:
+    """What stands on the wall shelf above the computers (local origin = middle of the board's top, front at -Y)."""
+    thick, depth, height = 0.062, 0.25, 0.30
+    x = -0.52
+    for i, color in enumerate((L.PETROL, L.MUSTARD, (0.62, 0.22, 0.17), (0.22, 0.23, 0.26))):
+        lean = 10.0 if i == 3 else 0.0
+        x += height * math.sin(math.radians(lean))
+        binder = top @ place((x, 0.0, 0.0), rot_y_deg=-lean) @ place((thick * 0.5, 0.0, 0.0))
+        kit.paint("Detail", mk.box(thick, depth, height, 0.004, 1), binder @ place((0.0, 0.0, height * 0.5)), color)
+        front = -depth * 0.5 - 0.0008
+        kit.paint("Detail", mk.box(thick * 0.62, 0.002, height * 0.26, 0.0), binder @ place((0.0, front, height * 0.66)), L.CREAM)
+        kit.paint("Detail", mk.cylinder(0.011, 0.003, 12), binder @ place((0.0, front, height * 0.20), rot_x_deg=90.0), (0.07, 0.07, 0.08))
+        x += thick + 0.003
+    # A pile of floppy disks; the top one shows its label and shutter.
+    disks = ((0.13, 0.14, 0.16), (0.16, 0.26, 0.48), (0.13, 0.14, 0.16), (0.60, 0.18, 0.15), (0.13, 0.14, 0.16))
+    for i, color in enumerate(disks):
+        disk = top @ place((0.10, -0.03, 0.0033 * i), rot_z_deg=(-7.0, 5.0, -2.0, 9.0, -4.0)[i])
+        kit.paint("Detail", mk.box(0.090, 0.094, 0.0033, 0.0008, 1), disk @ place((0.0, 0.0, 0.00165)), color)
+        if i == len(disks) - 1:
+            kit.paint("Detail", mk.box(0.070, 0.050, 0.0006, 0.0), disk @ place((0.0, 0.019, 0.0036)), L.CREAM)
+            kit.paint("Detail", mk.box(0.046, 0.030, 0.0008, 0.0), disk @ place((0.008, -0.031, 0.0037)), (0.62, 0.63, 0.66), "M_Gloss")
+    # A cactus that survives the heat of two monitors.
+    pot = top @ place((0.38, -0.02, 0.0))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.034, 0.0), (0.046, 0.065), (0.05, 0.065), (0.05, 0.078), (0.04, 0.078), (0.0, 0.07)], 12), pot, (0.62, 0.33, 0.20))
+    kit.paint("Detail", mk.lathe([(0.0, 0.065), (0.03, 0.075), (0.036, 0.11), (0.033, 0.15), (0.02, 0.175), (0.0, 0.182)], 10), pot, (0.24, 0.44, 0.26))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.014, 0.008), (0.016, 0.03), (0.01, 0.045), (0.0, 0.05)], 8),
+              pot @ place((0.028, 0.0, 0.12), rot_y_deg=48.0), (0.26, 0.48, 0.28))
 
 
 def build_desk(kit: Kit) -> List[Dict[str, Any]]:
@@ -428,12 +657,12 @@ def build_desk(kit: Kit) -> List[Dict[str, Any]]:
     kit.paint("Detail", mk.box(0.27, 0.20, 0.055, 0.012), top @ place((0.36, -0.50, 0.03), rot_z_deg=4.0), (0.16, 0.16, 0.18), "M_Gloss")
     kit.paint("Detail", mk.box(0.11, 0.07, 0.012, 0.003), top @ place((0.36, -0.50, 0.061), rot_z_deg=4.0), (0.62, 0.16, 0.14), "M_Gloss")
 
-    # Wall shelf above the desk with a few boxes and a small cup.
+    # Wall shelf above the desk.
     shelf = wall_matrix("west", dsk["center_y"], 1.50)
     kit.wood("Furniture", (1.20, 0.30, 0.028), shelf @ place((0.0, -0.15, 0.0)), color=L.WOOD_TINT_FURNITURE, bevel=0.006)
     for sx in (-0.45, 0.45):
         kit.wood("Furniture", (0.028, 0.24, 0.14), shelf @ place((sx, -0.12, -0.084)), color=L.WOOD_TINT_DARK, bevel=0.004)
-    _fill_cubby(kit, shelf @ place((-0.05, -0.15, 0.014)), 1.00, 0.33, 0.34, "row")
+    _desk_shelf_things(kit, shelf @ place((0.0, -0.15, 0.014)))
     return screens
 
 
@@ -541,23 +770,8 @@ def build_stove(kit: Kit) -> None:
     win_w, win_h, win_z, win_y = 0.23, 0.17, 0.435, front - 0.0195
     glow = [(-win_w * 0.5, win_y, win_z - win_h * 0.5), (win_w * 0.5, win_y, win_z - win_h * 0.5),
             (win_w * 0.5, win_y, win_z + win_h * 0.5), (-win_w * 0.5, win_y, win_z + win_h * 0.5)]
-    embers = kit.add("Emissive", mk.quad(glow, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]), base, "M_EmitFire", (0.55, 0.10, 0.02), smooth=False).data
-    hot, cool = mk.linear_color((1.0, 0.42, 0.08)), mk.linear_color((0.30, 0.04, 0.01))
-    colors = embers.color_attributes[mk.COLOR_NAME].data
-    for loop in embers.loops:
-        colors[loop.index].color = hot if embers.vertices[loop.vertex_index].co.z < win_z else cool
-    for i in range(6):
-        cx = -win_w * 0.5 + win_w * (i + 0.5) / 6.0 + kit.rng.uniform(-0.008, 0.008)
-        tip = win_z - win_h * 0.5 + win_h * kit.rng.uniform(0.55, 0.95)
-        half = kit.rng.uniform(0.016, 0.026)
-        flame = mk.quad([(cx - half, win_y - 0.001, win_z - win_h * 0.5), (cx + half, win_y - 0.001, win_z - win_h * 0.5),
-                         (cx + half * 0.25, win_y - 0.001, tip), (cx - half * 0.3, win_y - 0.001, tip * 0.98 + 0.004)],
-                        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
-        mesh = kit.add("Emissive", flame, base, "M_EmitFire", (1.0, 0.8, 0.4), smooth=False).data
-        low, high = mk.linear_color((1.0, 0.86, 0.50)), mk.linear_color((1.0, 0.36, 0.06))
-        fcolors = mesh.color_attributes[mk.COLOR_NAME].data
-        for loop in mesh.loops:
-            fcolors[loop.index].color = low if mesh.vertices[loop.vertex_index].co.z < win_z - win_h * 0.3 else high
+    # The fire is drawn by a shader in Godot (`room_fire.gdshader`): one quad, u across, v up.
+    kit.add("Emissive", mk.quad(glow, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]), base, "M_EmitFire", smooth=False)
     for sx in (-0.04, 0.04):
         kit.paint("Detail", mk.box(0.008, 0.008, win_h, 0.0), base @ place((sx, win_y - 0.006, win_z)), iron, "M_Iron")
     # Kettle on the top plate.

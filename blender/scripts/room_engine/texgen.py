@@ -422,6 +422,8 @@ class RugSpec:
     cream: Color = (0.76, 0.68, 0.53)
     navy: Color = (0.125, 0.17, 0.27)
     mustard: Color = (0.70, 0.52, 0.21)
+    oat: Color = (0.60, 0.52, 0.40)             # undyed wool, the ground of the rug under the table
+    rust: Color = (0.55, 0.25, 0.16)
     normal_strength: float = 2.2
 
 
@@ -433,41 +435,29 @@ def _yarn(rng: np.random.Generator, size: int, pitch_px: float) -> np.ndarray:
     return np.clip(0.75 * bumps + 0.25 + 0.08 * spectral_noise(rng, size, size, 40.0, 300.0, 0.5), 0.0, 1.0)
 
 
-def rug_round(spec: RugSpec) -> WoodMaps:
-    """Round woven rug that fills the image circle: medallion, diamond ring, toothed border."""
+def rug_woven(spec: RugSpec) -> WoodMaps:
+    """Rectangular flat-woven wool rug: a plain heathered ground and a group of stripes at each short end.
+
+    `u` runs along the rug, so every image column is one pass of the weft and gets its own shade.
+    """
     n = spec.size
-    rng = np.random.default_rng(spec.seed)
+    rng = np.random.default_rng(spec.seed + 2)
     u, v = _unit_grid(n)
-    cx, cy = u - 0.5, v - 0.5
-    r = np.sqrt(cx * cx + cy * cy) / 0.5
-    theta = np.arctan2(cy, cx)
-    edge = 1.5 / n * 2.0
+    end = np.minimum(u, 1.0 - u)                # distance from the nearer short end
+    side = np.minimum(v, 1.0 - v)               # distance from the nearer long side
+    edge = 1.2 / n
 
-    def band(r0: float, r1: float) -> np.ndarray:
-        return smoothstep(r0 - edge, r0 + edge, r) * (1.0 - smoothstep(r1 - edge, r1 + edge, r))
+    def band(a: float, b: float) -> np.ndarray:
+        return smoothstep(a - edge, a + edge, end) * (1.0 - smoothstep(b - edge, b + edge, end))
 
-    def paint(albedo: np.ndarray, color: Color, mask: np.ndarray) -> np.ndarray:
-        return mix(albedo, color_field(color, (n, n)), np.clip(mask, 0.0, 1.0)[..., None])
-
-    albedo = color_field(spec.red, (n, n))
-    star = 1.0 - smoothstep(-edge, edge, r - 0.17 * (1.0 + 0.36 * np.cos(8.0 * theta)))
-    albedo = paint(albedo, spec.cream, star)
-    albedo = paint(albedo, spec.navy, band(0.0, 0.075))
-    albedo = paint(albedo, spec.cream, band(0.305, 0.33))
-    albedo = paint(albedo, spec.navy, band(0.33, 0.345))
-    turn = (theta / (2.0 * np.pi) * 16.0) % 1.0 - 0.5
-    dd = np.abs(turn) / 0.30 + np.abs(r - 0.535) / 0.105
-    albedo = paint(albedo, spec.cream, 1.0 - smoothstep(0.94, 1.0, dd))
-    albedo = paint(albedo, spec.navy, 1.0 - smoothstep(0.48, 0.54, dd))
-    albedo = paint(albedo, spec.mustard, band(0.715, 0.755))
-    albedo = paint(albedo, spec.cream, band(0.755, 0.90))
-    tooth = np.abs((theta / (2.0 * np.pi) * 40.0) % 1.0 - 0.5) * 2.0
-    albedo = paint(albedo, spec.red, band(0.755, 0.90) * smoothstep(-0.04, 0.04, tooth - (r - 0.765) / 0.125))
-    albedo = paint(albedo, spec.navy, smoothstep(0.90 - edge, 0.90 + edge, r))
-    albedo = paint(albedo, spec.mustard, band(0.955, 0.972))
-
+    weft = np.convolve(rng.normal(0.0, 1.0, n + 4), np.ones(5) / 5.0, mode="valid")
+    blotch = spectral_noise(rng, n, n, 1.0, 5.0, 1.5)
+    albedo = color_field(spec.oat, (n, n)) * (1.0 + 0.055 * weft[None, :] + 0.035 * blotch)[..., None]
+    for color, a, b in ((spec.rust, 0.036, 0.074), (spec.navy, 0.084, 0.092), (spec.rust, 0.102, 0.109), (spec.navy, -1.0, 0.008)):
+        albedo = mix(albedo, color_field(color, (n, n)) * (1.0 + 0.04 * weft[None, :])[..., None], band(a, b)[..., None])
+    albedo = albedo * (1.0 - 0.16 * (1.0 - smoothstep(0.004, 0.012, side)))[..., None]      # bound long edges
     yarn = _yarn(rng, n, 4.0)
-    shade_ = 0.86 + 0.14 * yarn + 0.05 * spectral_noise(rng, n, n, 2.0, 10.0, 1.2)
+    shade_ = 0.86 + 0.14 * yarn
     return _plain_maps(albedo * shade_[..., None], yarn, np.full((n, n), 0.95))
 
 

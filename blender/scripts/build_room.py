@@ -55,7 +55,7 @@ def build_textures(tex_dir: str) -> List[str]:
     paths += texgen.save_maps(texgen.table_top(TABLE_TEXTURE), os.path.join(tex_dir, "table"), TABLE_TEXTURE.normal_strength, wrap=False)
     paper, rug = texgen.WallpaperSpec(), texgen.RugSpec()
     paths += texgen.save_maps(texgen.wallpaper(paper), os.path.join(tex_dir, "wallpaper"), paper.normal_strength)
-    paths += texgen.save_maps(texgen.rug_round(rug), os.path.join(tex_dir, "rug"), rug.normal_strength, wrap=False)
+    paths += texgen.save_maps(texgen.rug_woven(rug), os.path.join(tex_dir, "rug"), rug.normal_strength, wrap=False)
     paths += texgen.save_maps(texgen.rug_runner(rug), os.path.join(tex_dir, "runner"), rug.normal_strength, wrap=False)
     paths += texgen.save_maps(texgen.fabric(), os.path.join(tex_dir, "fabric"), 1.6)
     return paths

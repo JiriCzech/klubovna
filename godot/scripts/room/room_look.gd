@@ -22,14 +22,14 @@ const LIT: Dictionary[String, Dictionary] = {
 }
 
 ## Unlit materials (shader `room_unlit`): energy, optional texture, `key` = follows the pendant lamp,
-## `fire` = follows the stove fire.
+## `fire` = follows the stove fire, `flames` = drawn by the fire shader (`room_fire`).
 const UNLIT: Dictionary[String, Dictionary] = {
 	"M_EmitNeon": {"energy": 3.4},
 	"M_EmitBulb": {"energy": 5.0},
 	"M_EmitKey": {"energy": 1.5, "key": true},
 	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
 	"M_EmitShade": {"energy": 1.25},
-	"M_EmitFire": {"energy": 3.2, "fire": true},
+	"M_EmitFire": {"energy": 0.95, "fire": true, "flames": true},
 	"M_Backdrop": {"energy": 0.6, "texture": "atlas.png"},
 	"M_Wire": {"energy": 1.0},
 }

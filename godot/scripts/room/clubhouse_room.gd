@@ -18,6 +18,7 @@ extends Node3D
 const ASSET_DIR: String = "res://assets/room/"
 const LIT_SHADER: Shader = preload("res://shaders/room_lit.gdshader")
 const UNLIT_SHADER: Shader = preload("res://shaders/room_unlit.gdshader")
+const FIRE_SHADER: Shader = preload("res://shaders/room_fire.gdshader")
 const LAYER_STATIC: int = 1
 const LAYER_DYNAMIC: int = 2
 ## Physics layers shared by the room, the props and the player.
@@ -41,6 +42,8 @@ var _key_energy: float = 0.0
 var _lamp_level: float = 1.0
 var _fire_light: OmniLight3D = null
 var _fire_emitters: Dictionary[ShaderMaterial, float] = {}
+## Materials that draw the flames themselves: they get the fire level and the fire's clock.
+var _flame_materials: Array[ShaderMaterial] = []
 var _fire_energy: float = 0.0
 var _fire_level: float = 1.0
 var _fire_time: float = 0.0
@@ -95,6 +98,8 @@ func _process(delta: float) -> void:
 	if _fire_level <= 0.0 or not fire_flicker_enabled:
 		return
 	_fire_time += delta
+	for mat: ShaderMaterial in _flame_materials:
+		mat.set_shader_parameter(&"fire_time", _fire_time)
 	var wander: float = 0.55 * sin(_fire_time * 9.7) + 0.30 * sin(_fire_time * 23.3 + 1.7) + 0.15 * sin(_fire_time * 41.0 + 0.4)
 	_apply_fire(_fire_level * (1.0 + RoomLook.FIRE_FLICKER * wander))
 
@@ -267,6 +272,14 @@ func set_fire_level(level: float) -> void:
 	_apply_fire(_fire_level)
 
 
+## Sets the fire's own clock (seconds). The flames are a function of this time, so a test can step
+## them with the flicker off.
+func set_fire_clock(seconds: float) -> void:
+	_fire_time = seconds
+	for mat: ShaderMaterial in _flame_materials:
+		mat.set_shader_parameter(&"fire_time", _fire_time)
+
+
 func _apply_fire(brightness: float) -> void:
 	if _fire_light != null:
 		_fire_light.light_energy = _fire_energy * brightness * RoomLook.FILL_LIGHT_SCALE
@@ -275,6 +288,8 @@ func _apply_fire(brightness: float) -> void:
 		mat.set_shader_parameter(&"fire_energy", RoomLook.FIRE_LIGHTMAP_ENERGY * brightness)
 	for mat: ShaderMaterial in _fire_emitters:
 		mat.set_shader_parameter(&"energy", _fire_emitters[mat] * brightness)
+	for mat: ShaderMaterial in _flame_materials:
+		mat.set_shader_parameter(&"level", _fire_level)
 
 
 func set_fill_lights_enabled(enabled: bool) -> void:
@@ -335,7 +350,9 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 		return mat
 	if RoomLook.UNLIT.has(mat_name):
 		var cfg: Dictionary = RoomLook.UNLIT[mat_name]
-		mat.shader = UNLIT_SHADER
+		mat.shader = FIRE_SHADER if cfg.get("flames", false) else UNLIT_SHADER
+		if cfg.get("flames", false):
+			_flame_materials.append(mat)
 		if cfg.has("texture"):
 			mat.set_shader_parameter(&"tex", _texture(cfg["texture"]))
 		mat.set_shader_parameter(&"energy", float(cfg["energy"]))

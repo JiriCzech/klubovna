@@ -74,11 +74,6 @@ CREAM: Color = (0.86, 0.80, 0.66)
 CURTAIN: Color = (0.74, 0.50, 0.17)
 IRON: Color = (0.075, 0.075, 0.085)
 
-BOX_PALETTE: List[Color] = [
-    (0.80, 0.22, 0.18), (0.92, 0.60, 0.12), (0.93, 0.80, 0.25), (0.20, 0.55, 0.32), (0.12, 0.50, 0.58),
-    (0.18, 0.32, 0.62), (0.48, 0.28, 0.60), (0.85, 0.42, 0.58), (0.90, 0.88, 0.80), (0.16, 0.17, 0.20),
-]
-
 # --- Fairy lights -----------------------------------------------------------------------------
 FAIRY_Z = 2.42
 FAIRY_INSET = 0.11
@@ -92,13 +87,26 @@ FAIRY_BAKE_POWER_W = 1.3
 ATLAS_SIZE = 2048
 POSTER_CELL = (512, 704)
 ATLAS_RECTS: Dict[str, Tuple[int, int, int, int]] = {     # x, y, w, h
-    **{"poster_%d" % i: ((i % 4) * 512, (i // 4) * 704, 512, 704) for i in range(8)},
+    **{"poster_%d" % i: ((i % 4) * 512, (i // 4) * 704, 512, 704) for i in (0, 1, 2, 4, 5, 7)},
+    # Board game covers fill the cells of the two posters nobody hangs up (3 and 6): 2 x 3 covers each.
+    **{"game_%d" % i: (1536 + (i % 2) * 256, (i // 2) * 232, 256, 232) for i in range(6)},
+    **{"game_%d" % i: (1024 + (i % 2) * 256, 704 + ((i - 6) // 2) * 232, 256, 232) for i in range(6, 12)},
+    "chess": (0, 1648, 256, 256),
+    "puzzle": (256, 1648, 256, 232),
     "crt_a": (0, 1408, 320, 240),
     "crt_b": (320, 1408, 320, 240),
     "arcade_screen": (640, 1408, 384, 512),
     "arcade_marquee": (1024, 1408, 512, 128),
     "night": (1024, 1536, 1024, 512),
 }
+
+# Board game boxes: cover cell (w, h) in pixels, the rows at its bottom that hold the title, and the box in metres.
+GAME_TITLE_BAND = 48
+GAME_BOX = (0.30, 0.272, 0.066)
+GAME_SIDES: List[Color] = [                 # colour of the box sides, one per cover
+    (0.10, 0.13, 0.27), (0.23, 0.17, 0.35), (0.14, 0.52, 0.53), (0.80, 0.58, 0.18), (0.72, 0.20, 0.17), (0.22, 0.50, 0.30),
+    (0.10, 0.13, 0.27), (0.14, 0.52, 0.53), (0.14, 0.50, 0.52), (0.80, 0.58, 0.18), (0.86, 0.80, 0.66), (0.86, 0.36, 0.52),
+]
 
 # Framed posters: wall, position along the wall (x for north/south, y for east/west), centre height, width, tilt.
 POSTER_ASPECT = POSTER_CELL[1] / POSTER_CELL[0]
@@ -130,7 +138,8 @@ DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02}                        
 # beyond the window edge.
 WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16,
           "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.14, "curtain_side": 0.26, "curtain_open": 0.38}
-RUG = {"radius": 1.55, "thickness": 0.012}                                         # under the table
+# Under the table: a woven wool rug, laid a little askew. Long side east-west.
+RUG = {"center": (0.04, -0.03), "size": (3.10, 2.70), "rot_z_deg": 2.5, "thickness": 0.012, "fringe": (0.70, 0.63, 0.50)}
 RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
 FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
 
@@ -159,6 +168,8 @@ SHOTS: List[Dict[str, Any]] = [
     {"name": "06_stove_corner", "eye": (-0.5, 0.35, 1.50), "target": (3.0, -3.0, 0.75), "fov": 62.0},
     {"name": "07_window_couch", "eye": (-0.2, 1.1, 1.50), "target": (3.4, 0.2, 1.10), "fov": 66.0},
     {"name": "08_overview", "eye": (-3.05, -3.35, 2.30), "target": (0.9, 0.5, 0.8), "fov": 80.0},
+    {"name": "09_shelf_close", "eye": (0.0, 1.70, 1.20), "target": (0.0, 3.5, 0.84), "fov": 55.0},
+    {"name": "10_stove_close", "eye": (1.95, -2.55, 0.62), "target": (2.78, -3.08, 0.47), "fov": 40.0},
 ]
 
 SPAWN = {"position": (-2.0, -2.9, 0.0), "facing": (0.5, 1.0, 0.0)}

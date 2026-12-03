@@ -15,6 +15,7 @@ const MOVE_SPEED: float = 2.2
 const LOOK_SPEED: float = 0.0032
 const BENCH_SHOT: String = "02_seat_south"
 const FIRE_SHOT: String = "06_stove_corner"
+const FLAMES_SHOT: String = "10_stove_close"
 const HAND_BONE_PARTS: PackedStringArray = ["Hand", "Thumb", "Index", "Middle", "Ring", "Little"]
 const BENCH_COOLDOWN_SEC: float = 4.0
 const BENCH_MEASURE_SEC: float = 3.0
@@ -279,6 +280,20 @@ func _run_autotest() -> void:
 	report["fire_off"] = snappedf(fire_off, 0.001)
 	if fire_off > fire_on * 0.97:
 		problems.append("putting the fire out barely changes the stove corner (%.3f -> %.3f)" % [fire_on, fire_off])
+	# The flames move: two moments of the fire, close up, must differ (the brightness is held steady).
+	_go_to_shot(_shot_named(FLAMES_SHOT))
+	_room.set_fire_clock(2.0)
+	await _settle(12)
+	var flames_a: Image = await _capture()
+	_room.set_fire_clock(2.4)
+	await _settle(6)
+	var flames_b: Image = await _capture()
+	flames_b.save_png(_autotest_dir.path_join("flames_later.png"))
+	_room.set_fire_clock(0.0)
+	var flames_diff: float = _mean_difference(flames_a, flames_b)
+	report["flames_move"] = snappedf(flames_diff, 0.0001)
+	if flames_diff < 0.0015:
+		problems.append("the flames in the stove stand still (mean difference %.4f)" % flames_diff)
 	_go_to_shot(_shot_named(BENCH_SHOT))
 	await _settle(6)
 	if not _room.missing_materials.is_empty():
