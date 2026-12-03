@@ -40,6 +40,33 @@ FACE_SUBD_L2_NAMES: Set[str] = {
 }
 
 
+EXPOSED_FACE_ATTR = "klub_exposed"
+
+
+def mark_exposed_body_faces(
+    body_obj: bpy.types.Object,
+    spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+) -> int:
+    """Classify `Char_Body` faces as exposed (1) / covered (0) in CANONICAL space and store an INT face attribute.
+
+    Must run before `morph.apply_morph`: the classification uses canonical landmarks, so after the body
+    is warped the exporter reads this attribute instead of re-measuring warped coordinates.
+    """
+    mesh = body_obj.data
+    is_exposed = _exposed_predicate(spec, outfit_spec)
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    flags = [1 if is_exposed(f.calc_center_median()) else 0 for f in bm.faces]
+    bm.free()
+    attr = mesh.attributes.get(EXPOSED_FACE_ATTR)
+    if attr is not None:
+        mesh.attributes.remove(attr)
+    attr = mesh.attributes.new(name=EXPOSED_FACE_ATTR, type="INT", domain="FACE")
+    attr.data.foreach_set("value", flags)
+    return sum(flags)
+
+
 def _mask_hidden_body_polygons(
     body_copy: bpy.types.Object,
     spec: CharacterSpec,
@@ -50,10 +77,48 @@ def _mask_hidden_body_polygons(
     Keeps:
       - Exposed neck with ~2.5 cm overlap tucked inside collar (`Z >= 1.165`)
       - Exposed wrists & 5-fingered hands with ~3.0 cm overlap tucked inside sleeve cuffs (`s_arm >= 0.342`)
+
+    Uses the canonical `klub_exposed` face attribute when present (morphed characters), otherwise measures
+    the current coordinates (unmorphed hero, identical result).
     """
     mesh = body_copy.data
     polys_before = len(mesh.polygons)
 
+    stored = mesh.attributes.get(EXPOSED_FACE_ATTR)
+    stored_flags: List[int] = []
+    if stored is not None:
+        stored_flags = [0] * len(mesh.polygons)
+        stored.data.foreach_get("value", stored_flags)
+        mesh.attributes.remove(stored)
+    is_exposed = _exposed_predicate(spec, outfit_spec)
+
+    # Build filtered mesh via bmesh while preserving all vertex groups (`CD_MDEFORMVERT`)!
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    if stored_flags:
+        faces_to_remove = [f for f in bm.faces if not stored_flags[f.index]]
+    else:
+        faces_to_remove = [f for f in bm.faces if not is_exposed(f.calc_center_median())]
+    if faces_to_remove:
+        bmesh.ops.delete(bm, geom=faces_to_remove, context="FACES")
+    loose_verts = [v for v in bm.verts if not v.link_faces]
+    if loose_verts:
+        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+    polys_after = len(mesh.polygons)
+    return {
+        "body_base_polys_before_mask": polys_before,
+        "body_base_polys_after_mask": polys_after,
+        "body_culled_polys": polys_before - polys_after,
+    }
+
+
+def _exposed_predicate(spec: CharacterSpec, outfit_spec: OutfitSpec):
+    """Return `f(face_center) -> bool` telling whether a canonical body face stays visible under the outfit."""
     mask_top = bool(outfit_spec.hoodie_id)
     mask_bottoms = bool(outfit_spec.bottoms_id)
     mask_shoes = bool(outfit_spec.shoes_id)
@@ -84,25 +149,7 @@ def _mask_hidden_body_polygons(
             return True
         return False
 
-    # Build filtered mesh via bmesh while preserving all vertex groups (`CD_MDEFORMVERT`)!
-    bm = bmesh.new()
-    bm.from_mesh(mesh)
-    faces_to_remove = [f for f in bm.faces if not _is_exposed_poly_center(f.calc_center_median())]
-    if faces_to_remove:
-        bmesh.ops.delete(bm, geom=faces_to_remove, context="FACES")
-    loose_verts = [v for v in bm.verts if not v.link_faces]
-    if loose_verts:
-        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
-    bm.to_mesh(mesh)
-    bm.free()
-    mesh.update()
-
-    polys_after = len(mesh.polygons)
-    return {
-        "body_base_polys_before_mask": polys_before,
-        "body_base_polys_after_mask": polys_after,
-        "body_culled_polys": polys_before - polys_after,
-    }
+    return _is_exposed_poly_center
 
 
 def _ensure_uv_layer(obj: bpy.types.Object) -> bool:

@@ -1,7 +1,7 @@
 """Parametric proportion & shading specification for Klubovna characters."""
 
-from dataclasses import dataclass
-from typing import Tuple
+from dataclasses import dataclass, fields
+from typing import Any, Dict, Optional, Tuple
 
 
 @dataclass
@@ -130,6 +130,82 @@ class CharacterSpec:
     @property
     def head_ratio(self) -> float:
         return self.total_height / self.head_height
+
+
+# CharacterSpec fields that only shape detached facial features or colors. They may differ per NPC because the
+# canonical build stays consistent with the rig when they change. Every other CharacterSpec field is a canonical
+# proportion landmark: rig, weights, masks and garments are tuned to it, so per-NPC proportions go through
+# `MorphSpec` instead (see `morph.py`). Extend this list only after the harness verifies the field.
+FEATURE_FIELDS: Tuple[str, ...] = (
+    "skin_srgb",
+    "eye_white_srgb",
+    "eye_pupil_srgb",
+    "brow_srgb",
+    "mouth_inner_srgb",
+    "pupil_angle_deg",
+    "nose_width",
+    "nose_height",
+    "nose_protrusion",
+    "nose_drop",
+    "brow_thickness",
+    "brow_width",
+    "brow_tilt_deg",
+)
+
+
+def make_canonical_spec(overrides: Optional[Dict[str, Any]] = None) -> "CharacterSpec":
+    """Reference `CharacterSpec` with only whitelisted feature fields overridden; rejects proportion fields."""
+    overrides = dict(overrides or {})
+    bad = sorted(k for k in overrides if k not in FEATURE_FIELDS)
+    if bad:
+        raise ValueError(
+            f"CharacterSpec fields {bad} are canonical proportions; change proportions with MorphSpec instead"
+        )
+    return CharacterSpec(**overrides)
+
+
+@dataclass
+class MorphSpec:
+    """Per-NPC proportion morph applied after the canonical build (all factors relative to the hero, 1.0 = hero).
+
+    Each factor scales one or more rest bones in their own bone frame (X = width, Y = length, Z = depth).
+    Meshes follow through their skin weights, so body, garments, bones and shape keys stay consistent.
+    """
+
+    name: str = "hero"
+
+    # Head (Head bone frame: X width, Y height, Z depth) + taper shape
+    head_width: float = 1.0
+    head_height: float = 1.0
+    head_depth: float = 1.0
+    head_jaw: float = 0.0          # + wider lower face (pear), - narrower jaw; fraction of width at chin level
+    head_crown: float = 0.0        # + wider crown (egg / brainy), - narrower crown; fraction at crown level
+    neck_length: float = 1.0
+    neck_thickness: float = 1.0
+
+    # Torso (Hips / Spine / Chest)
+    torso_width: float = 1.0
+    torso_depth: float = 1.0
+    torso_length: float = 1.0
+    belly: float = 1.0             # extra depth on Spine (and half on Hips)
+    shoulder_width: float = 1.0    # clavicle length (moves arms outward)
+
+    # Limbs
+    arm_length: float = 1.0
+    arm_thickness: float = 1.0
+    leg_length: float = 1.0
+    leg_thickness: float = 1.0
+    hand_size: float = 1.0
+    foot_size: float = 1.0
+
+    def is_identity(self) -> bool:
+        for f in fields(self):
+            if f.name == "name":
+                continue
+            neutral = 0.0 if f.name in ("head_jaw", "head_crown") else 1.0
+            if getattr(self, f.name) != neutral:
+                return False
+        return True
 
 
 @dataclass

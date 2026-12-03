@@ -5,13 +5,18 @@ Runs the same pipeline as `character_engine/build_rigged_hero.py` (build -> rig 
 regression checks and the validation harness.
 
 Usage:
-    blender -b --factory-startup -P blender/scripts/build_hero_glb.py -- --out <path.glb> [--blend <path.blend>] [--report <path.json>]
+    blender -b --factory-startup -P blender/scripts/build_hero_glb.py -- --out <path.glb>
+        [--blend <path.blend>] [--report <path.json>]
+        [--spec <feature_overrides.json>] [--morph <morph.json>] [--force-morph]
+
+`--spec` may only override `config.FEATURE_FIELDS`; proportions go through `--morph` (`MorphSpec`).
 """
 
 import argparse
 import json
 import os
 import sys
+from typing import Any, Dict, Optional
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -19,7 +24,7 @@ if _THIS_DIR not in sys.path:
 
 import bpy  # noqa: E402
 
-from character_engine.config import CharacterSpec, OutfitSpec  # noqa: E402
+from character_engine.config import MorphSpec, OutfitSpec, make_canonical_spec  # noqa: E402
 from character_engine.materials import build_character_materials, build_wardrobe_materials  # noqa: E402
 from character_engine.base_body import build_character_base  # noqa: E402
 from character_engine.wardrobe import build_wardrobe_outfit  # noqa: E402
@@ -30,7 +35,8 @@ from character_engine.rig import (  # noqa: E402
     build_character_rig,
 )
 from character_engine.animations import build_core_animations  # noqa: E402
-from character_engine.exporter import export_character_glb  # noqa: E402
+from character_engine.exporter import export_character_glb, mark_exposed_body_faces  # noqa: E402
+from character_engine.morph import apply_morph  # noqa: E402
 
 
 def _parse_args() -> argparse.Namespace:
@@ -39,13 +45,23 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--out", required=True, help="Output .glb path")
     parser.add_argument("--blend", default="", help="Optional .blend path to save after the build")
     parser.add_argument("--report", default="", help="Optional JSON report path")
+    parser.add_argument("--spec", default="", help="Optional JSON file with CharacterSpec FEATURE field overrides")
+    parser.add_argument("--morph", default="", help="Optional JSON file with MorphSpec fields (per-NPC proportions)")
+    parser.add_argument("--force-morph", action="store_true", help="Run the warp even for a neutral morph (math check)")
     return parser.parse_args(argv)
 
 
-def build(out_glb: str, blend_path: str = "") -> dict:
+def build(
+    out_glb: str,
+    blend_path: str = "",
+    spec_overrides: Optional[Dict[str, Any]] = None,
+    morph: Optional[MorphSpec] = None,
+    force_morph: bool = False,
+) -> dict:
     clear_scene()
 
-    char_spec = CharacterSpec()
+    char_spec = make_canonical_spec(spec_overrides)
+    morph = morph or MorphSpec()
     outfit_spec = OutfitSpec()
 
     materials = build_character_materials(char_spec)
@@ -76,6 +92,10 @@ def build(out_glb: str, blend_path: str = "") -> dict:
         outfit_groups=outfit_groups,
     )
 
+    # Canonical-space bookkeeping must happen before the warp (it measures canonical landmarks).
+    mark_exposed_body_faces(char_objs["Char_Body"], char_spec, outfit_spec)
+    morph_report = apply_morph(arm_obj, char_spec, morph, force=force_morph)
+
     glb_audit = export_character_glb(
         output_glb_path=out_glb,
         arm_obj=arm_obj,
@@ -95,6 +115,7 @@ def build(out_glb: str, blend_path: str = "") -> dict:
         "bone_count": rig_info["bone_count"],
         "shape_keys": rig_info["shape_keys"],
         "actions": list(actions.keys()),
+        "morph": morph_report,
         "glb_audit": glb_audit,
         "drawstring_audit": drawstring_audit,
         "legs_elbows_audit": legs_elbows_audit,
@@ -103,7 +124,21 @@ def build(out_glb: str, blend_path: str = "") -> dict:
 
 if __name__ == "__main__":
     args = _parse_args()
-    result = build(os.path.abspath(args.out), os.path.abspath(args.blend) if args.blend else "")
+    overrides: Dict[str, Any] = {}
+    if args.spec:
+        with open(args.spec, "r", encoding="utf-8") as fh:
+            overrides = json.load(fh)
+    morph_spec = MorphSpec()
+    if args.morph:
+        with open(args.morph, "r", encoding="utf-8") as fh:
+            morph_spec = MorphSpec(**json.load(fh))
+    result = build(
+        os.path.abspath(args.out),
+        os.path.abspath(args.blend) if args.blend else "",
+        overrides,
+        morph_spec,
+        args.force_morph,
+    )
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
             json.dump(result, fh, indent=2, default=str)
