@@ -1,0 +1,264 @@
+"""Blender materials for the room, lightmap UVs and the Cycles light bake.
+
+Two lightmaps share one UV layout (`Lightmap`, second UV channel):
+    base  every light that never changes: fairy lights, neon, screens (direct + bounced)
+    key   only the *bounced* light of the pendant lamp; its direct light is real-time in Godot
+
+Both hold diffuse lighting without surface colour, so Godot multiplies them by the albedo.
+"""
+
+import math
+import time
+from typing import Any, Dict, List, Sequence, Tuple
+
+import bpy
+import numpy as np
+
+from . import layout as L
+from . import meshkit as mk
+
+LIGHTMAP_UV = "Lightmap"
+BAKE_NODE = "BakeTarget"
+
+# Lit materials: average albedo (sRGB) used for the colour of bounced light.
+LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
+    "M_WallPlanks": (0.29, 0.17, 0.11),
+    "M_FloorPlanks": (0.24, 0.155, 0.10),
+    "M_Wood": (0.42, 0.27, 0.16),
+    "M_TableTop": (0.40, 0.25, 0.14),
+    "M_Poster": (0.50, 0.44, 0.40),
+    "M_Paint": (1.0, 1.0, 1.0),
+    "M_Gloss": (1.0, 1.0, 1.0),
+}
+# Unlit materials: emission strength while baking (0 = does not light the room).
+EMIT_MATERIALS: Dict[str, float] = {
+    "M_EmitNeon": 34.0,
+    "M_Screen": 5.0,
+    "M_EmitKey": 0.0,
+    "M_EmitBulb": 0.0,
+    "M_Wire": 0.0,
+}
+SCREEN_COLOR = L.SCREEN_BLUE
+
+
+def make_materials() -> Dict[str, bpy.types.Material]:
+    materials: Dict[str, bpy.types.Material] = {}
+    for name in list(LIT_MATERIALS) + list(EMIT_MATERIALS):
+        mat = bpy.data.materials.new(name)
+        mat.use_nodes = True
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        nodes.clear()
+        out = nodes.new("ShaderNodeOutputMaterial")
+        attr = nodes.new("ShaderNodeAttribute")
+        attr.attribute_name = mk.COLOR_NAME
+        if name in LIT_MATERIALS:
+            bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+            bsdf.inputs["Roughness"].default_value = 0.75
+            mult = nodes.new("ShaderNodeVectorMath")
+            mult.operation = "MULTIPLY"
+            mult.inputs[1].default_value = mk.linear_color(LIT_MATERIALS[name])[:3]
+            links.new(attr.outputs["Color"], mult.inputs[0])
+            links.new(mult.outputs["Vector"], bsdf.inputs["Base Color"])
+            links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        else:
+            emission = nodes.new("ShaderNodeEmission")
+            emission.inputs["Strength"].default_value = EMIT_MATERIALS[name]
+            if name == "M_Screen":
+                emission.inputs["Color"].default_value = mk.linear_color(SCREEN_COLOR)
+            else:
+                links.new(attr.outputs["Color"], emission.inputs["Color"])
+            links.new(emission.outputs["Emission"], out.inputs["Surface"])
+        target = nodes.new("ShaderNodeTexImage")
+        target.name = BAKE_NODE
+        materials[name] = mat
+    return materials
+
+
+# ----------------------------------------------------------------------------------------------
+# Lightmap UVs
+# ----------------------------------------------------------------------------------------------
+
+def add_lightmap_uvs(objects: Sequence[bpy.types.Object], margin: float, density: Dict[str, float]) -> None:
+    """Unwrap all objects into one shared 0..1 square (second UV channel).
+
+    `density` maps an object name to its texel density relative to the others (small props get less)."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
+        layer = obj.data.uv_layers.new(name=LIGHTMAP_UV)
+        obj.data.uv_layers.active = layer
+        obj.data.uv_layers[mk.UV_NAME].active_render = True
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = objects[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.0, area_weight=0.0, correct_aspect=True, scale_to_bounds=False)
+    bpy.ops.uv.average_islands_scale()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for obj in objects:
+        factor = density.get(obj.name, 1.0)
+        if factor != 1.0:
+            data = obj.data.uv_layers[LIGHTMAP_UV].data
+            uv = np.empty(len(data) * 2, np.float32)
+            data.foreach_get("uv", uv)
+            data.foreach_set("uv", uv * factor)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.select_all(action="SELECT")
+    try:
+        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="AABB")
+    except TypeError:
+        bpy.ops.uv.pack_islands(rotate=True, margin=margin)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def lightmap_coverage(objects: Sequence[bpy.types.Object]) -> Dict[str, float]:
+    """UV bounds and used area of the lightmap layout (a sanity check for the log)."""
+    lo, hi, area = [1e9, 1e9], [-1e9, -1e9], 0.0
+    for obj in objects:
+        mesh = obj.data
+        uv = np.empty(len(mesh.loops) * 2, np.float32)
+        mesh.uv_layers[LIGHTMAP_UV].data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
+        lo = [min(lo[0], float(uv[:, 0].min())), min(lo[1], float(uv[:, 1].min()))]
+        hi = [max(hi[0], float(uv[:, 0].max())), max(hi[1], float(uv[:, 1].max()))]
+        for poly in mesh.polygons:
+            pts = uv[poly.loop_start:poly.loop_start + poly.loop_total]
+            x, y = pts[:, 0], pts[:, 1]
+            area += 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    return {"min_u": lo[0], "min_v": lo[1], "max_u": hi[0], "max_v": hi[1], "used": area}
+
+
+# ----------------------------------------------------------------------------------------------
+# Lights and bake
+# ----------------------------------------------------------------------------------------------
+
+def _light(name: str, kind: str, location: Sequence[float], color: Sequence[float], power: float,
+           collection: bpy.types.Collection) -> bpy.types.Object:
+    data = bpy.data.lights.new(name, kind)
+    data.color = mk.linear_color(tuple(color))[:3]
+    data.energy = power
+    obj = bpy.data.objects.new(name, data)
+    obj.location = location
+    collection.objects.link(obj)
+    return obj
+
+
+def make_lights(info: Dict[str, Any]) -> Dict[str, List[bpy.types.Object]]:
+    """Cycles lights for the bake: fairy bulbs (base set) and the pendant lamp (key set)."""
+    collection = bpy.data.collections.new("BakeLights")
+    bpy.context.scene.collection.children.link(collection)
+    base: List[bpy.types.Object] = []
+    for index, bulb in enumerate(info["bulbs"]):
+        if index % L.FAIRY_BAKE_EVERY:
+            continue
+        light = _light("Fairy_%03d" % index, "POINT", (bulb.x, bulb.y, bulb.z - 0.024), L.WARM_BULB, L.FAIRY_BAKE_POWER_W * L.FAIRY_BAKE_EVERY, collection)
+        light.data.shadow_soft_size = 0.02
+        base.append(light)
+    key = _light("Key_Pendant", "SPOT", L.KEY_LIGHT["position"], L.KEY_LIGHT["color"], L.KEY_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
+    key.data.spot_size = math.radians(2.0 * L.KEY_LIGHT["angle_deg"])
+    key.data.spot_blend = 0.35
+    key.data.shadow_soft_size = 0.05
+    return {"base": base, "key": [key]}
+
+
+def setup_cycles(samples: int) -> None:
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = samples
+    scene.cycles.use_adaptive_sampling = False
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 5
+    scene.cycles.diffuse_bounces = 4
+    scene.cycles.glossy_bounces = 1
+    scene.cycles.caustics_reflective = False
+    scene.cycles.caustics_refractive = False
+    scene.cycles.sample_clamp_indirect = 8.0
+    world = bpy.data.worlds.new("RoomWorld")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    scene.world = world
+
+
+def denoise(rgb: np.ndarray, iterations: int, sigma: float = 0.30) -> np.ndarray:
+    """Edge-stopping a-trous filter for a baked lightmap (Cycles does not denoise bakes).
+
+    Texels that the bake never touched (exactly zero) are ignored. A pre-blurred copy guides the edge
+    weights, so noise does not count as an edge but shadow borders and light pools do."""
+    kernel = (1.0 / 16.0, 0.25, 0.375, 0.25, 1.0 / 16.0)
+    mask = (rgb.max(axis=2) > 0.0).astype(np.float32)
+
+    def blur(values: np.ndarray, step: int, guide: np.ndarray = None) -> np.ndarray:
+        acc = np.zeros_like(values)
+        weight_sum = np.zeros(values.shape[:2], np.float32)
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                shift = (dy * step, dx * step)
+                weight = kernel[dy + 2] * kernel[dx + 2] * np.roll(mask, shift, axis=(0, 1))
+                if guide is not None:
+                    weight = weight * np.exp(-((np.roll(guide, shift, axis=(0, 1)) - guide) / sigma) ** 2)
+                acc += np.roll(values, shift, axis=(0, 1)) * weight[..., None]
+                weight_sum += weight
+        return acc / np.maximum(weight_sum, 1e-6)[..., None] * mask[..., None]
+
+    out = rgb.astype(np.float32)
+    # Fireflies: nothing may be much brighter than its blurred surroundings.
+    out = np.minimum(out, blur(out, 1) * 2.5 + 0.02)
+    for iteration in range(iterations):
+        step = 2 ** iteration
+        guide = np.log1p(blur(blur(out, 1), 2).sum(axis=2) * 4.0)
+        out = blur(out, step, guide)
+    return out
+
+
+def _bake_pass(name: str, objects: Sequence[bpy.types.Object], size: int, passes: set, path: str, denoise_iterations: int) -> Dict[str, float]:
+    image = bpy.data.images.new(name, size, size, alpha=False, float_buffer=True)
+    image.colorspace_settings.name = "Non-Color"
+    used = {slot.material for obj in objects for slot in obj.material_slots if slot.material}
+    for mat in used:
+        node = mat.node_tree.nodes[BAKE_NODE]
+        node.image = image
+        mat.node_tree.nodes.active = node
+    start = time.time()
+    for index, obj in enumerate(objects):
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.bake(type="DIFFUSE", pass_filter=passes, margin=8, margin_type="EXTEND", uv_layer=LIGHTMAP_UV,
+                            use_clear=(index == 0), target="IMAGE_TEXTURES")
+    pixels = np.empty(size * size * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    rgba = pixels.reshape(size, size, 4)
+    rgba[..., :3] = denoise(rgba[..., :3], denoise_iterations)
+    rgba[..., 3] = 1.0
+    image.pixels.foreach_set(rgba.ravel())
+    rgb = rgba[..., :3]
+    image.filepath_raw = path
+    image.file_format = "OPEN_EXR"
+    image.save()
+    return {"seconds": round(time.time() - start, 1), "mean": float(rgb.mean()), "max": float(rgb.max()),
+            "p99": float(np.percentile(rgb, 99.0))}
+
+
+def bake_lightmaps(objects: Sequence[bpy.types.Object], hidden: Sequence[bpy.types.Object], emissive: Sequence[bpy.types.Object],
+                   lights: Dict[str, List[bpy.types.Object]], size: int, samples: int, base_path: str, key_path: str) -> Dict[str, Any]:
+    setup_cycles(samples)
+    for obj in hidden:
+        obj.hide_render = True
+    stats: Dict[str, Any] = {}
+    # Base: fairy lights + emissive meshes, direct and bounced.
+    for light in lights["key"]:
+        light.hide_render = True
+    stats["base"] = _bake_pass("LM_Base", objects, size, {"DIRECT", "INDIRECT"}, base_path, 2)
+    # Key: only what the pendant lamp bounces around the room.
+    for light in lights["base"]:
+        light.hide_render = True
+    for light in lights["key"]:
+        light.hide_render = False
+    for obj in emissive:
+        obj.hide_render = True
+    stats["key"] = _bake_pass("LM_Key", objects, size, {"INDIRECT"}, key_path, 4)
+    for obj in list(hidden) + list(emissive):
+        obj.hide_render = False
+    return stats

@@ -36,3 +36,6 @@ build/
 
 # Generated character parts (rebuild with: python tools/build_parts.py)
 godot/assets/characters/parts/
+
+# Generated clubhouse room assets (rebuild with: python tools/build_room.py)
+godot/assets/room/

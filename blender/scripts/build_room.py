@@ -1,0 +1,136 @@
+"""Headless build of the clubhouse room: wood textures, geometry, baked lightmaps, GLB and `room.json`.
+
+Usage:
+    blender -b --factory-startup -P blender/scripts/build_room.py -- --out-dir <godot/assets/room>
+        [--lightmap 1024] [--samples 96] [--skip textures,bake] [--blend <file.blend>] [--report <json>]
+
+`--skip textures` reuses the texture files already in the output folder. `--skip bake` reuses the
+lightmaps, which is only valid while the geometry (and so the lightmap UV layout) is unchanged.
+Normally run through `python tools/build_room.py`, which also draws the poster atlas.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+from typing import Any, Dict, List
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import bpy  # noqa: E402
+
+from room_engine import bake, builders, layout, meshkit, texgen  # noqa: E402
+
+WOOD_TEXTURES: Dict[str, texgen.WoodSpec] = {
+    "wall": texgen.WoodSpec(size=2048, seed=11, planks=16, joints_per_plank=(0, 1), light=(0.345, 0.225, 0.15), dark=(0.195, 0.115, 0.078)),
+    "floor": texgen.WoodSpec(size=2048, seed=23, planks=14, joints_per_plank=(1, 2), gap_px=2.4, light=(0.33, 0.215, 0.14),
+                             dark=(0.185, 0.11, 0.07), roughness=(0.42, 0.60), seam_dirt=0.45, knots=6),
+    "wood": texgen.WoodSpec(size=1024, seed=5, planks=1, ring_px=(11.0, 11.0), warp=1.6, arch=3.0, knots=2,
+                            light=(0.56, 0.37, 0.22), dark=(0.35, 0.205, 0.115), plank_tint=0.0, hue_spread=0.0,
+                            roughness=(0.46, 0.62), normal_strength=1.6),
+}
+TABLE_TEXTURE = texgen.TableTopSpec(size=2048, seed=7, world_size=layout.TABLE_TEX_WORLD, radius=layout.TABLE_RADIUS)
+
+
+def _parse_args() -> argparse.Namespace:
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="Clubhouse room build")
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--lightmap", type=int, default=1024)
+    ap.add_argument("--samples", type=int, default=96)
+    ap.add_argument("--skip", default="", help="Comma separated: textures, bake")
+    ap.add_argument("--blend", default="")
+    ap.add_argument("--report", default="")
+    ap.add_argument("--seed", type=int, default=7)
+    return ap.parse_args(argv)
+
+
+def build_textures(tex_dir: str) -> List[str]:
+    paths: List[str] = []
+    for name, spec in WOOD_TEXTURES.items():
+        paths += texgen.save_maps(texgen.wood(spec), os.path.join(tex_dir, name), spec.normal_strength)
+    paths += texgen.save_maps(texgen.table_top(TABLE_TEXTURE), os.path.join(tex_dir, "table"), TABLE_TEXTURE.normal_strength, wrap=False)
+    return paths
+
+
+def main() -> None:
+    args = _parse_args()
+    skip = {s.strip() for s in args.skip.split(",") if s.strip()}
+    out_dir = os.path.abspath(args.out_dir)
+    tex_dir = os.path.join(out_dir, "textures")
+    os.makedirs(tex_dir, exist_ok=True)
+    report: Dict[str, Any] = {"out_dir": out_dir}
+    started = time.time()
+
+    if "textures" not in skip:
+        t0 = time.time()
+        report["textures"] = [os.path.basename(p) for p in build_textures(tex_dir)]
+        report["textures_seconds"] = round(time.time() - t0, 1)
+
+    # Geometry.
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    collection = bpy.data.collections.new("Room")
+    bpy.context.scene.collection.children.link(collection)
+    kit = meshkit.Kit(args.seed, collection, bake.make_materials())
+    info = builders.build_all(kit)
+    groups = kit.join()
+    lit = [groups["Shell"], groups["Furniture"], groups["Detail"]]
+    report["triangles"] = {}
+    for name, obj in groups.items():
+        obj.data.calc_loop_triangles()
+        report["triangles"][name] = len(obj.data.loop_triangles)
+
+    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.3})
+    report["lightmap_uv"] = bake.lightmap_coverage(lit)
+
+    # Light bake.
+    base_path = os.path.join(tex_dir, "lightmap_base.exr")
+    key_path = os.path.join(tex_dir, "lightmap_key.exr")
+    lights = bake.make_lights(info)
+    if "bake" not in skip:
+        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"]], [groups["Emissive"]], lights, args.lightmap, args.samples, base_path, key_path)
+    for kind in lights.values():
+        for light in kind:
+            light.hide_render = False
+
+    if args.blend:
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
+
+    # Export.
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in groups.values():
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = groups["Shell"]
+    bpy.ops.export_scene.gltf(
+        filepath=os.path.join(out_dir, "clubhouse.glb"), export_format="GLB", use_selection=True, export_yup=True, export_apply=True,
+        export_texcoords=True, export_normals=True, export_tangents=False, export_materials="EXPORT", export_image_format="NONE",
+        export_vertex_color="ACTIVE", export_active_vertex_color_when_no_material=True, export_all_vertex_colors=False,
+        export_animations=False, export_skins=False, export_morph=False, export_lights=False, export_cameras=False,
+    )
+
+    fill_lights = []
+    for sign in info["neon"]:
+        if sign["fill_energy"] > 0.0:
+            fill_lights.append({"id": sign["id"], "position": layout.to_godot(sign["position"]), "color": list(sign["color"]),
+                                "energy": sign["fill_energy"], "range": 3.2})
+    fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
+                        "energy": 0.8, "range": 2.6})
+    fill_lights.append({"id": "crt", "position": layout.to_godot(info["crt_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
+                        "energy": 0.5, "range": 2.2})
+    room = layout.export_dict(fill_lights, {"size": args.lightmap, "base": "textures/lightmap_base.exr", "key": "textures/lightmap_key.exr"})
+    with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(room, handle, indent=1)
+
+    report["seconds"] = round(time.time() - started, 1)
+    if args.report:
+        with open(os.path.abspath(args.report), "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(report, handle, indent=1)
+    print("ROOM_BUILD_OK %s" % json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

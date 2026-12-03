@@ -1,0 +1,43 @@
+class_name RoomLook
+extends RefCounted
+## Look of the clubhouse on the Godot side (pure data): materials by name, light and atmosphere levels.
+## Geometry, light positions and the lightmaps come from the Blender build (`assets/room/`).
+
+const TEXTURE_DIR: String = "res://assets/room/textures/"
+
+## Lit materials (shader `room_lit`): texture set name or single albedo file, plus scalar tweaks.
+const LIT: Dictionary[String, Dictionary] = {
+	"M_WallPlanks": {"set": "wall", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.4},
+	"M_FloorPlanks": {"set": "floor", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.5},
+	"M_Wood": {"set": "wood", "normal_scale": 0.8, "roughness_scale": 1.0, "specular": 0.45},
+	"M_TableTop": {"set": "table", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.5},
+	"M_Poster": {"albedo": "atlas.png", "roughness_scale": 0.85, "specular": 0.3},
+	"M_Paint": {"roughness_scale": 0.82, "specular": 0.35},
+	"M_Gloss": {"roughness_scale": 0.30, "specular": 0.5},
+}
+
+## Unlit materials (shader `room_unlit`): energy, optional texture, `key` = follows the pendant lamp.
+const UNLIT: Dictionary[String, Dictionary] = {
+	"M_EmitNeon": {"energy": 3.4},
+	"M_EmitBulb": {"energy": 5.0},
+	"M_EmitKey": {"energy": 1.5, "key": true},
+	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
+	"M_Wire": {"energy": 1.0},
+}
+
+## Nodes of `clubhouse.glb` that cast shadows from the pendant lamp.
+const SHADOW_CASTERS: PackedStringArray = ["Room_Furniture", "Room_Detail"]
+
+const EXPOSURE: float = 2.2
+const BASE_LIGHTMAP_ENERGY: float = 0.75
+const KEY_LIGHTMAP_ENERGY: float = 1.0
+## Flat fill for things that are not lightmapped (characters, loose props).
+const AMBIENT_COLOR: Color = Color(1.0, 0.76, 0.52)
+const AMBIENT_ENERGY: float = 0.14
+const FILL_LIGHT_SCALE: float = 0.6
+const BACKGROUND_COLOR: Color = Color(0.01, 0.008, 0.006)
+const GLOW_INTENSITY: float = 0.40
+const GLOW_BLOOM: float = 0.0
+const GLOW_THRESHOLD: float = 1.5
+const KEY_SHADOW_BLUR: float = 1.2
+const KEY_ANGLE_ATTENUATION: float = 0.7
