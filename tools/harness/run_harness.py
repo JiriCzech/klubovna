@@ -1,0 +1,503 @@
+"""Character validation harness: build every head x body x outfit variant and check it.
+
+For each variant:
+  1. Blender (`blender/scripts/harness_variant.py`): build the GLB, measure skin poke-through, see-through holes,
+     eye visibility, scalp through headwear, feet on the ground; render a contact sheet.
+  2. Pure Python: GLB structure against the hero (joints, animations, meshes, UVs, weights, morph targets).
+  3. Godot (`godot/scenes/harness/variant_check.tscn`): load at runtime into CharacterRig, play animations,
+     expressions and spring bones, take screenshots.
+
+The hero is the baseline: fit numbers are judged relative to it (thresholds in `LIMITS`).
+Writes `<out>/report.json`, `<out>/report.md`, `<out>/godot_overview.png`, `<out>/sheets/*.png`.
+Exit code 0 = no FAIL, 1 = at least one FAIL, 2 = harness itself broke.
+
+Usage (from the repo root):
+    python tools/harness/run_harness.py [--out build/harness] [--only hero,stocky-round] [--quick]
+                                        [--jobs 3] [--skip-godot] [--blender <exe>] [--godot <exe>]
+    python tools/harness/run_harness.py --self-test     # sabotaged heroes must FAIL (proves the checks bite)
+Tool paths can also come from the environment: KLUB_BLENDER, KLUB_GODOT.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+
+import glb_diff  # noqa: E402
+
+PRESET_DIR = os.path.join(REPO, "blender", "scripts", "presets", "morphs")
+HERO_GLB = os.path.join(REPO, "godot", "assets", "characters", "hero_grey_hoodie.glb")
+HERO_TAG = "hero"
+OUTFITS = ["grey_hoodie"]  # one outfit until the garment registry exists (phase 4)
+
+# Relative to the hero baseline unless stated otherwise. Pixels are ~4 mm wide (see `mm_per_pixel`).
+LIMITS: Dict[str, float] = {
+    "see_through_extra_px": 40.0,      # FAIL: worst single image may exceed the hero by this many hole pixels
+    "poke_factor": 1.5,                # WARN: summed covered-skin pixels vs hero (not visible in game)
+    "poke_extra_px": 300.0,
+    "eye_ratio_tolerance": 0.25,       # FAIL: eye area / face area may differ from the hero by 25 %
+    "scalp_factor": 1.3,               # FAIL: head skin seen from above / behind
+    "scalp_extra": 0.01,
+    "ground_rest_m": 0.005,            # FAIL: lowest point in rest pose must be on the floor (absolute)
+    "ground_pose_m": 0.02,             # FAIL: lowest foot point in sit / walk vs hero
+    "weight_sum_tolerance": 0.01,      # FAIL: skin weights must sum to 1
+    "morph_min_displacement_m": 1e-4,  # FAIL: a mouth shape key that moves nothing
+}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Matrix
+# ---------------------------------------------------------------------------------------------------------------
+
+def discover_matrix() -> List[Dict[str, Any]]:
+    """hero + every `body_*.json` x `head_*.json` preset combination (the hero counts as body and as head)."""
+    bodies: List[Tuple[str, Optional[str]]] = [(HERO_TAG, None)]
+    heads: List[Tuple[str, Optional[str]]] = [(HERO_TAG, None)]
+    for name in sorted(os.listdir(PRESET_DIR)):
+        stem, ext = os.path.splitext(name)
+        if ext != ".json":
+            continue
+        path = os.path.join(PRESET_DIR, name)
+        if stem.startswith("body_"):
+            bodies.append((stem[len("body_"):], path))
+        elif stem.startswith("head_"):
+            heads.append((stem[len("head_"):], path))
+    variants: List[Dict[str, Any]] = []
+    for outfit in OUTFITS:
+        for body, body_path in bodies:
+            for head, head_path in heads:
+                tag = HERO_TAG if (body == HERO_TAG and head == HERO_TAG) else f"{body}-{head}"
+                if len(OUTFITS) > 1:
+                    tag = f"{tag}-{outfit}"
+                variants.append({
+                    "tag": tag, "body": body, "head": head, "outfit": outfit,
+                    "morph_files": [p for p in (body_path, head_path) if p],
+                })
+    return variants
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------------------------------------------
+
+def run_blender(blender: str, variant: Dict[str, Any], out_dir: str, quick: bool) -> Dict[str, Any]:
+    tag = variant["tag"]
+    cmd = [
+        blender, "-b", "--factory-startup", "-P", os.path.join(REPO, "blender", "scripts", "harness_variant.py"),
+        "--", "--out-dir", out_dir, "--tag", tag,
+    ]
+    if variant["morph_files"]:
+        cmd += ["--morph"] + variant["morph_files"]
+    if quick:
+        cmd.append("--quick")
+    if variant.get("sabotage"):
+        cmd += ["--sabotage", variant["sabotage"]]
+    log_path = os.path.join(out_dir, "logs", f"blender_{tag}.log")
+    t0 = time.time()
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=REPO)
+    json_path = os.path.join(out_dir, "variants", f"{tag}.json")
+    with open(log_path, "r", encoding="utf-8", errors="replace") as log:
+        ok_line = any(line.startswith("HARNESS_VARIANT_OK") for line in log)
+    if proc.returncode != 0 or not ok_line or not os.path.isfile(json_path):
+        return {"error": f"Blender build failed (exit {proc.returncode}), see {log_path}"}
+    with open(json_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    data["wall_seconds"] = round(time.time() - t0, 1)
+    return data
+
+
+def glb_facts(path: str) -> Dict[str, Any]:
+    """Structural facts of one GLB plus the problems that do not need a baseline."""
+    gltf, binary = glb_diff.load_glb(path)
+    problems: List[str] = []
+    joints = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]] if gltf.get("skins") else []
+    meshes: Dict[str, Dict[str, Any]] = {}
+    lo = [math.inf] * 3
+    hi = [-math.inf] * 3
+    for node in gltf.get("nodes", []):
+        if "mesh" not in node:
+            continue
+        name = node["name"]
+        mesh = gltf["meshes"][node["mesh"]]
+        verts = 0
+        targets: List[float] = []
+        for prim in mesh["primitives"]:
+            attrs = prim["attributes"]
+            for required in ("POSITION", "NORMAL", "TEXCOORD_0", "JOINTS_0", "WEIGHTS_0"):
+                if required not in attrs:
+                    problems.append(f"{name}: primitive without {required}")
+            if "JOINTS_1" in attrs:
+                problems.append(f"{name}: more than 4 bone influences")
+            pos = glb_diff.read_accessor(gltf, binary, attrs["POSITION"])
+            verts += len(pos)
+            for p in pos:
+                if not all(math.isfinite(c) for c in p):
+                    problems.append(f"{name}: non-finite vertex position")
+                    break
+                for axis in range(3):
+                    lo[axis] = min(lo[axis], p[axis])
+                    hi[axis] = max(hi[axis], p[axis])
+            if "WEIGHTS_0" in attrs:
+                worst = max(abs(sum(w) - 1.0) for w in glb_diff.read_accessor(gltf, binary, attrs["WEIGHTS_0"]))
+                if worst > LIMITS["weight_sum_tolerance"]:
+                    problems.append(f"{name}: skin weights sum off by {worst:.4f}")
+            for t_idx, target in enumerate(prim.get("targets", [])):
+                disp = glb_diff.read_accessor(gltf, binary, target["POSITION"])
+                peak = max((max(abs(c) for c in d) for d in disp), default=0.0)
+                while len(targets) <= t_idx:
+                    targets.append(0.0)
+                targets[t_idx] = max(targets[t_idx], peak)
+        target_names = (mesh.get("extras") or {}).get("targetNames", [])
+        meshes[name] = {
+            "vertices": verts,
+            "morph_targets": {
+                (target_names[i] if i < len(target_names) else f"target_{i}"): round(v, 5)
+                for i, v in enumerate(targets)
+            },
+        }
+    for mesh_name, info in meshes.items():
+        for target_name, peak in info["morph_targets"].items():
+            if peak < LIMITS["morph_min_displacement_m"]:
+                problems.append(f"{mesh_name}: morph target {target_name} moves nothing")
+    return {
+        "joints": joints,
+        "animations": sorted(a.get("name", "") for a in gltf.get("animations", [])),
+        "meshes": meshes,
+        "materials": sorted(m.get("name", "") for m in gltf.get("materials", [])),
+        "vertices_total": sum(m["vertices"] for m in meshes.values()),
+        "bounds_min": [round(v, 4) for v in lo],
+        "bounds_max": [round(v, 4) for v in hi],
+        "size_mb": round(os.path.getsize(path) / 1e6, 2),
+        "problems": problems,
+    }
+
+
+def run_godot(godot: str, out_dir: str, only: List[str]) -> Dict[str, Any]:
+    cmd = [
+        godot, "--path", os.path.join(REPO, "godot"), "res://scenes/harness/variant_check.tscn", "--fixed-fps", "60",
+        "--", f"--glb-dir={os.path.join(out_dir, 'glb')}", f"--out={out_dir}",
+    ]
+    if only:
+        cmd.append("--only=" + ",".join(only))
+    log_path = os.path.join(out_dir, "logs", "godot.log")
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=REPO)
+    with open(log_path, "r", encoding="utf-8", errors="replace") as log:
+        lines = log.read().splitlines()
+    errors = [ln.strip() for ln in lines if "ERROR" in ln or "SCRIPT ERROR" in ln]
+    report_path = os.path.join(out_dir, "godot_report.json")
+    variants: Dict[str, Any] = {}
+    if os.path.isfile(report_path):
+        with open(report_path, "r", encoding="utf-8") as fh:
+            for item in json.load(fh).get("variants", []):
+                variants[item["tag"]] = item
+    done = any(ln.startswith("HARNESS_GODOT_DONE") for ln in lines)
+    return {"exit_code": proc.returncode, "finished": done, "log_errors": errors, "variants": variants, "log": log_path}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Verdicts
+# ---------------------------------------------------------------------------------------------------------------
+
+def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
+    """Fill `variant['fail']` / `variant['warn']` by comparing with the hero baseline."""
+    fail: List[str] = []
+    warn: List[str] = []
+    variant["fail"], variant["warn"] = fail, warn
+    if variant.get("error"):
+        fail.append(variant["error"])
+        return
+    is_hero = variant["tag"] == HERO_TAG
+
+    # GLB structure
+    facts, hero_facts = variant["glb_facts"], hero["glb_facts"]
+    fail.extend(facts["problems"])
+    if facts["joints"] != hero_facts["joints"]:
+        fail.append(f"skeleton differs from hero ({len(facts['joints'])} vs {len(hero_facts['joints'])} joints)")
+    if facts["animations"] != hero_facts["animations"]:
+        fail.append(f"animations differ from hero: {facts['animations']}")
+    if sorted(facts["meshes"]) != sorted(hero_facts["meshes"]):
+        fail.append("mesh set differs from hero")
+    if facts["materials"] != hero_facts["materials"]:
+        fail.append("material set differs from hero")
+    if abs(facts["bounds_min"][1]) > LIMITS["ground_rest_m"]:
+        fail.append(f"GLB rest pose is {facts['bounds_min'][1]:+.4f} m off the floor")
+    if is_hero and variant.get("regression") and not variant["regression"]["ok"]:
+        fail.append(f"hero differs from committed GLB: {variant['regression']['issues'][:3]}")
+    changed = [m for m, info in facts["meshes"].items()
+               if m in hero_facts["meshes"] and info["vertices"] != hero_facts["meshes"][m]["vertices"]]
+    variant["uv_layout_differs"] = changed
+    if changed:
+        warn.append(f"vertex count differs from hero on {len(changed)} meshes (fallback UV islands are per variant)")
+
+    # Fit
+    fit, hero_fit = variant["fit"], hero["fit"]
+    holes, hero_holes = fit["see_through"]["max_single_image"], hero_fit["see_through"]["max_single_image"]
+    if holes > hero_holes + LIMITS["see_through_extra_px"]:
+        worst = fit["see_through"]["worst"]
+        fail.append(f"see-through holes: {holes} px in {worst.get('pose')} view {worst.get('view')} (hero {hero_holes})")
+    poke, hero_poke = fit["poke_through"]["total"], hero_fit["poke_through"]["total"]
+    if poke > hero_poke * LIMITS["poke_factor"] + LIMITS["poke_extra_px"]:
+        warn.append(f"covered skin outside clothes: {poke} px (hero {hero_poke})")
+
+    # Face
+    face, hero_face = variant["face"], hero["face"]
+    ratio = face["eye_ratio"] / max(1e-9, hero_face["eye_ratio"])
+    if abs(ratio - 1.0) > LIMITS["eye_ratio_tolerance"]:
+        fail.append(f"eyes cover {ratio:.2f}x the hero's share of the face (sunk in or popping out)")
+    if face["scalp_ratio"] > hero_face["scalp_ratio"] * LIMITS["scalp_factor"] + LIMITS["scalp_extra"]:
+        fail.append(f"head skin through headwear: {face['scalp_ratio']:.4f} (hero {hero_face['scalp_ratio']:.4f})")
+
+    # Ground
+    ground, hero_ground = variant["ground"], hero["ground"]
+    if abs(ground["rest_min_z"]) > LIMITS["ground_rest_m"]:
+        fail.append(f"rest pose is {ground['rest_min_z']:+.4f} m off the floor")
+    for key in ("sit_min_z", "walk_min_z"):
+        delta = ground[key] - hero_ground[key]
+        if abs(delta) > LIMITS["ground_pose_m"]:
+            fail.append(f"{key}: feet {delta:+.3f} m vs hero")
+
+    # Godot
+    gd = variant.get("godot")
+    if gd is None:
+        if not variant.get("godot_skipped"):
+            fail.append("no Godot result")
+    else:
+        fail.extend(f"Godot: {p}" for p in gd.get("problems", []))
+        hero_gd = hero.get("godot") or {}
+        if hero_gd and gd.get("bone_count") != hero_gd.get("bone_count"):
+            fail.append("Godot: bone count differs from hero")
+        if hero_gd and gd.get("mesh_count") != hero_gd.get("mesh_count"):
+            fail.append("Godot: mesh count differs from hero")
+
+
+def write_markdown(report: Dict[str, Any], path: str) -> None:
+    lines = [
+        "# Character harness report",
+        "",
+        f"- Variants: {report['summary']['count']}, FAIL: {report['summary']['failed']}, "
+        f"WARN: {report['summary']['warned']}, mode: {'quick' if report['quick'] else 'full'}, "
+        f"time: {report['seconds']} s",
+        f"- Godot: {report['godot_status']}",
+        "",
+        "| Variant | Result | Holes px (worst image) | Poke px (sum) | Eye ratio | Scalp | Sit feet mm | Verts | Spring mm |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for v in report["variants"]:
+        if v.get("error"):
+            lines.append(f"| {v['tag']} | FAIL | – | – | – | – | – | – | – |")
+            continue
+        gd = v.get("godot") or {}
+        travel = gd.get("spring_travel", {})
+        spring = max((float(x) for x in travel.values()), default=float("nan")) * 1000.0
+        result = "FAIL" if v["fail"] else ("WARN" if v["warn"] else "OK")
+        lines.append(
+            f"| {v['tag']} | {result} | {v['fit']['see_through']['max_single_image']} | "
+            f"{v['fit']['poke_through']['total']} | {v['face']['eye_ratio']:.4f} | {v['face']['scalp_ratio']:.4f} | "
+            f"{v['ground']['sit_min_z'] * 1000.0:.1f} | {v['glb_facts']['vertices_total']} | {spring:.0f} |"
+        )
+    lines.append("")
+    for v in report["variants"]:
+        for kind in ("fail", "warn"):
+            for msg in v.get(kind, []):
+                lines.append(f"- **{kind.upper()}** `{v['tag']}`: {msg}")
+    if report["godot_log_errors"]:
+        lines += ["", "## Godot log errors", ""] + [f"- `{e}`" for e in report["godot_log_errors"][:20]]
+    lines += [
+        "",
+        "Holes = covered skin still visible after shrinking the body 2 cm: a real opening in the clothes (visible in game).",
+        "Poke = clothing-covered skin outside the clothes; the exporter deletes that skin, so it is a fit indicator only.",
+    ]
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def write_blender_overview(variants: List[Dict[str, Any]], path: str) -> bool:
+    """Front view + neutral face of every variant side by side (needs Pillow; skipped without it)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    tile, cols = 240, 5
+    good = [v for v in variants if not v.get("error") and os.path.isfile(v.get("sheet", ""))]
+    if not good:
+        return False
+    rows = math.ceil(len(good) / cols)
+    sheet = Image.new("RGB", (cols * tile * 2, rows * tile), (41, 41, 43))
+    for i, v in enumerate(good):
+        src = Image.open(v["sheet"]).convert("RGB")
+        cell = src.height // 2
+        front = src.crop((0, 0, cell, cell)).resize((tile, tile), Image.LANCZOS)
+        face = src.crop((0, cell, cell, cell * 2)).resize((tile, tile), Image.LANCZOS)
+        x, y = (i % cols) * tile * 2, (i // cols) * tile
+        sheet.paste(front, (x, y))
+        sheet.paste(face, (x + tile, y))
+    sheet.save(path)
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Self-test
+# ---------------------------------------------------------------------------------------------------------------
+
+# Deliberately broken heroes and the text the matching FAIL must contain.
+SELF_TEST: Dict[str, str] = {
+    "holes": "see-through holes",
+    "eyes": "eyes cover",
+    "cap": "head skin through headwear",
+    "ground": "off the floor",
+}
+
+
+def self_test(blender: str, out_dir: str, jobs: int) -> int:
+    """Prove that the fit checks can fail: the hero must pass, every sabotaged hero must fail its check."""
+    for sub in ("logs", "glb", "sheets", "variants"):
+        os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
+    variants: List[Dict[str, Any]] = [{"tag": HERO_TAG, "morph_files": []}]
+    variants += [{"tag": f"selftest-{name}", "morph_files": [], "sabotage": name} for name in SELF_TEST]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for variant, data in zip(variants, pool.map(lambda v: run_blender(blender, v, out_dir, True), variants)):
+            variant.update(data)
+    broken = [v["tag"] for v in variants if v.get("error")]
+    if broken:
+        print(f"SELFTEST_FAIL build errors: {broken}")
+        return 2
+    for v in variants:
+        v["glb_facts"] = glb_facts(v["glb"])
+        v["godot_skipped"] = True
+    hero = variants[0]
+    ok = True
+    for v in variants:
+        judge(v, hero)
+        if v["tag"] == HERO_TAG:
+            good = not v["fail"]
+            print(f"  {v['tag']}: {'passes' if good else 'UNEXPECTED FAIL ' + str(v['fail'])}")
+        else:
+            needle = SELF_TEST[v["sabotage"]]
+            good = any(needle in msg for msg in v["fail"])
+            print(f"  {v['tag']}: {'caught' if good else 'NOT CAUGHT'} -> {v['fail']}")
+        ok = ok and good
+    print("SELFTEST_OK" if ok else "SELFTEST_FAIL")
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Entry
+# ---------------------------------------------------------------------------------------------------------------
+
+def _default_tool(env_name: str, relative: str) -> str:
+    return os.environ.get(env_name) or os.path.abspath(os.path.join(REPO, relative))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default=os.path.join(REPO, "build", "harness"))
+    ap.add_argument("--only", default="", help="Comma separated variant tags (the hero is always added)")
+    ap.add_argument("--quick", action="store_true", help="Fewer poses and views per variant")
+    ap.add_argument("--jobs", type=int, default=3, help="Parallel Blender processes")
+    ap.add_argument("--skip-godot", action="store_true")
+    ap.add_argument("--list", action="store_true", help="Print the variant matrix and exit")
+    ap.add_argument("--self-test", action="store_true",
+                    help="Check the checks: sabotaged heroes must fail (Blender only, ~1 min)")
+    ap.add_argument("--blender", default=_default_tool("KLUB_BLENDER", "../../blender-5.3.0-windows-x64/blender.exe"))
+    ap.add_argument("--godot", default=_default_tool("KLUB_GODOT", "../../Godot/Godot_v4.7.2-stable_win64_console.exe"))
+    args = ap.parse_args()
+
+    matrix = discover_matrix()
+    if args.list:
+        for v in matrix:
+            print(v["tag"])
+        return 0
+    if args.only:
+        wanted = {t.strip() for t in args.only.split(",") if t.strip()} | {HERO_TAG}
+        unknown = wanted - {v["tag"] for v in matrix}
+        if unknown:
+            print(f"Unknown variant tags: {sorted(unknown)}")
+            return 2
+        matrix = [v for v in matrix if v["tag"] in wanted]
+    for exe in (args.blender,) + (() if args.skip_godot else (args.godot,)):
+        if not os.path.isfile(exe):
+            print(f"Tool not found: {exe}")
+            return 2
+
+    out_dir = os.path.abspath(args.out)
+    if args.self_test:
+        if not os.path.isfile(args.blender):
+            print(f"Tool not found: {args.blender}")
+            return 2
+        return self_test(args.blender, os.path.join(out_dir, "selftest"), args.jobs)
+    for sub in ("logs", "glb", "sheets", "variants"):
+        os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
+    t0 = time.time()
+
+    print(f"Building {len(matrix)} variants with {args.jobs} Blender processes...")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        futures = {pool.submit(run_blender, args.blender, v, out_dir, args.quick): v for v in matrix}
+        for fut in concurrent.futures.as_completed(futures):
+            variant = futures[fut]
+            variant.update(fut.result())
+            print(f"  {variant['tag']}: {variant.get('error') or str(variant.get('wall_seconds')) + ' s'}")
+
+    for v in matrix:
+        if not v.get("error"):
+            v["glb_facts"] = glb_facts(v["glb"])
+    hero = next(v for v in matrix if v["tag"] == HERO_TAG)
+    if hero.get("error"):
+        print("The hero baseline did not build:", hero["error"])
+        return 2
+    hero["regression"] = glb_diff.diff(HERO_GLB, hero["glb"], 1e-4)
+
+    godot: Dict[str, Any] = {"log_errors": [], "variants": {}}
+    godot_status = "skipped"
+    if not args.skip_godot:
+        print("Running the Godot runtime check...")
+        godot = run_godot(args.godot, out_dir, [v["tag"] for v in matrix if not v.get("error")])
+        godot_status = (
+            f"exit {godot['exit_code']}, {'finished' if godot['finished'] else 'DID NOT FINISH'}, "
+            f"{len(godot['log_errors'])} error lines in the log"
+        )
+    for v in matrix:
+        v["godot_skipped"] = args.skip_godot
+        v["godot"] = godot["variants"].get(v["tag"])
+
+    for v in matrix:
+        judge(v, hero)
+    harness_failures: List[str] = []
+    if not args.skip_godot and (not godot.get("finished") or godot["log_errors"]):
+        harness_failures.append("Godot run did not finish cleanly or logged errors")
+
+    failed = [v["tag"] for v in matrix if v["fail"]]
+    warned = [v["tag"] for v in matrix if v["warn"] and not v["fail"]]
+    report = {
+        "quick": args.quick,
+        "seconds": round(time.time() - t0, 1),
+        "limits": LIMITS,
+        "summary": {"count": len(matrix), "failed": len(failed), "warned": len(warned),
+                    "failed_tags": failed, "warned_tags": warned, "harness_failures": harness_failures},
+        "godot_status": godot_status,
+        "godot_log_errors": godot["log_errors"],
+        "variants": matrix,
+    }
+    with open(os.path.join(out_dir, "report.json"), "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(report, fh, indent=2)
+    write_markdown(report, os.path.join(out_dir, "report.md"))
+    write_blender_overview(matrix, os.path.join(out_dir, "blender_overview.png"))
+
+    print(f"HARNESS_DONE variants={len(matrix)} fail={len(failed)} warn={len(warned)} "
+          f"godot=[{godot_status}] time={report['seconds']}s report={os.path.join(out_dir, 'report.md')}")
+    for tag in failed:
+        print(f"  FAIL {tag}: {next(v for v in matrix if v['tag'] == tag)['fail']}")
+    return 1 if (failed or harness_failures) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

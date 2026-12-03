@@ -35,7 +35,11 @@ from character_engine.rig import (  # noqa: E402
     build_character_rig,
 )
 from character_engine.animations import build_core_animations  # noqa: E402
-from character_engine.exporter import export_character_glb, mark_exposed_body_faces  # noqa: E402
+from character_engine.exporter import (  # noqa: E402
+    ensure_canonical_uvs,
+    export_character_glb,
+    mark_exposed_body_faces,
+)
 from character_engine.morph import apply_morph  # noqa: E402
 
 
@@ -94,6 +98,7 @@ def build(
 
     # Canonical-space bookkeeping must happen before the warp (it measures canonical landmarks).
     mark_exposed_body_faces(char_objs["Char_Body"], char_spec, outfit_spec)
+    canonical_uvs = ensure_canonical_uvs(arm_obj)
     morph_report = apply_morph(arm_obj, char_spec, morph, force=force_morph)
 
     glb_audit = export_character_glb(
@@ -116,6 +121,7 @@ def build(
         "shape_keys": rig_info["shape_keys"],
         "actions": list(actions.keys()),
         "morph": morph_report,
+        "canonical_uvs": canonical_uvs,
         "glb_audit": glb_audit,
         "drawstring_audit": drawstring_audit,
         "legs_elbows_audit": legs_elbows_audit,

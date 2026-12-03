@@ -10,7 +10,7 @@ import json
 import math
 import os
 import struct
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import bpy
 import bmesh
 from mathutils import Vector
@@ -152,11 +152,12 @@ def _exposed_predicate(spec: CharacterSpec, outfit_spec: OutfitSpec):
     return _is_exposed_poly_center
 
 
-def _ensure_uv_layer(obj: bpy.types.Object) -> bool:
+def _ensure_uv_layer(obj: bpy.types.Object, face_flags: Optional[List[int]] = None) -> bool:
     """Give `obj` a fallback Smart-UV map when it has none (garments with authored UVs are left untouched).
 
     Runs on the pre-SubD cage so the SubD bake interpolates the UVs. Without UVs Godot cannot generate
     tangents (import error) and no texture / normal map can ever be applied.
+    `face_flags` (one int per polygon) limits the unwrap to the flagged faces.
     """
     mesh = obj.data
     if len(mesh.uv_layers) > 0:
@@ -165,11 +166,38 @@ def _ensure_uv_layer(obj: bpy.types.Object) -> bool:
     if mesh.shape_keys is not None:
         obj.active_shape_key_index = 0
     _select_only(obj)
+    if face_flags is not None:
+        mesh.polygons.foreach_set("select", [bool(f) for f in face_flags])
+        mesh.update()
     bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
+    if face_flags is None:
+        bpy.ops.mesh.select_all(action="SELECT")
+    else:
+        bpy.ops.mesh.select_mode(type="FACE")
     bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.003, scale_to_bounds=False)
     bpy.ops.object.mode_set(mode="OBJECT")
     return True
+
+
+def ensure_canonical_uvs(arm_obj: bpy.types.Object) -> List[str]:
+    """Fallback UVs for every rigged mesh, made in canonical space (call before `apply_morph`).
+
+    A proportion morph changes face angles, so unwrapping after it would give each variant its own UV
+    islands and vertex splits. Unwrapping the canonical shape keeps one UV layout for all variants.
+    The body unwraps only its exposed faces: the covered ones are deleted at export.
+    """
+    done: List[str] = []
+    for obj in bpy.data.objects:
+        if obj.type != "MESH" or not any(m.type == "ARMATURE" and m.object == arm_obj for m in obj.modifiers):
+            continue
+        flags: Optional[List[int]] = None
+        stored = obj.data.attributes.get(EXPOSED_FACE_ATTR)
+        if stored is not None:
+            flags = [0] * len(obj.data.polygons)
+            stored.data.foreach_get("value", flags)
+        if _ensure_uv_layer(obj, flags):
+            done.append(obj.name)
+    return done
 
 
 def _bake_subd_preserving_shape_keys(obj: bpy.types.Object, subd_level: int) -> None:

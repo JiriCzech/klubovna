@@ -30,3 +30,6 @@ Desktop.ini
 *~
 
 # Note: blender/renders/ and docs/references/ remain tracked intentionally for LookDev & visual verification.
+
+# Local build / harness output
+build/
