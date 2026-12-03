@@ -213,7 +213,7 @@ func _check_variant(tag: String, tiles: Array[Image]) -> Dictionary:
 	rig.name = "Rig"
 	rig.initial_animation = CharacterRig.ANIM_IDLE_STAND
 	rig.auto_blink_enabled = false
-	rig.appearance = load(APPEARANCE_PATH) as CharacterAppearance
+	rig.appearance = _appearance_for(model)
 	rig.add_child(model)
 	add_child(rig)
 	_label.text = tag
@@ -383,3 +383,20 @@ func _save_overview(tiles: Array[Image]) -> void:
 		var dst: Vector2i = Vector2i((i % per_row) * TILE_SIZE.x, (i / per_row) * TILE_SIZE.y)
 		sheet.blit_rect(tiles[i], Rect2i(Vector2i.ZERO, TILE_SIZE), dst)
 	sheet.save_png(_out_dir.path_join("godot_overview.png"))
+
+
+## The preset appearance with the head item ids switched to what this GLB carries, so nothing baked is hidden.
+func _appearance_for(model: Node3D) -> CharacterAppearance:
+	var look: CharacterAppearance = (load(APPEARANCE_PATH) as CharacterAppearance).duplicate() as CharacterAppearance
+	var skeleton: Node = model.get_node_or_null("Char_Armature/Skeleton3D")
+	if skeleton == null:
+		return look
+	if skeleton.has_node("Outfit_Beanie"):
+		look.hat_id = "beanie"
+	elif not skeleton.has_node("Outfit_Cap"):
+		look.hat_id = "none"
+	if not skeleton.has_node("Outfit_Hair"):
+		look.hair_id = "bald"
+	if skeleton.has_node("Outfit_Glasses"):
+		look.glasses_id = "glasses_round"
+	return look

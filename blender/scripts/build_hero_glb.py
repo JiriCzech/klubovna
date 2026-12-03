@@ -24,7 +24,7 @@ if _THIS_DIR not in sys.path:
 
 import bpy  # noqa: E402
 
-from character_engine.config import MorphSpec, OutfitSpec, make_canonical_spec  # noqa: E402
+from character_engine.config import MorphSpec, make_canonical_spec, make_outfit_spec  # noqa: E402
 from character_engine.materials import build_character_materials, build_wardrobe_materials  # noqa: E402
 from character_engine.base_body import build_character_base  # noqa: E402
 from character_engine.wardrobe import build_wardrobe_outfit  # noqa: E402
@@ -52,6 +52,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--spec", default="", help="Optional JSON file with CharacterSpec FEATURE field overrides")
     parser.add_argument("--morph", default="", help="Optional JSON file with MorphSpec fields (per-NPC proportions)")
     parser.add_argument("--force-morph", action="store_true", help="Run the warp even for a neutral morph (math check)")
+    parser.add_argument("--outfit", default="", help="Optional JSON file with OutfitSpec fields (hair, hat, glasses...)")
     return parser.parse_args(argv)
 
 
@@ -61,18 +62,20 @@ def build(
     spec_overrides: Optional[Dict[str, Any]] = None,
     morph: Optional[MorphSpec] = None,
     force_morph: bool = False,
+    outfit_overrides: Optional[Dict[str, Any]] = None,
 ) -> dict:
     clear_scene()
 
     char_spec = make_canonical_spec(spec_overrides)
     morph = morph or MorphSpec()
-    outfit_spec = OutfitSpec()
+    outfit_spec = make_outfit_spec(outfit_overrides)
 
     materials = build_character_materials(char_spec)
     build_wardrobe_materials(outfit_spec, materials)
 
     char_objs = build_character_base(char_spec, materials)
     outfit_groups = build_wardrobe_outfit(char_spec, outfit_spec, char_objs, materials)
+    outfit_group_names = {group: [o.name for o in objs] for group, objs in outfit_groups.items()}
 
     rig_info = build_character_rig(char_spec, char_objs, outfit_groups)
     arm_obj = rig_info["armature"]
@@ -120,6 +123,12 @@ def build(
         "bone_count": rig_info["bone_count"],
         "shape_keys": rig_info["shape_keys"],
         "actions": list(actions.keys()),
+        "head_items": {
+            "hair_id": outfit_spec.hair_id,
+            "hat_id": outfit_spec.hat_id,
+            "glasses_id": outfit_spec.glasses_id,
+        },
+        "outfit_groups": outfit_group_names,
         "morph": morph_report,
         "canonical_uvs": canonical_uvs,
         "glb_audit": glb_audit,
@@ -138,12 +147,17 @@ if __name__ == "__main__":
     if args.morph:
         with open(args.morph, "r", encoding="utf-8") as fh:
             morph_spec = MorphSpec(**json.load(fh))
+    outfit_overrides: Dict[str, Any] = {}
+    if args.outfit:
+        with open(args.outfit, "r", encoding="utf-8") as fh:
+            outfit_overrides = json.load(fh)
     result = build(
         os.path.abspath(args.out),
         os.path.abspath(args.blend) if args.blend else "",
         overrides,
         morph_spec,
         args.force_morph,
+        outfit_overrides,
     )
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:

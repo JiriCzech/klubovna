@@ -35,6 +35,8 @@ import glb_diff  # noqa: E402
 
 PRESET_DIR = os.path.join(REPO, "blender", "scripts", "presets", "morphs")
 HERO_GLB = os.path.join(REPO, "godot", "assets", "characters", "hero_grey_hoodie.glb")
+LOOK_DIR = os.path.join(REPO, "blender", "scripts", "presets", "looks")
+LOOK_SEP = "__"     # <variant tag>__<look>: the same head wearing another hair / hat / glasses set
 HERO_TAG = "hero"
 OUTFITS = ["grey_hoodie"]  # one outfit until the garment registry exists (phase 4)
 
@@ -48,6 +50,8 @@ LIMITS: Dict[str, float] = {
     "ear_side_drop": 0.15,             # FAIL: visible share of the ear from the side may drop this much (buried)
     "scalp_factor": 1.3,               # FAIL: head skin seen from above / behind
     "scalp_extra": 0.01,
+    "glasses_front_min": 0.55,         # FAIL: visible share of the glasses from the front on the hero head (absolute)
+    "glasses_drop": 0.12,              # FAIL: glasses visibility vs the same look on the hero head (sunk / lifted off)
     "ground_rest_m": 0.005,            # FAIL: lowest point in rest pose must be on the floor (absolute)
     "ground_pose_m": 0.02,             # FAIL: lowest foot point in sit / walk vs hero
     "weight_sum_tolerance": 0.01,      # FAIL: skin weights must sum to 1
@@ -62,9 +66,11 @@ LIMITS: Dict[str, float] = {
 def discover_matrix() -> List[Dict[str, Any]]:
     """Variant list from the `body_*`, `head_*` and `face_*` presets (the hero counts as each of them).
 
-    Two blocks instead of the full cube, so every pair of axes that can interact is covered:
+    Three blocks instead of the full cube, so every pair of axes that can interact is covered:
       - body x head on the hero face: full fit measurement (clothes on every body, cap and hair on every head)
       - head x face on the hero body: the body is the hero's, so the quick fit pass is enough
+      - head x look (`presets/looks/look_*.json`: hair, hat, glasses) on the hero body and face: quick pass,
+        judged against the same look on the hero head
     """
     axes: Dict[str, List[Tuple[str, Optional[str]]]] = {k: [(HERO_TAG, None)] for k in ("body", "head", "face")}
     for name in sorted(os.listdir(PRESET_DIR)):
@@ -74,19 +80,29 @@ def discover_matrix() -> List[Dict[str, Any]]:
         for axis in axes:
             if stem.startswith(axis + "_"):
                 axes[axis].append((stem[len(axis) + 1:], os.path.join(PRESET_DIR, name)))
+    looks: List[Tuple[str, str]] = []
+    if os.path.isdir(LOOK_DIR):
+        for name in sorted(os.listdir(LOOK_DIR)):
+            stem, ext = os.path.splitext(name)
+            if ext == ".json" and stem.startswith("look_"):
+                looks.append((stem[len("look_"):], os.path.join(LOOK_DIR, name)))
     variants: List[Dict[str, Any]] = []
 
-    def _add(body, head, face, outfit, head_only):
+    def _add(body, head, face, outfit, head_only, look=None):
         if body[0] == head[0] == face[0] == HERO_TAG:
             tag = HERO_TAG
         else:
             tag = f"{body[0]}-{head[0]}" + (f"-{face[0]}" if face[0] != HERO_TAG else "")
         if len(OUTFITS) > 1:
             tag = f"{tag}-{outfit}"
+        if look:
+            tag = f"{tag}{LOOK_SEP}{look[0]}"
         variants.append({
             "tag": tag, "body": body[0], "head": head[0], "face": face[0], "outfit": outfit,
+            "look": look[0] if look else "",
             "head_only": head_only,
             "morph_files": [p for p in (body[1], head[1], face[1]) if p],
+            "outfit_files": [look[1]] if look else [],
         })
 
     for outfit in OUTFITS:
@@ -96,7 +112,15 @@ def discover_matrix() -> List[Dict[str, Any]]:
         for head in axes["head"]:
             for face in axes["face"][1:]:
                 _add(axes["body"][0], head, face, outfit, True)
+        for look in looks:
+            for head in axes["head"]:
+                _add(axes["body"][0], head, axes["face"][0], outfit, True, look)
     return variants
+
+
+def look_base_tag(look: str) -> str:
+    """Tag of the hero head wearing `look`: the baseline for that look on every other head."""
+    return f"{HERO_TAG}{LOOK_SEP}{look}"
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -111,6 +135,8 @@ def run_blender(blender: str, variant: Dict[str, Any], out_dir: str, quick: bool
     ]
     if variant["morph_files"]:
         cmd += ["--morph"] + variant["morph_files"]
+    if variant.get("outfit_files"):
+        cmd += ["--outfit"] + variant["outfit_files"]
     if quick or variant.get("head_only"):
         cmd.append("--quick")
     if variant.get("sabotage"):
@@ -223,8 +249,33 @@ def run_godot(godot: str, out_dir: str, only: List[str]) -> Dict[str, Any]:
 # Verdicts
 # ---------------------------------------------------------------------------------------------------------------
 
-def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
-    """Fill `variant['fail']` / `variant['warn']` by comparing with the hero baseline."""
+def _look_problems(variant: Dict[str, Any]) -> List[str]:
+    """A look baseline has no reference to copy: check that the head slots it asks for were really built."""
+    items, groups = variant.get("head_items", {}), variant.get("outfit_groups", {})
+    meshes = variant["glb_facts"]["meshes"]
+    wanted = {
+        "hair": items.get("hair_id") != "bald",
+        "hat": items.get("hat_id") != "none",
+        "glasses": items.get("glasses_id") != "none",
+    }
+    problems: List[str] = []
+    for slot, want in wanted.items():
+        names = groups.get(slot, [])
+        if want and not names:
+            problems.append(f"look asks for {slot} but none was built")
+        if not want and names:
+            problems.append(f"look asks for no {slot} but {names} was built")
+        problems.extend(f"{name} is missing in the GLB" for name in names if name not in meshes)
+    return problems
+
+
+def judge(variant: Dict[str, Any], hero: Dict[str, Any], look_base: Optional[Dict[str, Any]] = None) -> None:
+    """Fill `variant['fail']` / `variant['warn']` by comparing with the hero baseline.
+
+    A variant with a look (other hair / hat / glasses) has a different mesh set and face coverage than the hero,
+    so those are compared with `look_base`: the hero head wearing the same look. The look baseline itself
+    (`look_base` is None) is checked against the hero where that still makes sense, plus absolute checks.
+    """
     fail: List[str] = []
     warn: List[str] = []
     variant["fail"], variant["warn"] = fail, warn
@@ -232,27 +283,41 @@ def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
         fail.append(variant["error"])
         return
     is_hero = variant["tag"] == HERO_TAG
+    look = variant.get("look") or ""
+    is_look_base = bool(look) and look_base is None
+    if look_base is not None and look_base.get("error"):
+        fail.append(f"look baseline {look_base['tag']} did not build")
+        return
+    ref = look_base if look_base is not None else hero      # what the meshes and the face must match
+    ref_name = ref["tag"]
 
     # GLB structure
-    facts, hero_facts = variant["glb_facts"], hero["glb_facts"]
+    facts, hero_facts, ref_facts = variant["glb_facts"], hero["glb_facts"], ref["glb_facts"]
     fail.extend(facts["problems"])
     if facts["joints"] != hero_facts["joints"]:
         fail.append(f"skeleton differs from hero ({len(facts['joints'])} vs {len(hero_facts['joints'])} joints)")
     if facts["animations"] != hero_facts["animations"]:
         fail.append(f"animations differ from hero: {facts['animations']}")
-    if sorted(facts["meshes"]) != sorted(hero_facts["meshes"]):
-        fail.append("mesh set differs from hero")
-    if facts["materials"] != hero_facts["materials"]:
-        fail.append("material set differs from hero")
+    if is_look_base:
+        fail.extend(_look_problems(variant))
+    else:
+        if sorted(facts["meshes"]) != sorted(ref_facts["meshes"]):
+            fail.append(f"mesh set differs from {ref_name}")
+        if facts["materials"] != ref_facts["materials"]:
+            fail.append(f"material set differs from {ref_name}")
     if abs(facts["bounds_min"][1]) > LIMITS["ground_rest_m"]:
         fail.append(f"GLB rest pose is {facts['bounds_min'][1]:+.4f} m off the floor")
     if is_hero and variant.get("regression") and not variant["regression"]["ok"]:
         fail.append(f"hero differs from committed GLB: {variant['regression']['issues'][:3]}")
+    # A look baseline swaps its head items on purpose (another hair mesh under the same name).
+    swapped = {name for slot in ("hair", "hat", "glasses") for name in variant.get("outfit_groups", {}).get(slot, [])}
     changed = [m for m, info in facts["meshes"].items()
-               if m in hero_facts["meshes"] and info["vertices"] != hero_facts["meshes"][m]["vertices"]]
+               if m in ref_facts["meshes"] and info["vertices"] != ref_facts["meshes"][m]["vertices"]
+               and not (is_look_base and m in swapped)]
     variant["uv_layout_differs"] = changed
     if changed:
-        warn.append(f"vertex count differs from hero on {len(changed)} meshes (fallback UV islands are per variant)")
+        warn.append(f"vertex count differs from {ref_name} on {len(changed)} meshes "
+                    "(fallback UV islands are per variant)")
 
     # Fit (head-only variants ran the quick pass, so they are compared with the hero's quick pass)
     fit = variant["fit"]
@@ -266,17 +331,32 @@ def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
         warn.append(f"covered skin outside clothes: {poke} px (hero {hero_poke})")
 
     # Face
-    face, hero_face = variant["face"], hero["face"]
-    if abs(face["eye_visible"] - hero_face["eye_visible"]) > LIMITS["eye_visible_tolerance"]:
-        fail.append(f"eyes visible {face['eye_visible']:.2f} vs hero {hero_face['eye_visible']:.2f} "
+    face, ref_face = variant["face"], ref["face"]
+    has_glasses = face.get("glasses_front") is not None
+    if abs(face["eye_visible"] - ref_face["eye_visible"]) > LIMITS["eye_visible_tolerance"]:
+        fail.append(f"eyes visible {face['eye_visible']:.2f} vs {ref_name} {ref_face['eye_visible']:.2f} "
                     "(sunk in or popping out)")
-    if abs(face["ear_front"] - hero_face["ear_front"]) > LIMITS["ear_front_tolerance"]:
-        fail.append(f"ears visible from the front {face['ear_front']:.2f} vs hero {hero_face['ear_front']:.2f} "
-                    "(detached or buried)")
-    if face["ear_side"] < hero_face["ear_side"] - LIMITS["ear_side_drop"]:
-        fail.append(f"ear visible from the side {face['ear_side']:.2f} vs hero {hero_face['ear_side']:.2f} (buried)")
-    if face["scalp_ratio"] > hero_face["scalp_ratio"] * LIMITS["scalp_factor"] + LIMITS["scalp_extra"]:
-        fail.append(f"head skin through headwear: {face['scalp_ratio']:.4f} (hero {hero_face['scalp_ratio']:.4f})")
+    if abs(face["ear_front"] - ref_face["ear_front"]) > LIMITS["ear_front_tolerance"]:
+        fail.append(f"ears visible from the front {face['ear_front']:.2f} vs {ref_name} "
+                    f"{ref_face['ear_front']:.2f} (detached or buried)")
+    if face["ear_side"] < ref_face["ear_side"] - LIMITS["ear_side_drop"]:
+        fail.append(f"ear visible from the side {face['ear_side']:.2f} vs {ref_name} "
+                    f"{ref_face['ear_side']:.2f} (buried)")
+    # A bald look baseline shows its whole scalp on purpose; every other head is compared with its reference.
+    if not (is_look_base and not face["has_headwear"]):
+        if face["scalp_ratio"] > ref_face["scalp_ratio"] * LIMITS["scalp_factor"] + LIMITS["scalp_extra"]:
+            fail.append(f"head skin through headwear: {face['scalp_ratio']:.4f} "
+                        f"({ref_name} {ref_face['scalp_ratio']:.4f})")
+    if has_glasses:
+        if is_look_base or ref_face.get("glasses_front") is None:
+            if face["glasses_front"] < LIMITS["glasses_front_min"]:
+                fail.append(f"glasses visible from the front {face['glasses_front']:.2f} "
+                            f"(limit {LIMITS['glasses_front_min']:.2f}: sunk into the face)")
+        else:
+            for key, label in (("glasses_front", "front"), ("glasses_side", "side")):
+                if abs(face[key] - ref_face[key]) > LIMITS["glasses_drop"]:
+                    fail.append(f"glasses visible from the {label} {face[key]:.2f} vs {ref_name} "
+                                f"{ref_face[key]:.2f} (sunk in or lifted off)")
 
     # Ground
     ground = variant["ground"]
@@ -298,8 +378,9 @@ def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
         hero_gd = hero.get("godot") or {}
         if hero_gd and gd.get("bone_count") != hero_gd.get("bone_count"):
             fail.append("Godot: bone count differs from hero")
-        if hero_gd and gd.get("mesh_count") != hero_gd.get("mesh_count"):
-            fail.append("Godot: mesh count differs from hero")
+        ref_gd = ref.get("godot") or {}
+        if not is_look_base and ref_gd and gd.get("mesh_count") != ref_gd.get("mesh_count"):
+            fail.append(f"Godot: mesh count differs from {ref_name}")
 
 
 def write_markdown(report: Dict[str, Any], path: str) -> None:
@@ -381,7 +462,9 @@ SELF_TEST: Dict[str, str] = {
     "ears": "ears visible from the front",
     "cap": "head skin through headwear",
     "ground": "off the floor",
+    "glasses": "glasses visible",
 }
+SELF_TEST_LOOKS: Dict[str, str] = {"glasses": "cap_glasses"}     # sabotages that need a look to break
 
 
 def self_test(blender: str, out_dir: str, jobs: int) -> int:
@@ -389,7 +472,15 @@ def self_test(blender: str, out_dir: str, jobs: int) -> int:
     for sub in ("logs", "glb", "sheets", "variants"):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
     variants: List[Dict[str, Any]] = [{"tag": HERO_TAG, "morph_files": []}]
-    variants += [{"tag": f"selftest-{name}", "morph_files": [], "sabotage": name} for name in SELF_TEST]
+    for look in sorted(set(SELF_TEST_LOOKS.values())):
+        look_file = os.path.join(LOOK_DIR, f"look_{look}.json")
+        variants.append({"tag": look_base_tag(look), "morph_files": [], "look": look, "outfit_files": [look_file]})
+    for name in SELF_TEST:
+        look = SELF_TEST_LOOKS.get(name, "")
+        variants.append({
+            "tag": f"selftest-{name}", "morph_files": [], "sabotage": name, "look": look,
+            "outfit_files": [os.path.join(LOOK_DIR, f"look_{look}.json")] if look else [],
+        })
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for variant, data in zip(variants, pool.map(lambda v: run_blender(blender, v, out_dir, True), variants)):
             variant.update(data)
@@ -401,10 +492,11 @@ def self_test(blender: str, out_dir: str, jobs: int) -> int:
         v["glb_facts"] = glb_facts(v["glb"])
         v["godot_skipped"] = True
     hero = variants[0]
+    bases = {v["look"]: v for v in variants if v.get("look") and not v.get("sabotage")}
     ok = True
     for v in variants:
-        judge(v, hero)
-        if v["tag"] == HERO_TAG:
+        judge(v, hero, bases.get(v.get("look", "")) if v.get("sabotage") else None)
+        if not v.get("sabotage"):
             good = not v["fail"]
             print(f"  {v['tag']}: {'passes' if good else 'UNEXPECTED FAIL ' + str(v['fail'])}")
         else:
@@ -449,6 +541,7 @@ def main() -> int:
         if unknown:
             print(f"Unknown variant tags: {sorted(unknown)}")
             return 2
+        wanted |= {look_base_tag(v["look"]) for v in matrix if v["tag"] in wanted and v["look"]}
         matrix = [v for v in matrix if v["tag"] in wanted]
     for exe in (args.blender,) + (() if args.skip_godot else (args.godot,)):
         if not os.path.isfile(exe):
@@ -508,8 +601,10 @@ def main() -> int:
         v["godot_skipped"] = args.skip_godot
         v["godot"] = godot["variants"].get(v["tag"])
 
+    look_bases = {v["look"]: v for v in matrix if v["look"] and v["tag"] == look_base_tag(v["look"])}
     for v in matrix:
-        judge(v, hero)
+        base = look_bases.get(v["look"])
+        judge(v, hero, base if base is not v else None)
     harness_failures: List[str] = []
     if not args.skip_godot and (not godot.get("finished") or godot["log_errors"]):
         harness_failures.append("Godot run did not finish cleanly or logged errors")

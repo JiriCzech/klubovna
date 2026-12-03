@@ -53,6 +53,7 @@ BLUE = (0.0, 0.0, 1.0, 1.0)
 WHITE = (1.0, 1.0, 1.0, 1.0)
 SHRINK_M = 0.02
 HEADWEAR_PREFIXES = ("Outfit_Cap", "Outfit_Hair", "Outfit_Beanie", "Outfit_Hat")
+GLASSES_PREFIX = "Outfit_Glasses"
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -66,6 +67,7 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--tag", required=True)
     ap.add_argument("--morph", nargs="*", default=[])
     ap.add_argument("--spec", default="")
+    ap.add_argument("--outfit", nargs="*", default=[], help="JSON files with OutfitSpec fields (look presets)")
     ap.add_argument("--quick", action="store_true", help="Fewer poses and views (smoke test)")
     ap.add_argument("--sabotage", default="", choices=["", *SABOTAGES],
                     help="Self-test only: break the built character on purpose so a check must fail")
@@ -116,6 +118,11 @@ def _sabotage_cap() -> None:
     _move_vertices(obj, lambda co: centre + (co - centre) * 0.88)
 
 
+def _sabotage_glasses() -> None:
+    """Push the glasses 3.5 cm back into the face."""
+    _move_vertices(bpy.data.objects["Outfit_Glasses"], lambda co: co + Vector((0.0, 0.035, 0.0)))
+
+
 def _sabotage_ground() -> None:
     """Lift the whole character 5 cm off the floor."""
     bpy.data.objects["Char_Armature"].location.z += 0.05
@@ -127,6 +134,7 @@ SABOTAGES = {
     "eyes": _sabotage_eyes,
     "ears": _sabotage_ears,
     "cap": _sabotage_cap,
+    "glasses": _sabotage_glasses,
     "ground": _sabotage_ground,
 }
 
@@ -445,6 +453,13 @@ def measure_face(st: Stage) -> Dict[str, Any]:
     st.aim(center, 90.0, 0.0, head_len * 2.2)
     ear_side = _visible_fraction(st, "Char_Ear_L")
 
+    glasses_front = glasses_side = None
+    if any(o.name.startswith(GLASSES_PREFIX) for o in st.meshes):
+        st.aim(center, 0.0, 0.0, head_len * 2.2)
+        glasses_front = _visible_fraction(st, GLASSES_PREFIX)
+        st.aim(center, 90.0, 0.0, head_len * 2.2)
+        glasses_side = _visible_fraction(st, GLASSES_PREFIX)
+
     has_headwear = any(o.name.startswith(HEADWEAR_PREFIXES) for o in st.meshes)
     for o in st.meshes + [st.body_culled]:
         _paint(o, RED if o.name == "Char_Head" else WHITE)
@@ -458,6 +473,8 @@ def measure_face(st: Stage) -> Dict[str, Any]:
         "eye_visible": eye_visible,
         "ear_front": ear_front,
         "ear_side": ear_side,
+        "glasses_front": glasses_front,
+        "glasses_side": glasses_side,
         "has_headwear": has_headwear,
         "scalp_ratio": round(scalp_red / max(1, scalp_all), 5),
     }
@@ -573,8 +590,15 @@ def main() -> None:
         with open(args.spec, "r", encoding="utf-8") as fh:
             spec_overrides = json.load(fh)
 
+    outfit_overrides: Dict[str, Any] = {}
+    for path in args.outfit:
+        with open(path, "r", encoding="utf-8") as fh:
+            outfit_overrides.update(json.load(fh))
+
     glb_path = os.path.join(args.out_dir, "glb", f"{args.tag}.glb")
-    build_report = builder.build(glb_path, "", spec_overrides, MorphSpec(name=args.tag, **morph_fields))
+    build_report = builder.build(
+        glb_path, "", spec_overrides, MorphSpec(name=args.tag, **morph_fields), outfit_overrides=outfit_overrides
+    )
 
     if args.sabotage:
         SABOTAGES[args.sabotage]()
@@ -584,6 +608,9 @@ def main() -> None:
         "sabotage": args.sabotage,
         "morph": morph_fields,
         "spec": spec_overrides,
+        "look_overrides": outfit_overrides,
+        "head_items": build_report["head_items"],
+        "outfit_groups": build_report["outfit_groups"],
         "glb": glb_path,
         "bone_count": build_report["bone_count"],
         "ground_dz": build_report["morph"].get("ground_dz", 0.0),

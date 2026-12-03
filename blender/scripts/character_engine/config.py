@@ -221,8 +221,11 @@ class OutfitSpec:
     preset_name: str = "preset_grey_hoodie"
 
     # Slot IDs (aligned 1:1 with Godot CharacterAppearance resource fields)
+    # hair_id: bald | hair_short | hair_fringe | hair_curly (hair_short_cap = legacy name of hair_short)
+    # hat_id: none | cap_classic | beanie        glasses_id: none | glasses_round
     hair_id: str = "hair_short_cap"
     hat_id: str = "cap_classic"
+    glasses_id: str = "none"
     hoodie_id: str = "hoodie_basic"
     bottoms_id: str = "sweatpants_relaxed"
     shoes_id: str = "sneakers_chunky"
@@ -234,6 +237,9 @@ class OutfitSpec:
     cap_front_srgb: Tuple[float, float, float] = (0.85, 0.84, 0.80)
     cap_dark_srgb: Tuple[float, float, float] = (0.27, 0.29, 0.33)
     hair_srgb: Tuple[float, float, float] = (0.35, 0.22, 0.14)
+    beanie_main_srgb: Tuple[float, float, float] = (0.62, 0.24, 0.20)
+    beanie_cuff_srgb: Tuple[float, float, float] = (0.85, 0.84, 0.80)
+    glasses_frame_srgb: Tuple[float, float, float] = (0.10, 0.10, 0.11)
     sneaker_upper_srgb: Tuple[float, float, float] = (0.37, 0.38, 0.39)
     sneaker_sole_srgb: Tuple[float, float, float] = (0.84, 0.82, 0.76)
     socks_srgb: Tuple[float, float, float] = (0.78, 0.77, 0.73)
@@ -242,3 +248,16 @@ class OutfitSpec:
     subd_viewport: int = 2
     subd_render: int = 2
 
+
+
+def make_outfit_spec(overrides: Optional[Dict[str, Any]] = None) -> "OutfitSpec":
+    """`OutfitSpec` with the given fields overridden; unknown field names are an error, colors become tuples."""
+    overrides = dict(overrides or {})
+    known = {f.name for f in fields(OutfitSpec)}
+    bad = sorted(k for k in overrides if k not in known)
+    if bad:
+        raise ValueError(f"Unknown OutfitSpec fields: {bad}")
+    for key, value in overrides.items():
+        if isinstance(value, list):
+            overrides[key] = tuple(value)
+    return OutfitSpec(**overrides)

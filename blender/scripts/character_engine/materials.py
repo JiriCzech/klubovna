@@ -123,6 +123,15 @@ def build_wardrobe_materials(
     materials["Mat_Hair"] = _make_pbr_mat(
         "Mat_Hair", outfit.hair_srgb, roughness=0.68, spec_ior=0.36
     )
+    materials["Mat_BeanieMain"] = _make_pbr_mat(
+        "Mat_BeanieMain", outfit.beanie_main_srgb, roughness=0.84, spec_ior=0.30, sheen_weight=0.32, sheen_roughness=0.55
+    )
+    materials["Mat_BeanieCuff"] = _make_pbr_mat(
+        "Mat_BeanieCuff", outfit.beanie_cuff_srgb, roughness=0.84, spec_ior=0.30, sheen_weight=0.32, sheen_roughness=0.55
+    )
+    materials["Mat_GlassesFrame"] = _make_pbr_mat(
+        "Mat_GlassesFrame", outfit.glasses_frame_srgb, roughness=0.32, spec_ior=0.50
+    )
     materials["Mat_SneakerUpper"] = _make_pbr_mat(
         "Mat_SneakerUpper", outfit.sneaker_upper_srgb, roughness=0.72, spec_ior=0.36, sheen_weight=0.20
     )

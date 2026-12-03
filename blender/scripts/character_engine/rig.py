@@ -1019,6 +1019,8 @@ def build_character_rig(
         _assign_rigid_bone(hair_obj, arm_obj, "Head")
     for hat_obj in outfit_groups.get("hat", []):
         _assign_rigid_bone(hat_obj, arm_obj, "Head")
+    for glasses_obj in outfit_groups.get("glasses", []):
+        _assign_rigid_bone(glasses_obj, arm_obj, "Head")
 
     # 5. Bind soft `Char_Body`
     body_obj = char_objs["Char_Body"]

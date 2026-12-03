@@ -44,6 +44,8 @@ var _anim_player: AnimationPlayer = null
 var _head_mesh: MeshInstance3D = null
 var _cap_mesh: MeshInstance3D = null
 var _hair_mesh: MeshInstance3D = null
+var _beanie_mesh: MeshInstance3D = null
+var _glasses_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
 var _spring_simulator: SpringBoneSimulator3D = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
@@ -111,14 +113,22 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 	_set_mat_albedo(&"Mat_HoodieDrawstring", new_appearance.hoodie_accent_color)
 	_set_mat_albedo(&"Mat_CapFront", new_appearance.hat_color_primary)
 	_set_mat_albedo(&"Mat_CapDark", new_appearance.hat_color_secondary)
+	_set_mat_albedo(&"Mat_BeanieMain", new_appearance.hat_color_primary)
+	_set_mat_albedo(&"Mat_BeanieCuff", new_appearance.hat_color_secondary)
+	_set_mat_albedo(&"Mat_GlassesFrame", new_appearance.glasses_color)
 	_set_mat_albedo(&"Mat_Hair", new_appearance.hair_color)
 	_set_mat_albedo(&"Mat_Brow", new_appearance.hair_color.darkened(0.18))
 	_set_mat_albedo(&"Mat_Sweatpants", new_appearance.pants_color)
 	_set_mat_albedo(&"Mat_SneakerUpper", new_appearance.shoe_primary_color)
 	_set_mat_albedo(&"Mat_SneakerSole", new_appearance.shoe_sole_color)
 
+	# Until the runtime assembly (phase 6) a GLB carries one baked head set; ids that it does not carry hide it.
 	if _cap_mesh != null:
-		_cap_mesh.visible = (new_appearance.hat_id != "none")
+		_cap_mesh.visible = (new_appearance.hat_id == "cap_classic")
+	if _beanie_mesh != null:
+		_beanie_mesh.visible = (new_appearance.hat_id == "beanie")
+	if _glasses_mesh != null:
+		_glasses_mesh.visible = (new_appearance.glasses_id != "none")
 	if _hair_mesh != null:
 		_hair_mesh.visible = (new_appearance.hair_id != "bald")
 
@@ -226,6 +236,8 @@ func _resolve_rig_nodes() -> void:
 		_head_mesh = _skeleton.get_node_or_null("Char_Head") as MeshInstance3D
 		_cap_mesh = _skeleton.get_node_or_null("Outfit_Cap") as MeshInstance3D
 		_hair_mesh = _skeleton.get_node_or_null("Outfit_Hair") as MeshInstance3D
+		_beanie_mesh = _skeleton.get_node_or_null("Outfit_Beanie") as MeshInstance3D
+		_glasses_mesh = _skeleton.get_node_or_null("Outfit_Glasses") as MeshInstance3D
 
 	if _head_mesh != null and _head_mesh.mesh != null:
 		_idx_bs_smile = _head_mesh.find_blend_shape_by_name("Mouth_Smile")

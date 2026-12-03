@@ -18,6 +18,7 @@ const DEFAULT_HAT_COLOR_SECONDARY: Color = Color(0.27, 0.29, 0.33, 1.0)
 const DEFAULT_HAIR_ID: String = "hair_short_cap"
 const DEFAULT_HAIR_COLOR: Color = Color(0.35, 0.22, 0.14, 1.0)
 const DEFAULT_GLASSES_ID: String = "none"
+const DEFAULT_GLASSES_COLOR: Color = Color(0.10, 0.10, 0.11, 1.0)
 const DEFAULT_EYE_SCALE: float = 1.0
 const DEFAULT_BROW_THICKNESS: float = 1.0
 
@@ -39,9 +40,10 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export_enum("none", "cap_classic", "beanie") var hat_id: String = DEFAULT_HAT_ID
 @export var hat_color_primary: Color = DEFAULT_HAT_COLOR_PRIMARY
 @export var hat_color_secondary: Color = DEFAULT_HAT_COLOR_SECONDARY
-@export var hair_id: String = DEFAULT_HAIR_ID
+@export_enum("bald", "hair_short_cap", "hair_short", "hair_fringe", "hair_curly") var hair_id: String = DEFAULT_HAIR_ID
 @export var hair_color: Color = DEFAULT_HAIR_COLOR
-@export var glasses_id: String = DEFAULT_GLASSES_ID
+@export_enum("none", "glasses_round") var glasses_id: String = DEFAULT_GLASSES_ID
+@export var glasses_color: Color = DEFAULT_GLASSES_COLOR
 
 @export_group("Face Proportions")
 @export_range(0.5, 1.5, 0.01) var eye_scale: float = DEFAULT_EYE_SCALE
@@ -64,6 +66,7 @@ func to_dict() -> Dictionary:
 		"hair_id": hair_id,
 		"hair_color": _color_to_array(hair_color),
 		"glasses_id": glasses_id,
+		"glasses_color": _color_to_array(glasses_color),
 		"eye_scale": eye_scale,
 		"brow_thickness": brow_thickness,
 	}
@@ -100,6 +103,10 @@ static func from_dict(data: Dictionary) -> CharacterAppearance:
 	appearance.hair_id = _parse_string(data.get("hair_id", DEFAULT_HAIR_ID), DEFAULT_HAIR_ID)
 	appearance.hair_color = _parse_color(data.get("hair_color", DEFAULT_HAIR_COLOR), DEFAULT_HAIR_COLOR)
 	appearance.glasses_id = _parse_string(data.get("glasses_id", DEFAULT_GLASSES_ID), DEFAULT_GLASSES_ID)
+	appearance.glasses_color = _parse_color(
+		data.get("glasses_color", DEFAULT_GLASSES_COLOR),
+		DEFAULT_GLASSES_COLOR
+	)
 	appearance.eye_scale = clampf(
 		_parse_float(data.get("eye_scale", DEFAULT_EYE_SCALE), DEFAULT_EYE_SCALE),
 		MIN_FEATURE_SCALE,
