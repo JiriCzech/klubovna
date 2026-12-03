@@ -18,12 +18,16 @@ signal prop_picked(prop_id: String, participant: int)
 ## `how` is RELEASE_THROW, RELEASE_PUT or RELEASE_BURN.
 signal prop_released(prop_id: String, participant: int, how: StringName)
 signal prop_broke(prop_id: String)
+## The game in this box was laid out on the table / went back into its box.
+signal table_game_opened(prop_id: String, participant: int)
+signal table_game_packed(prop_id: String, participant: int)
 
 const RELEASE_THROW: StringName = &"throw"
 const RELEASE_PUT: StringName = &"put"
 const RELEASE_BURN: StringName = &"burn"
 
 const KIND_LOG: String = "log"
+const KIND_CARD_BOX: String = "card_box"
 ## One log burns this long.
 const LOG_BURN_SEC: float = 240.0
 ## Logs that fit into the stove at once.
@@ -35,6 +39,8 @@ const FIRE_FADE_SEC: float = 45.0
 var stove_fuel_sec: float = 0.0
 var stove_lit: bool = false
 var curtains_closed: bool = false
+## Prop id of the game box whose game lies on the table, or "". The box cannot be carried meanwhile.
+var table_game_prop: String = ""
 
 var _stove_burning_sec: float = 0.0
 var _props: Dictionary[String, Dictionary] = {}     # prop id -> {kind, holder, gone}
@@ -101,7 +107,7 @@ func seat_is_free(seat_id: String) -> bool:
 
 
 func can_pick_up(participant: int, prop_id: String) -> bool:
-	return (prop_exists(prop_id) and int(_props[prop_id]["holder"]) == 0
+	return (prop_exists(prop_id) and int(_props[prop_id]["holder"]) == 0 and prop_id != table_game_prop
 			and held_prop(participant).is_empty() and seat_of(participant).is_empty())
 
 
@@ -180,6 +186,39 @@ func request_stand(participant: int) -> bool:
 	_seats[seat_id] = 0
 	seat_left.emit(seat_id, participant)
 	return true
+
+
+## A seated participant may open a game box that lies on the table. Whether the box really lies
+## there is a fact of the physical world: whoever simulates the box checks it before asking.
+func can_open_table_game(participant: int, prop_id: String) -> bool:
+	return (table_game_prop.is_empty() and prop_exists(prop_id) and prop_kind(prop_id) == KIND_CARD_BOX
+			and int(_props[prop_id]["holder"]) == 0 and not seat_of(participant).is_empty())
+
+
+func request_open_table_game(participant: int, prop_id: String) -> bool:
+	if not can_open_table_game(participant, prop_id):
+		return false
+	table_game_prop = prop_id
+	table_game_opened.emit(prop_id, participant)
+	return true
+
+
+func request_pack_table_game(participant: int) -> bool:
+	if table_game_prop.is_empty() or seat_of(participant).is_empty():
+		return false
+	var prop_id: String = table_game_prop
+	table_game_prop = ""
+	table_game_packed.emit(prop_id, participant)
+	return true
+
+
+## Seats that are taken, with who sits there: seat id -> participant.
+func seated() -> Dictionary[String, int]:
+	var out: Dictionary[String, int] = {}
+	for seat_id: String in _seats:
+		if _seats[seat_id] != 0:
+			out[seat_id] = _seats[seat_id]
+	return out
 
 
 ## Physics event from whoever simulates the prop: it broke. A carried prop does not break.

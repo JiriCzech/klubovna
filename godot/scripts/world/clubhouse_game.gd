@@ -2,13 +2,15 @@ extends Control
 ## The clubhouse as a place to walk around in: the room, the loose props, one local player.
 ##
 ##   godot --path godot res://scenes/game/clubhouse.tscn
-##   ... -- --autotest=<dir>   plays through walking, carrying, the stove, the vase, the curtains and
-##                             sitting from code, saves screenshots, prints GAME_OK / GAME_FAIL
+##   ... -- --autotest=<dir>   plays through walking, carrying, the stove, the vase, the curtains,
+##                             sitting and a whole card game from code, saves screenshots, prints
+##                             GAME_OK / GAME_FAIL
 ##
 ## Who decides what:
 ## - `ClubhouseState` holds the world state and the rules (the authority).
 ## - This scene turns the local player's keys and mouse into intents, and shows what the state says.
 ## - `PlayerController` and `PropBody` are bodies; they follow.
+## - `CardGameRules` is the authority of the card game; `CardTable` shows it and lets the seats play.
 ##
 ## The 3D world renders into a SubViewport, so the test always renders 1920 x 1080.
 
@@ -22,8 +24,17 @@ const HINT_SEC: float = 12.0
 const VERB_INTERACT: StringName = &"interact"
 const VERB_PRIMARY: StringName = &"primary"
 const VERB_SECONDARY: StringName = &"secondary"
+const VERB_FOCUS: StringName = &"focus"
 const VERB_INFO: StringName = &"info"
-const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM"}
+const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM", VERB_FOCUS: "F"}
+const CARD_BOX_ID: String = "card_game"
+## Friends who already sit at the table: seat id -> seed of their looks. (They will arrive by themselves in G3.)
+const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
+const DEAL_REPEAT_SEC: float = 0.11
+const PROMPT_BOTTOM: float = -150.0
+const PROMPT_BOTTOM_FOCUS: float = -34.0
+## The card game ends sooner in the autotest.
+const TEST_END_SCORE: int = 30
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
 
@@ -37,6 +48,14 @@ var _props: Dictionary[String, PropBody] = {}
 var _prop_holder: Node3D = null
 var _shards: Array[RigidBody3D] = []
 var _curtain_amount: float = 0.0
+var _card_table: CardTable = null
+var _card_rules: CardGameRules = null
+var _rules_panel: Control = null
+var _repeat_left: float = 0.0
+var _pick_misses: int = 0
+## Autotest only: lets real input events through and counts the mouse events that arrive.
+var _probe_input: bool = false
+var _probe_events: int = 0
 var _quality: QualitySettings.Preset = QualitySettings.DEFAULT_PRESET
 
 var _crosshair: Control = null
@@ -83,6 +102,9 @@ func _exit_tree() -> void:
 
 func _build_world() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# A Control stops mouse events by default; this one covers the whole window, so the mouse
+	# would never reach _unhandled_input (no looking around, no clicks).
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_container = SubViewportContainer.new()
 	_container.stretch = true
 	_container.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -148,6 +170,55 @@ func _build_play() -> void:
 	var spawn: Transform3D = _room.spawn_transform()
 	_player.place_at(spawn.origin, spawn.basis.z)
 	_participants[_player.participant_id] = _player
+	_build_friends()
+	_build_card_table()
+
+
+## The friends at the table: participants like the player, driven by nobody's keyboard.
+func _build_friends() -> void:
+	var catalog: CharacterCatalog = CharacterCatalog.load_default()
+	if catalog == null:
+		return
+	var taken_names: PackedStringArray = PackedStringArray([_player.appearance.display_name])
+	var participant: int = LOCAL_PARTICIPANT
+	for seat_id: String in FRIEND_SEATS:
+		if not _state.seat_is_free(seat_id):
+			continue
+		participant += 1
+		var look: CharacterAppearance = null
+		for attempt: int in range(8):
+			look = CharacterGenerator.random_appearance(FRIEND_SEATS[seat_id] + attempt * 101, catalog)
+			if not taken_names.has(look.display_name):
+				break
+		taken_names.append(look.display_name)
+		var friend: PlayerController = PlayerController.new()
+		friend.name = "Friend_%s" % seat_id
+		friend.participant_id = participant
+		friend.has_view = false
+		friend.appearance = look
+		_world.add_child(friend)
+		_participants[participant] = friend
+		_state.request_sit(participant, seat_id)
+	_point_friends_at_player()
+
+
+func _point_friends_at_player() -> void:
+	for participant: int in _participants:
+		if participant != LOCAL_PARTICIPANT:
+			_participants[participant].rig.set_eye_target(_player.head())
+
+
+func _build_card_table() -> void:
+	_card_table = CardTable.new()
+	_card_table.name = "CardTable"
+	_world.add_child(_card_table)
+	_card_table.set_box(_props.get(CARD_BOX_ID))
+	_card_table.open_requested.connect(func() -> void: _state.request_open_table_game(_player.participant_id, CARD_BOX_ID))
+	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_player.participant_id))
+	_card_table.rules_sheet_requested.connect(func() -> void: _rules_panel.visible = not _rules_panel.visible)
+	_state.table_game_opened.connect(_on_table_game_opened)
+	_state.table_game_packed.connect(_on_table_game_packed)
+	_card_table.prepare(_room.table_center())      # draws the card faces over the next frames
 
 
 func _build_hud() -> void:
@@ -167,7 +238,7 @@ func _build_hud() -> void:
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_prompt.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_prompt.offset_bottom = -150.0
+	_prompt.offset_bottom = PROMPT_BOTTOM
 	add_child(_prompt)
 
 	_hint = _make_label(15)
@@ -178,6 +249,35 @@ func _build_hud() -> void:
 	_hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hint.offset_bottom = -24.0
 	add_child(_hint)
+
+	_rules_panel = CenterContainer.new()
+	_rules_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_rules_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rules_panel.visible = false
+	add_child(_rules_panel)
+	var sheet: PanelContainer = PanelContainer.new()
+	var sheet_style: StyleBoxFlat = StyleBoxFlat.new()
+	sheet_style.bg_color = Color(0.96, 0.93, 0.85, 0.98)
+	sheet_style.set_corner_radius_all(6)
+	sheet_style.set_content_margin_all(26.0)
+	sheet.add_theme_stylebox_override("panel", sheet_style)
+	sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rules_panel.add_child(sheet)
+	var sheet_column: VBoxContainer = VBoxContainer.new()
+	sheet_column.add_theme_constant_override("separation", 12)
+	sheet.add_child(sheet_column)
+	var sheet_title: Label = Label.new()
+	sheet_title.text = CardDeck.GAME_NAME.to_upper()
+	sheet_title.add_theme_font_size_override("font_size", 30)
+	sheet_title.add_theme_color_override("font_color", Color(0.66, 0.12, 0.11))
+	sheet_column.add_child(sheet_title)
+	var sheet_text: Label = Label.new()
+	sheet_text.text = CardTable.RULES_TEXT
+	sheet_text.custom_minimum_size.x = 600.0
+	sheet_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sheet_text.add_theme_font_size_override("font_size", 18)
+	sheet_text.add_theme_color_override("font_color", Color(0.13, 0.16, 0.20))
+	sheet_column.add_child(sheet_text)
 
 	_menu = ColorRect.new()
 	(_menu as ColorRect).color = Color(0.0, 0.0, 0.0, 0.45)
@@ -234,13 +334,27 @@ func _make_button(text: String, pressed: Callable) -> Button:
 # --------------------------------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _player == null or not _autotest_dir.is_empty():
+	if _player == null or (not _autotest_dir.is_empty() and not _probe_input):
 		return
+	if _probe_input and event is InputEventMouse:
+		_probe_events += 1
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
 		if key == KEY_ESCAPE:
-			_set_menu_open(not _menu.visible)
+			if _rules_panel.visible:
+				_rules_panel.visible = false
+			elif _player.is_focused():
+				_leave_focus()
+			else:
+				_set_menu_open(not _menu.visible)
 		elif _menu.visible:
+			return
+		elif key == KEY_F:
+			if _player.is_focused():
+				_leave_focus()
+			else:
+				_act(_player, VERB_FOCUS)
+		elif _player.is_focused():
 			return
 		elif key == KEY_E:
 			_act(_player, VERB_INTERACT)
@@ -248,6 +362,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_player.set_first_person(not _player.is_first_person())
 		return
 	if _menu.visible:
+		return
+	if _player.is_focused():
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			_focus_click((event as InputEventMouseButton).button_index)
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion: InputEventMouseMotion = event
@@ -287,15 +405,123 @@ func _process(delta: float) -> void:
 			_hint_left -= delta
 			_hint.modulate.a = clampf(_hint_left, 0.0, 1.0)
 			_hint.visible = _hint_left > 0.0
-	_prompt.text = _prompt_text(_options(_player))
+	if _card_table != null and _card_table.is_prepared():
+		_card_table.tick(delta)
+		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible:
+			_update_table_hover()
+			if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and bool(_card_table.hovered().get("repeat", false)):
+				_repeat_left -= delta
+				if _repeat_left <= 0.0:
+					_repeat_left = DEAL_REPEAT_SEC
+					_card_table.click()
+	_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
 
 
 func _set_menu_open(open: bool) -> void:
 	_menu.visible = open
-	_crosshair.visible = not open
+	_crosshair.visible = not open and not _player.is_focused()
 	_prompt.visible = not open
 	_quality_button.text = "Kvalita: %s" % QualitySettings.label(_quality)
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open or _player.is_focused() else Input.MOUSE_MODE_CAPTURED
+
+
+# --------------------------------------------------------------------------------------------
+# Focus on the table: the card game
+# --------------------------------------------------------------------------------------------
+
+## Direction from the middle of the table to a seat, level with the floor.
+func _seat_dir(seat_id: String) -> Vector3:
+	var offset: Vector3 = _room.seat_transform(seat_id).origin - _room.table_center()
+	return Vector3(offset.x, 0.0, offset.z).normalized()
+
+
+func _enter_focus() -> void:
+	var seat_id: String = _state.seat_of(_player.participant_id)
+	if seat_id.is_empty():
+		return
+	_player.enter_focus(CardTable.focus_view(_room.table_center(), _seat_dir(seat_id)))
+	_crosshair.visible = false
+	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _leave_focus() -> void:
+	_player.leave_focus()
+	_card_table.clear_hover()
+	_rules_panel.visible = false
+	_crosshair.visible = true
+	_prompt.offset_bottom = PROMPT_BOTTOM
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## The table under the mouse pointer.
+func _update_table_hover() -> void:
+	var camera: Camera3D = _player.active_camera()
+	var point: Vector2 = _container.get_local_mouse_position()
+	_card_table.hover_ray(camera.project_ray_origin(point), camera.project_ray_normal(point))
+
+
+func _focus_click(button: MouseButton) -> void:
+	if _rules_panel.visible:
+		_rules_panel.visible = false
+	elif button == MOUSE_BUTTON_LEFT:
+		_update_table_hover()
+		_card_table.click()
+		_repeat_left = DEAL_REPEAT_SEC * 3.0
+	elif button == MOUSE_BUTTON_RIGHT:
+		_card_table.secondary()
+
+
+func _focus_prompt() -> String:
+	var parts: PackedStringArray = PackedStringArray([_card_table.status_text()])
+	var hovered: Dictionary = _card_table.hovered()
+	if not hovered.is_empty():
+		parts.append("[LTM] %s" % hovered["text"])
+	if _card_table.can_skip():
+		parts.append("[PTM] Nevyužít sílu")
+	parts.append("[F] Zpět")
+	return "    ".join(parts)
+
+
+## The game from the box is laid out for everybody who sits at the table.
+func _on_table_game_opened(_prop_id: String, participant: int) -> void:
+	var seated: Dictionary[String, int] = _state.seated()
+	var seats: Array[Dictionary] = []
+	var start_angle: float = 0.0
+	for seat_id: String in seated:
+		var who: int = seated[seat_id]
+		var body: PlayerController = _participants.get(who)
+		if body == null:
+			continue
+		var dir: Vector3 = _seat_dir(seat_id)
+		var seat_name: String = body.appearance.display_name if body.appearance != null else ""
+		seats.append({"participant": who, "name": seat_name if not seat_name.is_empty() else "Hráč", "dir": dir,
+				"eye": _room.seat_transform(seat_id).origin + Vector3.UP * 0.74, "rig": body.rig,
+				"npc": who != LOCAL_PARTICIPANT, "angle": atan2(dir.x, dir.z)})
+		if who == participant:
+			start_angle = atan2(dir.x, dir.z)
+	if seats.size() < CardGameRules.MIN_SEATS:
+		_state.request_pack_table_game(participant)
+		return
+	# Playing order: clockwise seen from above, starting with whoever opened the box.
+	seats.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return fposmod(start_angle - float(a["angle"]), TAU) < fposmod(start_angle - float(b["angle"]), TAU))
+	seats = seats.slice(0, CardGameRules.MAX_SEATS)
+	var local: int = -1
+	for index: int in range(seats.size()):
+		if int(seats[index]["participant"]) == LOCAL_PARTICIPANT:
+			local = index
+	var testing: bool = not _autotest_dir.is_empty()
+	_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
+	_card_table.open(_card_rules, seats, local)
+
+
+func _on_table_game_packed(_prop_id: String, _participant: int) -> void:
+	_card_table.close()
+	_card_rules = null
+	_point_friends_at_player()
 
 
 func _cycle_quality() -> void:
@@ -315,6 +541,11 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 	var who: int = player.participant_id
 	if not _state.seat_of(who).is_empty():
 		out[VERB_INTERACT] = {"text": "Vstát", "run": func() -> void: _state.request_stand(who)}
+		if player == _player and _card_table != null and _card_table.is_prepared():
+			if _card_table.is_open() or _card_table.box_on_table():
+				out[VERB_FOCUS] = {"text": "Ke kartám", "run": _enter_focus}
+			else:
+				out[VERB_INFO] = {"text": "Na stole chybí krabička s kartami"}
 		return out
 	var target: Node = player.aim_target()
 	var zone: InteractZone = target as InteractZone
@@ -360,7 +591,7 @@ func _act(player: PlayerController, verb: StringName) -> bool:
 
 static func _prompt_text(options: Dictionary[StringName, Dictionary]) -> String:
 	var parts: PackedStringArray = PackedStringArray()
-	for verb: StringName in [VERB_INTERACT, VERB_PRIMARY, VERB_SECONDARY]:
+	for verb: StringName in [VERB_INTERACT, VERB_PRIMARY, VERB_SECONDARY, VERB_FOCUS]:
 		if options.has(verb):
 			parts.append("[%s] %s" % [VERB_KEYS[verb], options[verb]["text"]])
 	if options.has(VERB_INFO):
@@ -543,6 +774,185 @@ func _lowest_hand_bone(rig: CharacterRig) -> float:
 	return measured[0] if not measured.is_empty() else INF
 
 
+## Test helper: use a thing on the card table the way the mouse would. A view ray through the middle
+## of the target has to find that same target; a miss is counted.
+func _table_use(target: Dictionary) -> bool:
+	if target.is_empty():
+		return false
+	var camera: Camera3D = _player.active_camera()
+	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+	if found.is_empty() or String(found["kind"]) != String(target["kind"]) \
+			or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
+		_pick_misses += 1
+	return _card_table.activate(target)
+
+
+func _table_do(command: Dictionary) -> bool:
+	return _table_use(_card_table.target_for(command))
+
+
+## Plays a whole card game from the local seat: everything by hand through the table's targets,
+## decisions by the same brain the friends use. Returns {problems, ...numbers for the report}.
+func _play_cards() -> Dictionary:
+	var problems: PackedStringArray = PackedStringArray()
+	var out: Dictionary = {"problems": problems}
+	if not _table_use(_card_table.target_of_kind("box")) or _card_rules == null:
+		problems.append("the card box could not be opened")
+		return out
+	var rules: CardGameRules = _card_rules
+	var me: int = _card_table.local_seat
+	var brain: CardGameAI = CardGameAI.new(me, rules.seat_count, 99, {"call_at": 9, "max_unknown": 1, "patience": 2}, rules.config)
+	rules.happened.connect(brain.observe)
+	rules.secret.connect(func(to: int, event: Dictionary) -> void:
+		if to == me:
+			brain.learn(event))
+	await _seconds(0.9)
+	await _shot("17_game_laid_out", true)
+
+	# Shuffle and deal, one card per click.
+	if not _table_do({"cmd": "shuffle"}):
+		problems.append("the deck could not be shuffled")
+	await _seconds(1.0)
+	var dealt: int = 0
+	while rules.phase == CardGameRules.Phase.DEAL and dealt < 40:
+		if not _table_do({"cmd": "deal"}):
+			break
+		dealt += 1
+		await _seconds(0.09)
+	await _seconds(0.5)
+	if dealt != rules.seat_count * rules.cards_per_seat() or rules.phase != CardGameRules.Phase.PEEK:
+		problems.append("dealing ended after %d cards in phase %d" % [dealt, rules.phase])
+	for row: Array in _card_table._cards:
+		for card: Variant in row:
+			if card == null:
+				problems.append("a dealt card has no card on the table")
+	var own_card: Dictionary = _card_table.target_for({"cmd": "peek", "slot": 0})
+	if not own_card.is_empty():
+		var camera: Camera3D = _player.active_camera()
+		var pixel: Vector2 = camera.unproject_position(own_card["pos"])
+		_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+	await _shot("18_cards_dealt", true)
+	_card_table.clear_hover()
+
+	# The first look at an own card: the face the rules told this seat, and nobody else's.
+	var look: Dictionary = brain.next_command(rules.view_for(me))
+	if String(look.get("cmd", "")) != "peek" or not _table_do(look):
+		problems.append("the first look at an own card failed")
+	else:
+		await _seconds(0.75)
+		await _shot("19_looking_at_own_card", true)
+		var shown: MeshInstance3D = _card_table._cards[me][int(look["slot"])]
+		if shown.mesh != CardArt.card_mesh(rules._slots[me][int(look["slot"])]):
+			problems.append("the card looked at does not show its own face")
+		var blank: Mesh = CardArt.card_mesh(CardArt.BLANK)
+		for seat: int in range(rules.seat_count):
+			for slot: int in range(rules.cards_per_seat()):
+				if (seat != me or slot != int(look["slot"])) and (_card_table._cards[seat][slot] as MeshInstance3D).mesh != blank:
+					problems.append("a face-down card carries a face (seat %d, card %d)" % [seat, slot])
+
+	# The rest of the game. Two moments are shown at the normal pace, then the table plays fast.
+	var shots: Dictionary[String, bool] = {}
+	var turns: int = 0
+	var deadline: int = Time.get_ticks_msec() + 240000
+	while rules.phase != CardGameRules.Phase.GAME_OVER and Time.get_ticks_msec() < deadline and problems.is_empty():
+		match rules.phase:
+			CardGameRules.Phase.BOXED:
+				_table_do({"cmd": "shuffle"})
+			CardGameRules.Phase.DEAL:
+				_table_do({"cmd": "deal"})
+			CardGameRules.Phase.SCORE:
+				if not shots.has("revealed"):
+					shots["revealed"] = true
+					await _seconds(0.6)
+					await _shot("22_round_revealed", true)
+				turns += rules.turns_taken()
+				if not _table_do({"cmd": "write_score"}):
+					problems.append("the score could not be written")
+				if not shots.has("score"):
+					shots["score"] = true
+					await _seconds(0.5)
+					await _shot("23_score_written", true)
+			CardGameRules.Phase.ROUND_DONE:
+				_table_do({"cmd": "collect"})
+			_:
+				var command: Dictionary = brain.next_command(rules.view_for(me))
+				if not command.is_empty():
+					if String(command["cmd"]) == "power_swap":
+						for target: Dictionary in _card_table.targets():
+							if String(target.get("act", "")) == "select" and int(target["slot"]) == int(command["slot"]):
+								_table_use(target)
+					var done: bool = _card_table.secondary() if String(command["cmd"]) == "skip_power" else _table_do(command)
+					if not done:
+						problems.append("the local seat could not play %s (%s)" % [JSON.stringify(command), rules.last_error])
+					elif String(command["cmd"]) == "draw" and not shots.has("holding"):
+						shots["holding"] = true
+						await _seconds(0.7)
+						await _shot("20_holding_drawn_card", true)
+				elif rules.phase == CardGameRules.Phase.PLAY and rules.current_seat != me and shots.has("holding") and not shots.has("friend"):
+					shots["friend"] = true
+					await _seconds(1.3)
+					await _shot("21_friend_plays", true)
+					_card_table.pace = 8.0
+		await _seconds(0.04)
+	if rules.phase != CardGameRules.Phase.GAME_OVER:
+		if problems.is_empty():
+			problems.append("the card game did not finish (phase %d, round %d)" % [rules.phase, rules.round_number])
+		return out
+	_card_table.pace = 1.0
+	await _seconds(0.8)
+	await _shot("24_game_over", true)
+	out["card_rounds"] = rules.history.size()
+	out["card_turns"] = turns
+	out["card_totals"] = rules.totals.duplicate()
+	out["card_winners"] = rules.winners.duplicate()
+	if _card_table.npc_refusals > 0:
+		problems.append("%d commands of the friends were refused by the rules" % _card_table.npc_refusals)
+	if _pick_misses > 0:
+		problems.append("%d things on the table were not found by a view ray through them" % _pick_misses)
+
+	# Collect the cards and put the game back into its box.
+	if not _table_do({"cmd": "collect"}):
+		problems.append("the cards could not be collected")
+	await _seconds(0.8)
+	var box: Dictionary = _card_table.target_of_kind("box")
+	if String(box.get("act", "")) != "pack" or not _table_use(box) or _card_table.is_open() or not _state.table_game_prop.is_empty():
+		problems.append("the game could not be packed away")
+	return out
+
+
+## Test helper: sends real input events through the engine, the way the mouse does. The other test
+## steps call the game's functions directly, so only this one shows whether the mouse reaches the game.
+func _probe_real_input() -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	_probe_input = true
+	_probe_events = 0
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	await _physics_frames(3)
+	var before: Vector3 = _player.view_direction()
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = size * 0.5
+	motion.global_position = motion.position
+	motion.relative = Vector2(260.0, 0.0)
+	Input.parse_input_event(motion)
+	await _physics_frames(4)
+	if before.angle_to(_player.view_direction()) < 0.2:
+		problems.append("moving the mouse does not turn the view")
+	var seen: int = _probe_events
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.position = size * 0.5
+	click.global_position = click.position
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	Input.parse_input_event(click)
+	await _physics_frames(4)
+	if _probe_events == seen:
+		problems.append("a mouse click does not reach the game")
+	_probe_input = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	return problems
+
+
 func _run_autotest() -> void:
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	var problems: PackedStringArray = PackedStringArray()
@@ -717,7 +1127,35 @@ func _run_autotest() -> void:
 	if absf(_player.global_position.y) > 0.05:
 		problems.append("after standing up the player is at y = %.3f" % _player.global_position.y)
 
-	# 9. Props nobody touched are still where they started.
+	# 9. Sit down again and play a whole card game by hand against the three friends.
+	for frame: int in range(120):
+		if _card_table.is_prepared():
+			break
+		await get_tree().process_frame
+	await _stand_and_look(seat.origin + Vector3.UP * 0.5, -seat.basis.z, 1.2)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.7)
+	if not _act(_player, VERB_FOCUS) or not _player.is_focused():
+		problems.append("the focus on the table did not start")
+	else:
+		await _seconds(0.8)
+		await _shot("16_focus_on_table", true)
+		var played: Dictionary = await _play_cards()
+		problems.append_array(played["problems"])
+		played.erase("problems")
+		report.merge(played)
+		_leave_focus()
+		await _seconds(0.6)
+		if _player.is_focused() or _player.active_camera().name != &"FirstPerson":
+			problems.append("the view did not come back from the table")
+	if not _act(_player, VERB_INTERACT) or not _state.seat_of(who).is_empty():
+		problems.append("the player did not stand up after the card game")
+	await _physics_frames(10)
+	if not _state.can_pick_up(who, CARD_BOX_ID):
+		problems.append("the packed card game cannot be picked up again")
+	report["friends"] = _participants.size() - 1
+
+	# 10. Props nobody touched are still where they started.
 	var drift: float = 0.0
 	var drifted: PackedStringArray = PackedStringArray()
 	for prop_id: String in _props:
@@ -731,7 +1169,7 @@ func _run_autotest() -> void:
 	if drift > 0.02:
 		problems.append("untouched props moved: %s" % ", ".join(drifted))
 
-	# 10. Frame rate while walking around as the own character (each preset, Full HD).
+	# 11. Frame rate while walking around as the own character, friends at the table (each preset, Full HD).
 	_player.place_at(spawn.origin + spawn.basis.z * 0.6, spawn.basis.z)
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var fps: Dictionary = {}
@@ -743,6 +1181,9 @@ func _run_autotest() -> void:
 		await _seconds(2.5)
 		fps[QualitySettings.label(preset)] = snappedf(float(Engine.get_frames_drawn() - frames_before) * 1000000.0 / float(Time.get_ticks_usec() - time_before), 0.1)
 	report["fps"] = fps
+
+	# 12. Real mouse events reach the game: moving turns the view, a click arrives.
+	problems.append_array(await _probe_real_input())
 
 	print("GAME_REPORT %s" % JSON.stringify(report))
 	print("GAME_OK" if problems.is_empty() else "GAME_FAIL %s" % "; ".join(problems))

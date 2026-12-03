@@ -36,11 +36,16 @@ const THIRD_PERSON_DISTANCE: float = 2.6
 var participant_id: int = 1
 var appearance: CharacterAppearance = null
 var mode: Mode = Mode.ROAM
+## False for NPC participants: their cameras never become the current view.
+var has_view: bool = true
 var rig: CharacterRig = null
 
 var _head: Node3D = null
 var _camera_first: Camera3D = null
 var _camera_third: Camera3D = null
+var _camera_focus: Camera3D = null
+var _focused: bool = false
+var _focus_tween: Tween = null
 var _arm: SpringArm3D = null
 var _hold_point: Node3D = null
 var _first_person: bool = true
@@ -108,8 +113,15 @@ func _ready() -> void:
 	_camera_third.far = 40.0
 	_camera_third.fov = 70.0
 	_arm.add_child(_camera_third)
+	_camera_focus = Camera3D.new()
+	_camera_focus.name = "Focus"
+	_camera_focus.top_level = true
+	_camera_focus.near = 0.04
+	_camera_focus.far = 40.0
+	add_child(_camera_focus)
 	_aim_exclude = [get_rid()]
-	set_first_person(true)
+	if has_view:
+		set_first_person(true)
 
 
 func _physics_process(delta: float) -> void:
@@ -186,13 +198,65 @@ func is_first_person() -> bool:
 
 func set_first_person(enabled: bool) -> void:
 	_first_person = enabled
+	if _focused:
+		return
 	(_camera_first if enabled else _camera_third).make_current()
 	rig.set_head_hidden(enabled)
 	view_changed.emit(enabled)
 
 
 func active_camera() -> Camera3D:
+	if _camera_focus.current:
+		return _camera_focus
 	return _camera_first if _first_person else _camera_third
+
+
+## The node at the neck that carries the eyes (something for others to look at).
+func head() -> Node3D:
+	return _head
+
+
+func is_focused() -> bool:
+	return _focused
+
+
+## Focus mode: the view blends to a fixed place (the table, later the phone) and stays there.
+## The body does not move; the world keeps running.
+func enter_focus(view: Transform3D, fov: float = 64.0, seconds: float = 0.45) -> void:
+	if _focused:
+		return
+	var from: Camera3D = _camera_first if _first_person else _camera_third
+	_focused = true
+	_camera_focus.global_transform = from.global_transform
+	_camera_focus.fov = from.fov
+	_camera_focus.make_current()
+	rig.set_head_hidden(true)
+	_blend_focus(view, fov, seconds, Callable())
+
+
+## Back to the participant's own eyes.
+func leave_focus(seconds: float = 0.35) -> void:
+	if not _focused:
+		return
+	_focused = false
+	var back: Camera3D = _camera_first if _first_person else _camera_third
+	_blend_focus(back.global_transform, back.fov, seconds, func() -> void: set_first_person(_first_person))
+
+
+func _blend_focus(view: Transform3D, fov: float, seconds: float, then: Callable) -> void:
+	if _focus_tween != null and _focus_tween.is_valid():
+		_focus_tween.kill()
+	if seconds <= 0.0:
+		_camera_focus.global_transform = view
+		_camera_focus.fov = fov
+		if then.is_valid():
+			then.call()
+		return
+	_focus_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_focus_tween.tween_property(_camera_focus, "global_transform", view, seconds)
+	_focus_tween.tween_property(_camera_focus, "fov", fov, seconds)
+	if then.is_valid():
+		_focus_tween.chain().tween_callback(then)
 
 
 ## The node in front of the eyes that a carried thing follows.

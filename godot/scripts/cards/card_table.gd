@@ -1,0 +1,1007 @@
+class_name CardTable
+extends Node3D
+## The card game as it lies on the clubhouse table: cards, piles, bell, score pad, rules sheet.
+##
+## Presentation only. The rules live in `CardGameRules`; this node
+## - shows every event of the rules as movement on the table,
+## - offers the local seat the things it may touch right now (`targets()`), each one a command,
+## - lets the NPC seats think (`CardGameAI`) and send their commands through the same rules.
+## It knows the face of a card only while the rules told the local seat (or everybody) what it is.
+##
+## Played by hand: nothing here moves a card unless a seat asked the rules for it.
+
+signal open_requested
+signal pack_requested
+signal rules_sheet_requested
+
+const ROW_RADIUS: float = 0.43          # own cards: distance of the row from the table centre
+const SLOT_STEP: float = 0.074
+const PILE_OFFSET: float = 0.052        # deck and discard pile: left and right of the centre
+const CARD_STEP: float = 0.0003         # height one card adds to a pile
+const SURFACE_GAP: float = 0.0012
+const DEAL_SEC: float = 0.24
+const MOVE_SEC: float = 0.42
+const SHOW_SEC: float = 1.7
+const BOX_REACH: float = 0.72           # the box counts as "on the table" within this radius
+
+const INK: Color = Color(0.13, 0.16, 0.20)
+const HILITE: Color = Color(1.0, 0.78, 0.25)
+const SELECTED: Color = Color(0.45, 0.85, 1.0)
+
+const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých čtyř karet.
+
+Hodnoty: eso 1, čísla podle čísla, kluk 11, dáma 12, král 13, žolík 0.
+
+Začátek: každý se jednou podívá na dvě své karty a zapamatuje si je.
+
+Tah, vyber jedno:
+  •  Lízni z balíčku. Kartu vyměň za jednu svou, nebo ji odhoď.
+  •  Vezmi vrchní kartu z odhozu a vyměň ji za jednu svou.
+  •  Zazvoň. Ostatní odehrají ještě jeden tah a karty se otočí.
+
+Síla karty platí, jen když ji lízneš a hned odhodíš:
+  •  7 a 8: podívej se na jednu svou kartu.
+  •  9 a 10: podívej se na jednu cizí kartu.
+  •  kluk a dáma: vyměň naslepo jednu svou kartu za cizí.
+
+Konec kola: kdo zvonil a nemá nejnižší součet, připíše si 10 navíc.
+Hraje se, dokud někdo nepřekročí 100. Vyhrává nejnižší součet."""
+
+const NPC_PROFILES: Array[Dictionary] = [
+	{"call_at": 5, "max_unknown": 0, "take_below": 3, "min_gain": 2.0, "forget": 0.05, "patience": 5},
+	{"call_at": 8, "max_unknown": 1, "take_below": 4, "min_gain": 1.0, "forget": 0.15, "patience": 3},
+	{"call_at": 7, "max_unknown": 0, "take_below": 5, "min_gain": 3.0, "forget": 0.30, "patience": 4},
+]
+
+var rules: CardGameRules = null
+## Rules seat of the local participant, or -1 when they do not play.
+var local_seat: int = -1
+## 1 = NPCs think and move at their normal pace; the autotest plays faster.
+var pace: float = 1.0
+## NPC commands the rules refused. Must stay 0: an NPC only asks for what the rules allow.
+var npc_refusals: int = 0
+
+var _center: Vector3 = Vector3.ZERO
+var _local_dir: Vector3 = Vector3.BACK
+var _view: Transform3D = Transform3D.IDENTITY
+var _seats: Array[Dictionary] = []          # rules seat -> {name, dir, eye, rig, brain}
+var _ready_to_play: bool = false
+var _material: StandardMaterial3D = null
+var _cards: Array = []                      # [seat][slot] -> MeshInstance3D
+var _held: MeshInstance3D = null
+var _deck_stack: MeshInstance3D = null
+var _deck_top: MeshInstance3D = null
+var _discard_stack: MeshInstance3D = null
+var _discard_top: MeshInstance3D = null
+var _bell: Node3D = null
+var _pad: Node3D = null
+var _pad_labels: Node3D = null
+var _sheet: Node3D = null
+var _frame: MeshInstance3D = null
+var _select_frame: MeshInstance3D = null
+var _gaze: Node3D = null
+var _box: PropBody = null
+var _hover: Dictionary = {}
+var _selected_slot: int = -1
+var _npc_cooldown: float = 0.0
+var _moods: Dictionary[int, float] = {}     # seat -> seconds until the face relaxes
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+# --------------------------------------------------------------------------------------------
+# Setting up
+# --------------------------------------------------------------------------------------------
+
+## Builds the card texture and the table pieces. `center` is the middle of the table top.
+func prepare(center: Vector3) -> void:
+	_center = center
+	_rng.randomize()
+	var atlas: Texture2D = await CardArt.build_atlas(self)
+	_material = CardArt.card_material(atlas)
+	_deck_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), CardArt.PAPER, 0.8)
+	_discard_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), CardArt.PAPER, 0.8)
+	_deck_top = _new_card(CardArt.BLANK)
+	_discard_top = _new_card(CardArt.BLANK)
+	_frame = _make_frame(HILITE)
+	_select_frame = _make_frame(SELECTED)
+	_gaze = Node3D.new()
+	_gaze.name = "Gaze"
+	add_child(_gaze)
+	_build_bell()
+	_build_pad()
+	_build_sheet()
+	_show_pieces(false)
+	_ready_to_play = true
+
+
+func is_prepared() -> bool:
+	return _ready_to_play
+
+
+func is_open() -> bool:
+	return rules != null
+
+
+## The closed box of the game; it must lie on the table before the game can be opened.
+func set_box(box: PropBody) -> void:
+	_box = box
+
+
+func box_on_table() -> bool:
+	if _box == null or not is_instance_valid(_box) or _box.is_carried():
+		return false
+	var offset: Vector3 = _box.global_position - _center
+	return Vector2(offset.x, offset.z).length() < BOX_REACH and offset.y > -0.02 and offset.y < 0.20 \
+			and _box.linear_velocity.length() < 0.15
+
+
+## Where a seat looks from when it concentrates on the table (the focus view of the local player).
+static func focus_view(center: Vector3, dir: Vector3) -> Transform3D:
+	var eye: Vector3 = center + dir * 0.88 + Vector3.UP * 0.74
+	return Transform3D(Basis.IDENTITY, eye).looking_at(center - dir * 0.06, Vector3.UP)
+
+
+## Lays the game out. `seats` in playing order: {name, dir (from the table centre to the seat),
+## eye (world), rig, npc}. `local` is the index of the local participant in `seats`, or -1.
+func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> void:
+	rules = new_rules
+	local_seat = local
+	_seats = seats
+	_local_dir = (seats[maxi(local, 0)]["dir"] as Vector3)
+	_view = focus_view(_center, _local_dir)
+	_cards.clear()
+	for index: int in range(seats.size()):
+		var row: Array = []
+		row.resize(rules.cards_per_seat())
+		_cards.append(row)
+		var seat: Dictionary = seats[index]
+		seat["brain"] = null
+		if bool(seat.get("npc", false)):
+			seat["brain"] = CardGameAI.new(index, seats.size(), _rng.randi(), NPC_PROFILES[index % NPC_PROFILES.size()], rules.config)
+			var rig: CharacterRig = seat["rig"]
+			if rig != null:
+				rig.set_eye_target(_gaze)
+	rules.happened.connect(_on_event)
+	rules.secret.connect(_on_secret)
+	_selected_slot = -1
+	_gaze.global_position = _center
+	_bell.global_transform = _flat(_bell_home(), -_local_dir, true)
+	_pad.global_transform = _flat(_spot(0.33, 0.29), -_local_dir, true)
+	_sheet.global_transform = _flat(_spot(-0.30, 0.29), -_local_dir, true)
+	_show_pieces(true)
+	_update_pad()
+	_refresh_piles()
+	if _box != null and is_instance_valid(_box):
+		_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		_box.freeze = true
+		var parked: Vector3 = _spot(-0.36, -0.36) + Vector3.UP * _box.rest_offset
+		_fly(_box, Transform3D(Basis(Vector3.UP, atan2(_local_dir.x, _local_dir.z) + 0.5), parked), 0.5, 0.08)
+
+
+## Puts everything back into the box.
+func close() -> void:
+	if rules == null:
+		return
+	rules.happened.disconnect(_on_event)
+	rules.secret.disconnect(_on_secret)
+	for seat: Dictionary in _seats:
+		var rig: CharacterRig = seat["rig"]
+		if rig != null and bool(seat.get("npc", false)):
+			rig.set_expression(CharacterRig.ExpressionState.NEUTRAL)
+	rules = null
+	_seats = []
+	_moods.clear()
+	_clear_cards()
+	_show_pieces(false)
+	_hover = {}
+	_frame.visible = false
+	_select_frame.visible = false
+	if _box != null and is_instance_valid(_box):
+		_box.freeze = false
+		_box.sleeping = false
+
+
+# --------------------------------------------------------------------------------------------
+# What the local seat can touch
+# --------------------------------------------------------------------------------------------
+
+## Things the local seat may use right now. Each: {kind, pos, toward, half, text} and either
+## `cmd` (a command for the rules) or `act` (something the table or the game does).
+func targets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not _ready_to_play:
+		return out
+	if rules == null:
+		if box_on_table():
+			out.append({"kind": "box", "pos": _on_top(_box.global_position), "toward": -_local_dir, "half": Vector2(0.10, 0.10),
+					"text": "Otevřít krabičku", "act": "open"})
+		return out
+	out.append({"kind": "sheet", "pos": _on_top(_sheet.global_position), "toward": -_local_dir, "half": Vector2(0.056, 0.078),
+			"text": "Přečíst pravidla", "act": "sheet"})
+	if local_seat < 0:
+		return out
+	var me: int = local_seat
+	match rules.phase:
+		CardGameRules.Phase.BOXED:
+			out.append(_pile_target("deck", "Zamíchat", {"cmd": "shuffle"}))
+			if _box != null and is_instance_valid(_box):
+				out.append({"kind": "box", "pos": _on_top(_box.global_position), "toward": -_local_dir, "half": Vector2(0.09, 0.09),
+						"text": "Sklidit karty", "act": "pack"})
+		CardGameRules.Phase.DEAL:
+			var deal: Dictionary = _pile_target("deck", "Rozdat kartu", {"cmd": "deal"})
+			deal["repeat"] = true
+			out.append(deal)
+		CardGameRules.Phase.PEEK:
+			if rules.peeks_left(me) > 0:
+				for slot: int in range(rules.cards_per_seat()):
+					if not rules.has_peeked(me, slot):
+						out.append(_slot_target(me, slot, "Podívat se", {"cmd": "peek", "slot": slot}))
+		CardGameRules.Phase.PLAY:
+			if rules.current_seat == me:
+				_add_turn_targets(out, me)
+		CardGameRules.Phase.REVEAL:
+			for slot: int in range(rules.cards_per_seat()):
+				if not rules.is_revealed(me, slot):
+					out.append(_slot_target(me, slot, "Otočit", {"cmd": "reveal", "slot": slot}))
+		CardGameRules.Phase.SCORE:
+			out.append({"kind": "pad", "pos": _on_top(_pad.global_position), "toward": -_local_dir, "half": Vector2(0.10, 0.125),
+					"text": "Zapsat skóre", "cmd": {"cmd": "write_score"}})
+		CardGameRules.Phase.ROUND_DONE, CardGameRules.Phase.GAME_OVER:
+			out.append(_pile_target("deck", "Sebrat karty", {"cmd": "collect"}))
+	return out
+
+
+func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
+	match rules.step:
+		CardGameRules.Step.CHOOSE:
+			out.append(_pile_target("deck", "Líznout", {"cmd": "draw"}))
+			if rules.discard_count() > 0:
+				out.append(_pile_target("discard", "Vzít z odhozu", {"cmd": "take_discard"}))
+			if rules.caller == -1:
+				out.append({"kind": "bell", "pos": _on_top(_bell.global_position), "toward": -_local_dir, "half": Vector2(0.045, 0.045),
+						"text": "Zazvonit: konec kola", "cmd": {"cmd": "call"}})
+		CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
+			for slot: int in range(rules.cards_per_seat()):
+				out.append(_slot_target(me, slot, "Vyměnit za tuhle kartu", {"cmd": "swap", "slot": slot}))
+			if rules.step == CardGameRules.Step.HOLD_DECK:
+				out.append(_pile_target("discard", "Odhodit", {"cmd": "discard"}))
+		CardGameRules.Step.POWER:
+			match rules.pending_power:
+				CardDeck.Power.PEEK_OWN:
+					for slot: int in range(rules.cards_per_seat()):
+						out.append(_slot_target(me, slot, "Podívat se", {"cmd": "power_peek", "target": me, "slot": slot}))
+				CardDeck.Power.PEEK_OTHER:
+					for other: int in range(_seats.size()):
+						if other != me:
+							for slot: int in range(rules.cards_per_seat()):
+								out.append(_slot_target(other, slot, "Podívat se", {"cmd": "power_peek", "target": other, "slot": slot}))
+				CardDeck.Power.SWAP:
+					for slot: int in range(rules.cards_per_seat()):
+						var choice: Dictionary = _slot_target(me, slot, "Vybrat svou kartu", {})
+						choice.erase("cmd")
+						choice["act"] = "select"
+						out.append(choice)
+					if _selected_slot != -1:
+						for other: int in range(_seats.size()):
+							if other != me:
+								for slot: int in range(rules.cards_per_seat()):
+									out.append(_slot_target(other, slot, "Vyměnit za tuhle kartu",
+											{"cmd": "power_swap", "slot": _selected_slot, "target": other, "target_slot": slot}))
+
+
+func _slot_target(seat: int, slot: int, text: String, command: Dictionary) -> Dictionary:
+	return {"kind": "slot", "seat": seat, "slot": slot, "pos": _slot_pos(seat, slot), "toward": -(_seats[seat]["dir"] as Vector3),
+			"half": CardArt.CARD_SIZE * 0.5 + Vector2(0.004, 0.004), "text": text, "cmd": command}
+
+
+func _pile_target(kind: String, text: String, command: Dictionary) -> Dictionary:
+	return {"kind": kind, "pos": _pile_pos(kind == "deck"), "toward": -_local_dir,
+			"half": CardArt.CARD_SIZE * 0.5 + Vector2(0.006, 0.006), "text": text, "cmd": command}
+
+
+## The target under a view ray, or {}.
+func pick(origin: Vector3, direction: Vector3) -> Dictionary:
+	if absf(direction.y) < 0.0001:
+		return {}
+	var distance: float = (_center.y - origin.y) / direction.y
+	if distance <= 0.0:
+		return {}
+	var hit: Vector3 = origin + direction * distance
+	var best: Dictionary = {}
+	var best_distance: float = INF
+	for target: Dictionary in targets():
+		var toward: Vector3 = target["toward"]
+		var offset: Vector3 = hit - (target["pos"] as Vector3)
+		var half: Vector2 = target["half"]
+		var along: float = offset.dot(toward)
+		var across: float = offset.dot(Vector3.UP.cross(toward))
+		if absf(across) <= half.x and absf(along) <= half.y and offset.length() < best_distance:
+			best_distance = offset.length()
+			best = target
+	return best
+
+
+## Point the view at the table: remembers what is under the ray and frames it.
+func hover_ray(origin: Vector3, direction: Vector3) -> void:
+	_set_hover(pick(origin, direction))
+
+
+func clear_hover() -> void:
+	_set_hover({})
+
+
+func _set_hover(target: Dictionary) -> void:
+	_hover = target
+	_frame.visible = not target.is_empty()
+	if not target.is_empty():
+		_place_frame(_frame, target)
+
+
+## The first usable target that carries this rules command (for tests and for a held button).
+func target_for(command: Dictionary) -> Dictionary:
+	for target: Dictionary in targets():
+		if target.has("cmd") and (target["cmd"] as Dictionary) == command:
+			return target
+	return {}
+
+
+func target_of_kind(kind: String) -> Dictionary:
+	for target: Dictionary in targets():
+		if String(target["kind"]) == kind:
+			return target
+	return {}
+
+
+## Left click on what the view points at.
+func click() -> bool:
+	return activate(_hover)
+
+
+func hovered() -> Dictionary:
+	return _hover
+
+
+## Use a target. Returns false when it is not (or no longer) usable.
+func activate(target: Dictionary) -> bool:
+	if target.is_empty():
+		return false
+	if target.has("act"):
+		match String(target["act"]):
+			"open":
+				open_requested.emit()
+			"pack":
+				pack_requested.emit()
+			"sheet":
+				rules_sheet_requested.emit()
+			"select":
+				_selected_slot = int(target["slot"])
+				_place_frame(_select_frame, target)
+				_select_frame.visible = true
+		return true
+	if rules == null or local_seat < 0:
+		return false
+	var ok: bool = rules.request(local_seat, target["cmd"])
+	if ok:
+		_reach(local_seat, target["pos"])
+	return ok
+
+
+## Right click: leave a power unused, or drop the selection.
+func secondary() -> bool:
+	if rules == null or local_seat < 0:
+		return false
+	if _selected_slot != -1:
+		_selected_slot = -1
+		_select_frame.visible = false
+		return true
+	if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == local_seat and rules.step == CardGameRules.Step.POWER:
+		return rules.request(local_seat, {"cmd": "skip_power"})
+	return false
+
+
+func can_skip() -> bool:
+	return rules != null and local_seat >= 0 and rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == local_seat \
+			and rules.step == CardGameRules.Step.POWER
+
+
+## One short line: what the table waits for.
+func status_text() -> String:
+	if rules == null:
+		return "Karty čekají v krabičce" if box_on_table() else "Na stole chybí karty"
+	var me: int = local_seat
+	match rules.phase:
+		CardGameRules.Phase.BOXED:
+			return "Zamíchej balíček"
+		CardGameRules.Phase.DEAL:
+			return "Rozdej karty (drž tlačítko na balíčku)"
+		CardGameRules.Phase.PEEK:
+			return "Podívej se na dvě své karty" if me >= 0 and rules.peeks_left(me) > 0 else "Ostatní si prohlížejí karty"
+		CardGameRules.Phase.PLAY:
+			if rules.current_seat != me:
+				return "Hraje %s" % seat_name(rules.current_seat)
+			match rules.step:
+				CardGameRules.Step.CHOOSE:
+					return "Jsi na tahu" if rules.caller == -1 else "Tvůj poslední tah"
+				CardGameRules.Step.HOLD_DECK:
+					return "Vyměň kartu za jednu svou, nebo ji odhoď"
+				CardGameRules.Step.HOLD_DISCARD:
+					return "Vyměň kartu za jednu svou"
+				CardGameRules.Step.POWER:
+					match rules.pending_power:
+						CardDeck.Power.PEEK_OWN:
+							return "Síla karty: mrkni na jednu svou kartu"
+						CardDeck.Power.PEEK_OTHER:
+							return "Síla karty: mrkni na cizí kartu"
+						CardDeck.Power.SWAP:
+							return "Síla karty: vyměň svou kartu za cizí"
+		CardGameRules.Phase.REVEAL:
+			return "Otoč své karty" if me >= 0 and not targets().filter(func(t: Dictionary) -> bool: return String(t["kind"]) == "slot").is_empty() \
+					else "Ostatní otáčejí karty"
+		CardGameRules.Phase.SCORE:
+			return "Zapiš skóre do bloku"
+		CardGameRules.Phase.ROUND_DONE:
+			return "Seber karty na další kolo"
+		CardGameRules.Phase.GAME_OVER:
+			var names: PackedStringArray = PackedStringArray()
+			for winner: int in rules.winners:
+				names.append(seat_name(winner))
+			return "Vyhrává %s. Seber karty na novou hru" % " a ".join(names)
+	return ""
+
+
+func seat_name(seat: int) -> String:
+	return String(_seats[seat]["name"]) if seat >= 0 and seat < _seats.size() else ""
+
+
+# --------------------------------------------------------------------------------------------
+# Time: NPC turns and faces
+# --------------------------------------------------------------------------------------------
+
+func tick(delta: float) -> void:
+	if rules == null:
+		return
+	for seat: int in _moods.keys():
+		_moods[seat] -= delta
+		if _moods[seat] <= 0.0:
+			_moods.erase(seat)
+			_set_face(seat, CharacterRig.ExpressionState.NEUTRAL)
+	_npc_cooldown -= delta * pace
+	if _npc_cooldown > 0.0:
+		return
+	for seat: int in range(_seats.size()):
+		var brain: CardGameAI = _seats[seat]["brain"]
+		if brain == null:
+			continue
+		var command: Dictionary = brain.next_command(rules.view_for(seat))
+		if command.is_empty():
+			continue
+		_busy(_rng.randf_range(0.45, 1.0))
+		if not rules.request(seat, command):
+			npc_refusals += 1
+			push_warning("CardTable: NPC command %s refused: %s" % [JSON.stringify(command), rules.last_error])
+		return
+
+
+## NPCs wait at least this long before the next move (the running animation plus a breath).
+func _busy(seconds: float) -> void:
+	_npc_cooldown = maxf(_npc_cooldown, seconds)
+
+
+func _set_face(seat: int, expression: CharacterRig.ExpressionState, seconds: float = 0.0) -> void:
+	if seat < 0 or seat >= _seats.size() or not bool(_seats[seat].get("npc", false)):
+		return
+	var rig: CharacterRig = _seats[seat]["rig"]
+	if rig == null:
+		return
+	rig.set_expression(expression)
+	if seconds > 0.0:
+		_moods[seat] = seconds
+
+
+# --------------------------------------------------------------------------------------------
+# Showing what the rules said
+# --------------------------------------------------------------------------------------------
+
+func _on_event(event: Dictionary) -> void:
+	for seat: Dictionary in _seats:
+		if seat["brain"] != null:
+			(seat["brain"] as CardGameAI).observe(event)
+	match String(event["type"]):
+		"shuffle":
+			_refresh_piles()
+			_wiggle(_deck_stack)
+			_wiggle(_deck_top)
+			_reach(int(event["seat"]), _pile_pos(true))
+			_busy(0.8)
+		"deal":
+			var seat: int = event["seat"]
+			var slot: int = event["slot"]
+			var card: MeshInstance3D = _new_card(CardArt.BLANK)
+			card.global_transform = _deck_top.global_transform
+			_cards[seat][slot] = card
+			_refresh_piles()
+			_fly(card, _slot_xform(seat, slot, false), DEAL_SEC, 0.05)
+			_reach(int(event["dealer"]), _pile_pos(true))
+			_busy(DEAL_SEC)
+		"peek":
+			_show_slot(int(event["seat"]), int(event["slot"]), int(event["seat"]))
+			_busy(0.5)
+		"turn":
+			_selected_slot = -1
+			_select_frame.visible = false
+			_look_at(_seats[int(event["seat"])]["eye"])
+		"draw":
+			var who: int = event["seat"]
+			_held = _new_card(CardArt.BLANK)
+			_held.global_transform = _deck_top.global_transform
+			_refresh_piles()
+			_fly(_held, _hold_xform(who), MOVE_SEC, 0.05)
+			_reach(who, _pile_pos(true))
+			_look_at(_pile_pos(true))
+			_busy(MOVE_SEC + 0.5)
+		"take":
+			var taker: int = event["seat"]
+			_held = _new_card(int(event["card"]))
+			_held.global_transform = _discard_top.global_transform
+			_refresh_piles()
+			_fly(_held, _hold_xform(taker), MOVE_SEC, 0.05)
+			_reach(taker, _pile_pos(false))
+			_look_at(_pile_pos(false))
+			_busy(MOVE_SEC + 0.5)
+		"swap":
+			var owner_seat: int = event["seat"]
+			var owner_slot: int = event["slot"]
+			var old: MeshInstance3D = _cards[owner_seat][owner_slot]
+			old.mesh = CardArt.card_mesh(int(event["discarded"]))
+			_fly(old, _pile_top_xform(false), MOVE_SEC, 0.07, _landed_on_discard.bind(old))
+			var placed: MeshInstance3D = _held
+			_held = null
+			placed.mesh = CardArt.card_mesh(CardArt.BLANK)
+			_cards[owner_seat][owner_slot] = placed
+			_fly(placed, _slot_xform(owner_seat, owner_slot, false), MOVE_SEC, 0.03)
+			_reach(owner_seat, _slot_pos(owner_seat, owner_slot))
+			_look_at(_slot_pos(owner_seat, owner_slot))
+			_busy(MOVE_SEC + 0.3)
+		"discard":
+			var thrown: MeshInstance3D = _held
+			_held = null
+			thrown.mesh = CardArt.card_mesh(int(event["card"]))
+			_fly(thrown, _pile_top_xform(false), MOVE_SEC, 0.05, _landed_on_discard.bind(thrown))
+			_reach(int(event["seat"]), _pile_pos(false))
+			_look_at(_pile_pos(false))
+			_busy(MOVE_SEC + 0.4)
+		"power_peek":
+			var target: int = event["target"]
+			_show_slot(target, int(event["slot"]), int(event["seat"]))
+			_reach(int(event["seat"]), _slot_pos(target, int(event["slot"])))
+			if target != int(event["seat"]):
+				_set_face(target, CharacterRig.ExpressionState.SUSPICIOUS, 2.2)
+			_busy(SHOW_SEC * 0.6)
+		"power_swap":
+			var a_seat: int = event["seat"]
+			var a_slot: int = event["slot"]
+			var b_seat: int = event["target"]
+			var b_slot: int = event["target_slot"]
+			var a_card: MeshInstance3D = _cards[a_seat][a_slot]
+			var b_card: MeshInstance3D = _cards[b_seat][b_slot]
+			_cards[a_seat][a_slot] = b_card
+			_cards[b_seat][b_slot] = a_card
+			_fly(b_card, _slot_xform(a_seat, a_slot, false), MOVE_SEC * 1.4, 0.10)
+			_fly(a_card, _slot_xform(b_seat, b_slot, false), MOVE_SEC * 1.4, 0.06)
+			_reach(a_seat, _slot_pos(b_seat, b_slot))
+			_look_at(_slot_pos(b_seat, b_slot))
+			_set_face(b_seat, CharacterRig.ExpressionState.SUSPICIOUS, 2.2)
+			_selected_slot = -1
+			_select_frame.visible = false
+			_busy(MOVE_SEC * 1.4 + 0.3)
+		"call":
+			var who_called: int = event["seat"]
+			var spot: Vector3 = _center + (_seats[who_called]["dir"] as Vector3) * 0.27
+			_fly(_bell, _flat(spot, -_local_dir, true), 0.45, 0.06)
+			_wiggle(_bell)
+			_reach(who_called, _bell.global_position)
+			_look_at(spot)
+			_set_face(who_called, CharacterRig.ExpressionState.SMILE, 2.5)
+			_busy(1.0)
+		"reveal":
+			var shown: MeshInstance3D = _cards[int(event["seat"])][int(event["slot"])]
+			shown.mesh = CardArt.card_mesh(int(event["card"]))
+			_fly(shown, _slot_xform(int(event["seat"]), int(event["slot"]), true), 0.32, 0.05)
+			_reach(int(event["seat"]), _slot_pos(int(event["seat"]), int(event["slot"])))
+			_busy(0.3)
+		"round_result":
+			var sums: PackedInt32Array = event["sums"]
+			var lowest: int = sums[0]
+			for sum: int in sums:
+				lowest = mini(lowest, sum)
+			for seat_index: int in range(sums.size()):
+				if seat_index == int(event["penalised"]):
+					_set_face(seat_index, CharacterRig.ExpressionState.SHOCK, 3.5)
+				elif sums[seat_index] == lowest:
+					_set_face(seat_index, CharacterRig.ExpressionState.SMILE, 3.5)
+		"score_written":
+			_update_pad()
+			_wiggle(_pad)
+			_reach(int(event["seat"]), _pad.global_position)
+		"game_over":
+			for winner: int in event["winners"]:
+				_set_face(winner, CharacterRig.ExpressionState.SMILE, 8.0)
+			_update_pad()
+		"collected":
+			for row: Array in _cards:
+				for slot_index: int in range(row.size()):
+					var gathered: MeshInstance3D = row[slot_index]
+					if gathered != null:
+						_fly(gathered, _pile_top_xform(true), MOVE_SEC, 0.04, gathered.queue_free)
+					row[slot_index] = null
+			_fly(_bell, _flat(_bell_home(), -_local_dir, true), 0.4, 0.05)
+			_reach(int(event["seat"]), _pile_pos(true))
+			_refresh_piles()
+			_update_pad()
+		"reshuffle":
+			_refresh_piles()
+			_wiggle(_deck_stack)
+
+
+func _on_secret(seat: int, event: Dictionary) -> void:
+	var brain: CardGameAI = _seats[seat]["brain"]
+	if brain != null:
+		brain.learn(event)
+		if event.has("card") and String(event["type"]) != "placed":
+			_tell(seat, int(event["card"]))
+	if seat != local_seat:
+		return
+	match String(event["type"]):
+		"peek":
+			var card: MeshInstance3D = _cards[int(event["owner"])][int(event["slot"])]
+			if card != null:
+				card.mesh = CardArt.card_mesh(int(event["card"]))
+		"draw":
+			if _held != null:
+				_held.mesh = CardArt.card_mesh(int(event["card"]))
+
+
+## An NPC's face may give away what it just saw.
+func _tell(seat: int, card: int) -> void:
+	if _rng.randf() > 0.6:
+		return
+	var value: int = CardDeck.value(card, int(rules.config["red_king_value"]))
+	if value <= 2:
+		_set_face(seat, CharacterRig.ExpressionState.SMILE, 1.6)
+	elif value >= 11:
+		_set_face(seat, CharacterRig.ExpressionState.SUSPICIOUS, 1.6)
+
+
+func _landed_on_discard(card: MeshInstance3D) -> void:
+	card.queue_free()
+	_refresh_piles()
+
+
+## A card on the table is lifted so that `viewer` sees its face, then put back face down.
+func _show_slot(seat: int, slot: int, viewer: int) -> void:
+	var card: MeshInstance3D = _cards[seat][slot]
+	if card == null:
+		return
+	var home: Transform3D = _slot_xform(seat, slot, false)
+	var shown: Transform3D
+	if viewer == local_seat:
+		var spot: Vector3 = _view.origin - _view.basis.z * 0.30 - _view.basis.x * 0.03 - _view.basis.y * 0.01
+		shown = _facing(spot, _view.origin)
+	else:
+		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.10, _seats[viewer]["eye"])
+	_look_at(_slot_pos(seat, slot))
+	var turn_back: Callable = func() -> void: card.mesh = CardArt.card_mesh(CardArt.BLANK)
+	_fly(card, shown, 0.3, 0.0, Callable(), SHOW_SEC / pace, home, turn_back)
+
+
+func _refresh_piles() -> void:
+	if rules == null:
+		return
+	_set_pile(_deck_stack, _deck_top, rules.deck_count(), true)
+	_set_pile(_discard_stack, _discard_top, rules.discard_count(), false)
+	if rules.discard_count() > 0:
+		_discard_top.mesh = CardArt.card_mesh(rules.discard_top())
+
+
+func _set_pile(stack: MeshInstance3D, top: MeshInstance3D, count: int, is_deck: bool) -> void:
+	stack.visible = count > 1
+	top.visible = count > 0
+	var height: float = maxf(float(count - 1) * CARD_STEP, 0.0001)
+	var base: Vector3 = _pile_pos(is_deck)
+	stack.global_transform = _flat(base + Vector3.UP * (height * 0.5), -_local_dir, true).scaled_local(Vector3(1.0, height, 1.0))
+	top.global_transform = _flat(base + Vector3.UP * (height + SURFACE_GAP), -_local_dir, not is_deck)
+
+
+# --------------------------------------------------------------------------------------------
+# Places on the table
+# --------------------------------------------------------------------------------------------
+
+func _right_of(dir: Vector3) -> Vector3:
+	return Vector3.UP.cross(dir)
+
+
+## A point on the table: `right` and `near` metres from the centre as the local seat sees it.
+func _spot(right: float, near: float) -> Vector3:
+	return _center + _right_of(_local_dir) * right + _local_dir * near
+
+
+func _on_top(point: Vector3) -> Vector3:
+	return Vector3(point.x, _center.y, point.z)
+
+
+func _bell_home() -> Vector3:
+	return _spot(0.0, -0.17)
+
+
+func _pile_pos(is_deck: bool) -> Vector3:
+	return _spot(-PILE_OFFSET if is_deck else PILE_OFFSET, 0.0)
+
+
+func _pile_top_xform(is_deck: bool) -> Transform3D:
+	var count: int = rules.deck_count() if is_deck else rules.discard_count()
+	return _flat(_pile_pos(is_deck) + Vector3.UP * (float(count) * CARD_STEP + SURFACE_GAP), -_local_dir, not is_deck)
+
+
+func _slot_pos(seat: int, slot: int) -> Vector3:
+	var dir: Vector3 = _seats[seat]["dir"]
+	return _center + dir * ROW_RADIUS + _right_of(dir) * ((float(slot) - 1.5) * SLOT_STEP) + Vector3.UP * SURFACE_GAP
+
+
+func _slot_xform(seat: int, slot: int, face_up: bool) -> Transform3D:
+	return _flat(_slot_pos(seat, slot), -(_seats[seat]["dir"] as Vector3), face_up)
+
+
+## Where a seat holds the card it drew: in front of its own eyes.
+func _hold_xform(seat: int) -> Transform3D:
+	if seat == local_seat:
+		var spot: Vector3 = _view.origin - _view.basis.z * 0.36 + _view.basis.x * 0.19 - _view.basis.y * 0.07
+		return _facing(spot, _view.origin)
+	var dir: Vector3 = _seats[seat]["dir"]
+	return _facing(_center + dir * 0.60 + Vector3.UP * 0.17, _seats[seat]["eye"])
+
+
+## Lying on the table at `pos`, top edge pointing along `toward`.
+static func _flat(pos: Vector3, toward: Vector3, face_up: bool) -> Transform3D:
+	var z: Vector3 = -toward.normalized()
+	var turned: Basis = Basis(Vector3.UP.cross(z), Vector3.UP, z)
+	if not face_up:
+		turned = turned * Basis(Vector3.BACK, PI)
+	return Transform3D(turned, pos)
+
+
+## Held up at `pos` so that somebody at `eye` sees the face, top edge up.
+static func _facing(pos: Vector3, eye: Vector3) -> Transform3D:
+	var y: Vector3 = (eye - pos).normalized()
+	var up: Vector3 = Vector3.UP - y * Vector3.UP.dot(y)
+	up = up.normalized() if up.length() > 0.001 else Vector3.FORWARD
+	var z: Vector3 = -up
+	return Transform3D(Basis(y.cross(z), y, z), pos)
+
+
+# --------------------------------------------------------------------------------------------
+# Movement
+# --------------------------------------------------------------------------------------------
+
+## Moves a node to `to` along a small arc. With `hold_sec` it waits there and then goes on to `back`.
+func _fly(node: Node3D, to: Transform3D, seconds: float, arc: float, then: Callable = Callable(),
+		hold_sec: float = 0.0, back: Transform3D = Transform3D.IDENTITY, after_back: Callable = Callable()) -> void:
+	if node.has_meta(&"tween"):
+		var running: Tween = node.get_meta(&"tween")
+		if running != null and running.is_valid():
+			running.kill()
+	var tween: Tween = node.create_tween()
+	node.set_meta(&"tween", tween)
+	var from: Transform3D = node.global_transform
+	tween.tween_method(_step_fly.bind(node, from, to, arc), 0.0, 1.0, seconds / pace)
+	if then.is_valid():
+		tween.tween_callback(then)
+	if hold_sec > 0.0:
+		tween.tween_interval(hold_sec)
+		tween.tween_method(_step_fly.bind(node, to, back, 0.0), 0.0, 1.0, 0.3 / pace)
+		if after_back.is_valid():
+			tween.tween_callback(after_back)
+
+
+func _step_fly(amount: float, node: Node3D, from: Transform3D, to: Transform3D, arc: float) -> void:
+	var eased: float = smoothstep(0.0, 1.0, amount)
+	var turn: Quaternion = from.basis.orthonormalized().get_rotation_quaternion().slerp(to.basis.orthonormalized().get_rotation_quaternion(), eased)
+	var scale_now: Vector3 = from.basis.get_scale().lerp(to.basis.get_scale(), eased)
+	node.global_transform = Transform3D(Basis(turn).scaled(scale_now), from.origin.lerp(to.origin, eased) + Vector3.UP * (sin(eased * PI) * arc))
+
+
+func _wiggle(node: Node3D) -> void:
+	var tween: Tween = create_tween()
+	var rest: Vector3 = node.rotation
+	tween.tween_property(node, "rotation:y", rest.y + 0.22, 0.09)
+	tween.tween_property(node, "rotation:y", rest.y - 0.18, 0.12)
+	tween.tween_property(node, "rotation:y", rest.y, 0.10)
+
+
+func _look_at(point: Vector3) -> void:
+	_gaze.global_position = point
+
+
+## The seat's hand moves towards what it touches.
+func _reach(seat: int, point: Vector3) -> void:
+	if seat < 0 or seat >= _seats.size():
+		return
+	var rig: CharacterRig = _seats[seat]["rig"]
+	if rig != null:
+		rig.reach_towards(point, 0.55 / pace)
+
+
+func _clear_cards() -> void:
+	for row: Array in _cards:
+		for card: MeshInstance3D in row:
+			if card != null and is_instance_valid(card):
+				card.queue_free()
+	_cards.clear()
+	if _held != null and is_instance_valid(_held):
+		_held.queue_free()
+	_held = null
+
+
+# --------------------------------------------------------------------------------------------
+# Pieces
+# --------------------------------------------------------------------------------------------
+
+func _show_pieces(shown: bool) -> void:
+	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _sheet]:
+		piece.visible = shown
+	_frame.visible = false
+	_select_frame.visible = false
+
+
+func _new_card(face: int) -> MeshInstance3D:
+	var card: MeshInstance3D = MeshInstance3D.new()
+	card.mesh = CardArt.card_mesh(face)
+	card.material_override = _material
+	card.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	add_child(card)
+	return card
+
+
+func _make_box(size: Vector3, color: Color, roughness: float, parent: Node3D = null, at: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mesh: BoxMesh = BoxMesh.new()
+	mesh.size = size
+	return _make_piece(mesh, color, roughness, parent, at)
+
+
+func _make_piece(mesh: Mesh, color: Color, roughness: float, parent: Node3D, at: Vector3, metallic: float = 0.0) -> MeshInstance3D:
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = roughness
+	material.metallic = metallic
+	var piece: MeshInstance3D = MeshInstance3D.new()
+	piece.mesh = mesh
+	piece.material_override = material
+	piece.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	(parent if parent != null else self as Node3D).add_child(piece)
+	piece.position = at
+	return piece
+
+
+## A glowing rim that lies around the thing the view points at.
+func _make_frame(color: Color) -> MeshInstance3D:
+	var mesh: ArrayMesh = ArrayMesh.new()
+	var vertices: PackedVector3Array = PackedVector3Array()
+	var indices: PackedInt32Array = PackedInt32Array()
+	# Unit rim: outer square 1 x 1, inner 0.86 x 0.86; scaled to the target.
+	var outer: Array[Vector2] = [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]
+	for corner: Vector2 in outer:
+		vertices.append(Vector3(corner.x, 0.0, corner.y))
+		vertices.append(Vector3(corner.x * 0.86, 0.0, corner.y * 0.86))
+	for side: int in range(4):
+		var a: int = side * 2
+		var b: int = ((side + 1) % 4) * 2
+		indices.append_array([a, b, b + 1, a, b + 1, a + 1])
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_INDEX] = indices
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = color
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var frame: MeshInstance3D = MeshInstance3D.new()
+	frame.mesh = mesh
+	frame.material_override = material
+	frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	frame.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	frame.visible = false
+	add_child(frame)
+	return frame
+
+
+func _place_frame(frame: MeshInstance3D, target: Dictionary) -> void:
+	var half: Vector2 = target["half"]
+	var pos: Vector3 = _on_top(target["pos"]) + Vector3.UP * 0.0006
+	frame.global_transform = _flat(pos, target["toward"], true).scaled_local(Vector3(half.x * 2.0 + 0.014, 1.0, half.y * 2.0 + 0.014))
+
+
+func _build_bell() -> void:
+	_bell = Node3D.new()
+	_bell.name = "Bell"
+	add_child(_bell)
+	var base: CylinderMesh = CylinderMesh.new()
+	base.top_radius = 0.036
+	base.bottom_radius = 0.040
+	base.height = 0.008
+	base.radial_segments = 20
+	_make_piece(base, Color(0.12, 0.11, 0.10), 0.6, _bell, Vector3(0.0, 0.004, 0.0))
+	var dome: SphereMesh = SphereMesh.new()
+	dome.radius = 0.032
+	dome.height = 0.030
+	dome.is_hemisphere = true
+	dome.radial_segments = 20
+	dome.rings = 8
+	var brass: MeshInstance3D = _make_piece(dome, Color(0.86, 0.66, 0.22), 0.32, _bell, Vector3(0.0, 0.008, 0.0), 0.25)
+	(brass.material_override as StandardMaterial3D).emission_enabled = true
+	(brass.material_override as StandardMaterial3D).emission = Color(0.86, 0.66, 0.22)
+	(brass.material_override as StandardMaterial3D).emission_energy_multiplier = 0.08
+	var knob: CylinderMesh = CylinderMesh.new()
+	knob.top_radius = 0.006
+	knob.bottom_radius = 0.006
+	knob.height = 0.012
+	knob.radial_segments = 10
+	_make_piece(knob, Color(0.12, 0.11, 0.10), 0.5, _bell, Vector3(0.0, 0.043, 0.0))
+
+
+func _build_sheet() -> void:
+	_sheet = Node3D.new()
+	_sheet.name = "RulesSheet"
+	add_child(_sheet)
+	_make_box(Vector3(0.105, 0.0012, 0.148), CardArt.PAPER, 0.9, _sheet, Vector3(0.0, 0.0006, 0.0))
+	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, 0.0016, -0.038), 44, CardArt.RED)
+	for line: int in range(5):
+		_make_box(Vector3(0.078, 0.0003, 0.004), Color(0.45, 0.43, 0.40), 0.9, _sheet, Vector3(0.0, 0.0014, 0.004 + float(line) * 0.013))
+
+
+func _build_pad() -> void:
+	_pad = Node3D.new()
+	_pad.name = "ScorePad"
+	add_child(_pad)
+	_make_box(Vector3(0.200, 0.006, 0.250), CardArt.PAPER, 0.9, _pad, Vector3(0.0, 0.003, 0.0))
+	_make_box(Vector3(0.200, 0.007, 0.018), CardArt.BACK_RED, 0.7, _pad, Vector3(0.0, 0.0035, -0.116))
+	_pad_labels = Node3D.new()
+	_pad.add_child(_pad_labels)
+
+
+func _text(parent: Node3D, text: String, at: Vector3, font_size: int, color: Color) -> Label3D:
+	var label: Label3D = Label3D.new()
+	label.text = text
+	label.font_size = font_size
+	label.pixel_size = 0.0004
+	label.modulate = color
+	label.outline_size = 0
+	label.shaded = false
+	label.double_sided = false
+	label.alpha_cut = Label3D.ALPHA_CUT_OPAQUE_PREPASS
+	label.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	label.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	label.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+	parent.add_child(label)
+	label.position = at
+	return label
+
+
+## Writes names, the last rounds and the totals on the pad.
+func _update_pad() -> void:
+	for child: Node in _pad_labels.get_children():
+		child.queue_free()
+	if rules == null:
+		return
+	var count: int = _seats.size()
+	var column_step: float = 0.180 / float(count)
+	var y: float = 0.0066
+	var rows: Array[PackedInt32Array] = rules.history.slice(maxi(rules.history.size() - 5, 0))
+	for seat: int in range(count):
+		var x: float = (float(seat) - float(count - 1) * 0.5) * column_step
+		var won: bool = rules.winners.has(seat)
+		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.090), 30, CardArt.RED if won else INK)
+		for row: int in range(rows.size()):
+			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.058 + float(row) * 0.025), 42, INK)
+		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.098), 54, CardArt.RED if won else INK)
+	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.074))
+	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.076))

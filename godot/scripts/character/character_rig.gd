@@ -305,6 +305,12 @@ func set_hand_rest_height(world_y: float) -> void:
 	_apply_hand_rest()
 
 
+## While the hands rest on a table: the nearer hand moves towards a point in the world and back.
+func reach_towards(world_point: Vector3, seconds: float) -> void:
+	if _hand_rest != null and _hand_rest.active:
+		_hand_rest.reach(world_point, seconds)
+
+
 func clear_hand_rest() -> void:
 	_hand_rest_height = NAN
 	_apply_hand_rest()
