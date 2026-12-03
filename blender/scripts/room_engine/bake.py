@@ -1,10 +1,11 @@
 """Blender materials for the room, lightmap UVs and the Cycles light bake.
 
-Two lightmaps share one UV layout (`Lightmap`, second UV channel):
-    base  every light that never changes: fairy lights, neon, screens (direct + bounced)
+Three lightmaps share one UV layout (`Lightmap`, second UV channel):
+    base  every light that never changes: fairy lights, neon, screens, floor lamp, moonlight (direct + bounced)
     key   only the *bounced* light of the pendant lamp; its direct light is real-time in Godot
+    fire  the stove fire, direct + bounced; Godot scales it with the flicker
 
-Both hold diffuse lighting without surface colour, so Godot multiplies them by the albedo.
+All hold diffuse lighting without surface colour, so Godot multiplies them by the albedo.
 """
 
 import math
@@ -13,6 +14,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 import bpy
 import numpy as np
+from mathutils import Vector
 
 from . import layout as L
 from . import meshkit as mk
@@ -27,8 +29,13 @@ LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
     "M_Wood": (0.42, 0.27, 0.16),
     "M_TableTop": (0.40, 0.25, 0.14),
     "M_Poster": (0.50, 0.44, 0.40),
+    "M_Wallpaper": (0.20, 0.34, 0.33),
+    "M_Rug": (0.44, 0.27, 0.21),
+    "M_RugSmall": (0.47, 0.34, 0.25),
+    "M_Fabric": (0.94, 0.94, 0.94),
     "M_Paint": (1.0, 1.0, 1.0),
     "M_Gloss": (1.0, 1.0, 1.0),
+    "M_Iron": (1.0, 1.0, 1.0),
 }
 # Unlit materials: emission strength while baking (0 = does not light the room).
 EMIT_MATERIALS: Dict[str, float] = {
@@ -36,6 +43,9 @@ EMIT_MATERIALS: Dict[str, float] = {
     "M_Screen": 5.0,
     "M_EmitKey": 0.0,
     "M_EmitBulb": 0.0,
+    "M_EmitShade": 3.0,
+    "M_EmitFire": 0.0,
+    "M_Backdrop": 0.0,
     "M_Wire": 0.0,
 }
 SCREEN_COLOR = L.SCREEN_BLUE
@@ -115,8 +125,10 @@ def add_lightmap_uvs(objects: Sequence[bpy.types.Object], margin: float, density
 def lightmap_coverage(objects: Sequence[bpy.types.Object]) -> Dict[str, float]:
     """UV bounds and used area of the lightmap layout (a sanity check for the log)."""
     lo, hi, area = [1e9, 1e9], [-1e9, -1e9], 0.0
+    scale: Dict[str, float] = {}
     for obj in objects:
         mesh = obj.data
+        own = 0.0
         uv = np.empty(len(mesh.loops) * 2, np.float32)
         mesh.uv_layers[LIGHTMAP_UV].data.foreach_get("uv", uv)
         uv = uv.reshape(-1, 2)
@@ -125,8 +137,11 @@ def lightmap_coverage(objects: Sequence[bpy.types.Object]) -> Dict[str, float]:
         for poly in mesh.polygons:
             pts = uv[poly.loop_start:poly.loop_start + poly.loop_total]
             x, y = pts[:, 0], pts[:, 1]
-            area += 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
-    return {"min_u": lo[0], "min_v": lo[1], "max_u": hi[0], "max_v": hi[1], "used": area}
+            own += 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+        area += own
+        # Lightmap width per metre of surface: multiply by the lightmap size to get texels per metre.
+        scale[obj.name] = math.sqrt(own / max(sum(poly.area for poly in mesh.polygons), 1e-9))
+    return {"min_u": lo[0], "min_v": lo[1], "max_u": hi[0], "max_v": hi[1], "used": area, "uv_per_metre": scale}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -145,7 +160,7 @@ def _light(name: str, kind: str, location: Sequence[float], color: Sequence[floa
 
 
 def make_lights(info: Dict[str, Any]) -> Dict[str, List[bpy.types.Object]]:
-    """Cycles lights for the bake: fairy bulbs (base set) and the pendant lamp (key set)."""
+    """Cycles lights for the bake: fairy bulbs, floor lamp and moonlight (base), pendant lamp (key), stove (fire)."""
     collection = bpy.data.collections.new("BakeLights")
     bpy.context.scene.collection.children.link(collection)
     base: List[bpy.types.Object] = []
@@ -155,11 +170,24 @@ def make_lights(info: Dict[str, Any]) -> Dict[str, List[bpy.types.Object]]:
         light = _light("Fairy_%03d" % index, "POINT", (bulb.x, bulb.y, bulb.z - 0.024), L.WARM_BULB, L.FAIRY_BAKE_POWER_W * L.FAIRY_BAKE_EVERY, collection)
         light.data.shadow_soft_size = 0.02
         base.append(light)
+    lamp = L.FLOOR_LAMP
+    bulb = _light("FloorLamp", "POINT", (lamp["position"][0], lamp["position"][1], lamp["height"] - 0.14), L.WARM_BULB,
+                  lamp["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
+    bulb.data.shadow_soft_size = 0.03
+    base.append(bulb)
+    # Moonlight through the window: a sun lamp, so the strength is already in W/m2.
+    moon = _light("Moon", "SUN", (L.HALF_X + 3.0, L.WINDOW["center_y"], 3.0), L.MOON, L.MOON_LIGHT["strength"], collection)
+    moon.data.angle = math.radians(3.0)
+    moon.rotation_mode = "QUATERNION"
+    moon.rotation_quaternion = Vector(L.MOON_LIGHT["direction"]).normalized().to_track_quat("-Z", "Y")
+    base.append(moon)
+    fire = _light("Fire_Stove", "POINT", L.FIRE_LIGHT["position"], L.FIRE_LIGHT["color"], L.FIRE_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
+    fire.data.shadow_soft_size = 0.07
     key = _light("Key_Pendant", "SPOT", L.KEY_LIGHT["position"], L.KEY_LIGHT["color"], L.KEY_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
     key.data.spot_size = math.radians(2.0 * L.KEY_LIGHT["angle_deg"])
     key.data.spot_blend = 0.35
     key.data.shadow_soft_size = 0.05
-    return {"base": base, "key": [key]}
+    return {"base": base, "key": [key], "fire": [fire]}
 
 
 def setup_cycles(samples: int) -> None:
@@ -242,23 +270,29 @@ def _bake_pass(name: str, objects: Sequence[bpy.types.Object], size: int, passes
 
 
 def bake_lightmaps(objects: Sequence[bpy.types.Object], hidden: Sequence[bpy.types.Object], emissive: Sequence[bpy.types.Object],
-                   lights: Dict[str, List[bpy.types.Object]], size: int, samples: int, base_path: str, key_path: str) -> Dict[str, Any]:
+                   lights: Dict[str, List[bpy.types.Object]], size: int, samples: int, paths: Dict[str, str]) -> Dict[str, Any]:
+    """Bake the three lightmaps; `paths` maps "base", "key" and "fire" to EXR files."""
     setup_cycles(samples)
     for obj in hidden:
         obj.hide_render = True
+
+    def only(active: str) -> None:
+        for kind, group in lights.items():
+            for light in group:
+                light.hide_render = kind != active
+
     stats: Dict[str, Any] = {}
-    # Base: fairy lights + emissive meshes, direct and bounced.
-    for light in lights["key"]:
-        light.hide_render = True
-    stats["base"] = _bake_pass("LM_Base", objects, size, {"DIRECT", "INDIRECT"}, base_path, 2)
-    # Key: only what the pendant lamp bounces around the room.
-    for light in lights["base"]:
-        light.hide_render = True
-    for light in lights["key"]:
-        light.hide_render = False
+    # Base: every fixed light and the emissive meshes, direct and bounced.
+    only("base")
+    stats["base"] = _bake_pass("LM_Base", objects, size, {"DIRECT", "INDIRECT"}, paths["base"], 2)
     for obj in emissive:
         obj.hide_render = True
-    stats["key"] = _bake_pass("LM_Key", objects, size, {"INDIRECT"}, key_path, 4)
+    # Key: only what the pendant lamp bounces around the room.
+    only("key")
+    stats["key"] = _bake_pass("LM_Key", objects, size, {"INDIRECT"}, paths["key"], 4)
+    # Fire: the stove on its own, so Godot can flicker it and put it out.
+    only("fire")
+    stats["fire"] = _bake_pass("LM_Fire", objects, size, {"DIRECT", "INDIRECT"}, paths["fire"], 3)
     for obj in list(hidden) + list(emissive):
         obj.hide_render = False
     return stats

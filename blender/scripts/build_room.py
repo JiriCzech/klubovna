@@ -1,4 +1,4 @@
-"""Headless build of the clubhouse room: wood textures, geometry, baked lightmaps, GLB and `room.json`.
+"""Headless build of the clubhouse room: textures, geometry, baked lightmaps, GLB and `room.json`.
 
 Usage:
     blender -b --factory-startup -P blender/scripts/build_room.py -- --out-dir <godot/assets/room>
@@ -53,6 +53,11 @@ def build_textures(tex_dir: str) -> List[str]:
     for name, spec in WOOD_TEXTURES.items():
         paths += texgen.save_maps(texgen.wood(spec), os.path.join(tex_dir, name), spec.normal_strength)
     paths += texgen.save_maps(texgen.table_top(TABLE_TEXTURE), os.path.join(tex_dir, "table"), TABLE_TEXTURE.normal_strength, wrap=False)
+    paper, rug = texgen.WallpaperSpec(), texgen.RugSpec()
+    paths += texgen.save_maps(texgen.wallpaper(paper), os.path.join(tex_dir, "wallpaper"), paper.normal_strength)
+    paths += texgen.save_maps(texgen.rug_round(rug), os.path.join(tex_dir, "rug"), rug.normal_strength, wrap=False)
+    paths += texgen.save_maps(texgen.rug_runner(rug), os.path.join(tex_dir, "runner"), rug.normal_strength, wrap=False)
+    paths += texgen.save_maps(texgen.fabric(), os.path.join(tex_dir, "fabric"), 1.6)
     return paths
 
 
@@ -84,15 +89,15 @@ def main() -> None:
         obj.data.calc_loop_triangles()
         report["triangles"][name] = len(obj.data.loop_triangles)
 
-    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.3})
+    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.14, groups["Furniture"].name: 0.7})
     report["lightmap_uv"] = bake.lightmap_coverage(lit)
 
     # Light bake.
-    base_path = os.path.join(tex_dir, "lightmap_base.exr")
-    key_path = os.path.join(tex_dir, "lightmap_key.exr")
+    lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in ("base", "key", "fire")}
     lights = bake.make_lights(info)
     if "bake" not in skip:
-        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"]], [groups["Emissive"]], lights, args.lightmap, args.samples, base_path, key_path)
+        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"]], [groups["Emissive"]], lights, args.lightmap, args.samples,
+                                             {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
     for kind in lights.values():
         for light in kind:
             light.hide_render = False
@@ -121,7 +126,10 @@ def main() -> None:
                         "energy": 0.8, "range": 2.6})
     fill_lights.append({"id": "crt", "position": layout.to_godot(info["crt_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
                         "energy": 0.5, "range": 2.2})
-    room = layout.export_dict(fill_lights, {"size": args.lightmap, "base": "textures/lightmap_base.exr", "key": "textures/lightmap_key.exr"})
+    lamp = layout.FLOOR_LAMP
+    fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.25, lamp["position"][1], lamp["height"] - 0.15)),
+                        "color": list(layout.WARM_BULB), "energy": 0.6, "range": 3.2})
+    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps})
     with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(room, handle, indent=1)
 

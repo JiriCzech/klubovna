@@ -1,11 +1,12 @@
 """Clubhouse geometry: shell, furniture and dressing. Everything is built from `layout.py` data.
 
 Groups (one exported object each):
-    Shell      walls, floor, ceiling, beams, posts, trim, door, posters   (lightmapped, casts no shadow)
-    Furniture  table, chairs, shelves, desk, arcade, couch, lamp shade    (lightmapped, casts shadows)
+    Shell      walls, floor, ceiling, beams, trim, door, window, rugs, hearth, posters  (lightmapped, casts no shadow)
+    Furniture  table, chairs, shelves, desk, arcade, couch, curtains, stove, lamp shade (lightmapped, casts shadows)
     Detail     game boxes, monitors, buttons and other small props       (lightmapped at low density, casts shadows)
-    Emissive   neon tubes, screens, lamp bulb and inner shade, cord       (unlit)
+    Emissive   neon tubes, screens, lamp bulbs and shades, fire, cord     (unlit)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
+    Backdrop   the night outside the window                               (unlit, hidden while baking)
 
 Wall-mounted things are built in a local frame that stands against the north wall: X to the right,
 Z up, the wall at Y = 0 and the front facing -Y. `wall_matrix()` puts them on any wall.
@@ -53,6 +54,24 @@ def shade(color: Color, factor: float) -> Color:
 # Shell
 # ----------------------------------------------------------------------------------------------
 
+def _wall_rect(wall: str, a0: float, a1: float, z0: float, z1: float) -> List[Tuple[float, float, float]]:
+    """Corners of a wall rectangle (`a` runs along the wall), wound to face into the room."""
+    if wall in ("south", "east"):
+        a0, a1 = a1, a0
+    return [L.wall_point(wall, a0, z0, 0.0), L.wall_point(wall, a1, z0, 0.0), L.wall_point(wall, a1, z1, 0.0), L.wall_point(wall, a0, z1, 0.0)]
+
+
+def _wall_piece(kit: Kit, wall: str, a0: float, a1: float, z0: float, z1: float, material: str, color: Color = mk.WHITE) -> None:
+    corners = _wall_rect(wall, a0, a1, z0, z1)
+    horizontal = 0 if wall in ("north", "south") else 1
+    phase = 0.29 * ("north", "south", "east", "west").index(wall)
+    if material == "M_Wallpaper":
+        uvs = [(c[horizontal] / L.WALLPAPER_TILE, c[2] / L.WALLPAPER_TILE) for c in corners]
+    else:       # panelling: the boards stand upright, so the plank texture is turned
+        uvs = [(c[2] / L.PLANK_TILE + phase, c[horizontal] / L.PLANK_TILE + phase) for c in corners]
+    kit.add("Shell", mk.quad(corners, uvs), IDENTITY, material, color, smooth=False)
+
+
 def build_shell(kit: Kit) -> None:
     hx, hy, h, t = L.HALF_X, L.HALF_Y, L.HEIGHT, L.PLANK_TILE
     # Floor boards run north-south, ceiling boards too (across the beams).
@@ -61,18 +80,21 @@ def build_shell(kit: Kit) -> None:
     ceiling = [(-hx, hy, h), (hx, hy, h), (hx, -hy, h), (-hx, -hy, h)]
     kit.add("Shell", mk.quad(ceiling, [(c[1] / t + 0.37, c[0] / t + 0.21) for c in ceiling]), IDENTITY, "M_WallPlanks",
             L.CEILING_TINT, smooth=False)
-    walls = {
-        "north": [(-hx, hy, 0.0), (hx, hy, 0.0), (hx, hy, h), (-hx, hy, h)],
-        "south": [(hx, -hy, 0.0), (-hx, -hy, 0.0), (-hx, -hy, h), (hx, -hy, h)],
-        "east": [(hx, hy, 0.0), (hx, -hy, 0.0), (hx, -hy, h), (hx, hy, h)],
-        "west": [(-hx, -hy, 0.0), (-hx, hy, 0.0), (-hx, hy, h), (-hx, -hy, h)],
-    }
-    for index, (name, corners) in enumerate(walls.items()):
-        horizontal = 0 if name in ("north", "south") else 1
-        uvs = [(c[horizontal] / t + 0.29 * index, c[2] / t + 0.13 * index) for c in corners]
-        kit.add("Shell", mk.quad(corners, uvs), IDENTITY, "M_WallPlanks", smooth=False)
 
-    # Beams, posts and trim.
+    # Walls: wood panelling below, wallpaper above. The east wall leaves a hole for the window.
+    win = L.WINDOW
+    w0, w1 = win["center_y"] - win["width"] * 0.5, win["center_y"] + win["width"] * 0.5
+    for wall, half in (("north", hx), ("south", hx), ("east", hy), ("west", hy)):
+        _wall_piece(kit, wall, -half, half, 0.0, L.WAINSCOT_Z, "M_WallPlanks", L.WAINSCOT_TINT)
+        if wall != "east":
+            _wall_piece(kit, wall, -half, half, L.WAINSCOT_Z, h, "M_Wallpaper")
+            continue
+        _wall_piece(kit, wall, -half, w0, L.WAINSCOT_Z, h, "M_Wallpaper")
+        _wall_piece(kit, wall, w1, half, L.WAINSCOT_Z, h, "M_Wallpaper")
+        _wall_piece(kit, wall, w0, w1, L.WAINSCOT_Z, win["sill_z"], "M_Wallpaper")
+        _wall_piece(kit, wall, w0, w1, win["top_z"], h, "M_Wallpaper")
+
+    # Beams, corner posts and trim (skirting, panelling rail, cornice).
     for y in L.BEAM_Y:
         kit.wood("Shell", (2.0 * hx, L.BEAM_SIZE[0], L.BEAM_SIZE[1]), place((0.0, y, h - L.BEAM_SIZE[1] * 0.5)),
                  color=L.WOOD_TINT_BEAM, bevel=0.012)
@@ -80,13 +102,11 @@ def build_shell(kit: Kit) -> None:
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             kit.wood("Shell", (p, p, h), place((sx * (hx - p * 0.5), sy * (hy - p * 0.5), h * 0.5)), color=L.WOOD_TINT_BEAM, bevel=0.01)
-        for y in L.MID_POST_Y:
-            kit.wood("Shell", (0.07, p, h), place((sx * (hx - 0.035), y, h * 0.5)), color=L.WOOD_TINT_BEAM, bevel=0.01)
-    for z, height in ((0.045, 0.09), (h - 0.035, 0.07)):
+    for z, height, depth in ((0.045, 0.09, 0.018), (L.WAINSCOT_Z, 0.055, 0.03), (h - 0.035, 0.07, 0.018)):
         for sy in (-1.0, 1.0):
-            kit.wood("Shell", (2.0 * hx - 2.0 * p, 0.018, height), place((0.0, sy * (hy - 0.009), z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
+            kit.wood("Shell", (2.0 * hx - 2.0 * p, depth, height), place((0.0, sy * (hy - depth * 0.5), z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
         for sx in (-1.0, 1.0):
-            kit.wood("Shell", (0.018, 2.0 * hy - 2.0 * p, height), place((sx * (hx - 0.009), 0.0, z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
+            kit.wood("Shell", (depth, 2.0 * hy - 2.0 * p, height), place((sx * (hx - depth * 0.5), 0.0, z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
 
     # Door (south wall): vertical planks, frame and handle.
     door = wall_matrix("south", L.DOOR["center_x"])
@@ -101,13 +121,97 @@ def build_shell(kit: Kit) -> None:
     kit.paint("Shell", mk.cylinder(0.022, 0.05, 12, 0.006), door @ place((dw * 0.5 - 0.09, -0.085, 1.02), rot_x_deg=90.0),
               (0.62, 0.50, 0.24), "M_Gloss")
 
-    # Posters.
+    # Framed posters.
     for poster in L.POSTERS:
         w = poster["width"]
         ph = w * L.POSTER_ASPECT
         corners = [(-w * 0.5, 0.0, -ph * 0.5), (w * 0.5, 0.0, -ph * 0.5), (w * 0.5, 0.0, ph * 0.5), (-w * 0.5, 0.0, ph * 0.5)]
         kit.add("Shell", atlas_quad(poster["rect"], corners),
                 wall_matrix(poster["wall"], poster["along"], poster["z"], 0.004, poster["tilt"]), "M_Poster", smooth=False)
+        frame = wall_matrix(poster["wall"], poster["along"], poster["z"], 0.0, poster["tilt"])
+        rim = 0.032
+        for sz in (-1.0, 1.0):
+            kit.wood("Shell", (w + 2.0 * rim, 0.02, rim), frame @ place((0.0, -0.01, sz * (ph + rim) * 0.5)), color=L.WOOD_TINT_FRAME, bevel=0.004)
+        for sx in (-1.0, 1.0):
+            kit.wood("Shell", (rim, 0.02, ph), frame @ place((sx * (w + rim) * 0.5, -0.01, 0.0)), color=L.WOOD_TINT_FRAME, bevel=0.004)
+
+
+def build_window(kit: Kit) -> None:
+    """Window in the east wall: reveal, sash with glazing bars, sill, curtains and the night outside."""
+    win = L.WINDOW
+    w, sill, top, reveal = win["width"], win["sill_z"], win["top_z"], win["reveal"]
+    height = top - sill
+    mid = (sill + top) * 0.5
+    base = wall_matrix("east", win["center_y"])      # local: X along the wall, -Y into the room, +Y outside
+    for sx in (-1.0, 1.0):
+        kit.wood("Shell", (0.03, reveal, height), base @ place((sx * (w * 0.5 + 0.015), reveal * 0.5, mid)), color=L.WOOD_TINT_TRIM, bevel=0.003)
+        kit.wood("Shell", (0.075, 0.022, height + 0.15), base @ place((sx * (w * 0.5 + 0.0375), -0.011, mid)), color=L.WOOD_TINT_BEAM, bevel=0.004)
+    kit.wood("Shell", (w + 0.06, reveal, 0.03), base @ place((0.0, reveal * 0.5, top + 0.015)), color=L.WOOD_TINT_TRIM, bevel=0.003)
+    kit.wood("Shell", (w + 0.15, 0.022, 0.075), base @ place((0.0, -0.011, top + 0.0375)), color=L.WOOD_TINT_BEAM, bevel=0.004)
+    # The sill stands only a little proud of the casing, so the curtains hang clear in front of it.
+    sill_out = 0.045
+    kit.wood("Shell", (w + 0.20, reveal + sill_out, 0.035), base @ place((0.0, (reveal - sill_out) * 0.5, sill - 0.0175)), color=L.WOOD_TINT_FURNITURE, bevel=0.006)
+    # Sash: outer frame and glazing bars (two columns, three rows).
+    y = reveal - 0.045
+    cream = (0.80, 0.74, 0.62)
+    for sx in (-1.0, 1.0):
+        kit.paint("Shell", mk.box(0.045, 0.035, height, 0.004), base @ place((sx * (w * 0.5 - 0.0225), y, mid)), cream)
+    for sz in (-1.0, 1.0):
+        kit.paint("Shell", mk.box(w - 0.09, 0.035, 0.045, 0.004), base @ place((0.0, y, mid + sz * (height * 0.5 - 0.0225))), cream)
+    kit.paint("Shell", mk.box(0.03, 0.03, height - 0.09, 0.003), base @ place((0.0, y, mid)), cream)
+    for fraction in (1.0 / 3.0, 2.0 / 3.0):
+        kit.paint("Shell", mk.box(w - 0.09, 0.03, 0.03, 0.003), base @ place((0.0, y, sill + height * fraction)), cream)
+    # The night outside: far enough for parallax when the player moves.
+    bw, bh = 6.4, 3.2
+    backdrop = [(-bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, bh - 0.5), (-bw * 0.5, reveal + 2.0, bh - 0.5)]
+    kit.add("Backdrop", atlas_quad("night", backdrop), base, "M_Backdrop", smooth=False)
+
+    # Curtains on a rod, drawn to the sides.
+    rod_z = top + 0.14
+    rod_y = -(sill_out + 0.055)     # folds are 28 mm deep: the cloth stays 2 cm in front of the sill
+    kit.paint("Detail", mk.tube([(-w * 0.5 - 0.30, rod_y, rod_z), (w * 0.5 + 0.30, rod_y, rod_z)], 0.011, 8), base, (0.42, 0.33, 0.16), "M_Gloss")
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.tube([(sx * (w * 0.5 + 0.20), 0.0, rod_z), (sx * (w * 0.5 + 0.20), rod_y, rod_z)], 0.007, 6), base, (0.42, 0.33, 0.16), "M_Gloss")
+        kit.paint("Detail", mk.lathe([(0.0, -0.022), (0.016, -0.016), (0.022, 0.0), (0.016, 0.016), (0.0, 0.022)], 10),
+                  base @ place((sx * (w * 0.5 + 0.31), rod_y, rod_z)), (0.42, 0.33, 0.16), "M_Gloss")
+        outer, inner = sx * (w * 0.5 + 0.26), sx * (w * 0.5 - 0.12)
+        x0, x1 = min(outer, inner), max(outer, inner)
+        steps = 40
+        points = []
+        for i in range(steps + 1):
+            f = i / steps
+            points.append((x0 + (x1 - x0) * f, rod_y + 0.028 * math.sin(f * math.pi * 9.0) + 0.006 * math.sin(f * 23.0)))
+        curtain = mk.ribbon(points, sill - 0.24, rod_z - 0.012, L.FABRIC_TILE)
+        kit.add("Furniture", curtain, base, "M_Fabric", L.CURTAIN)
+    # A plant on the sill.
+    pot = base @ place((0.36, 0.03, sill))
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.045, 0.0), (0.062, 0.10), (0.066, 0.10), (0.066, 0.115), (0.052, 0.115), (0.0, 0.105)], 14), pot, (0.62, 0.33, 0.20))
+    for i in range(7):
+        angle = i * 360.0 / 7.0 + kit.rng.uniform(-14.0, 14.0)
+        lean = kit.rng.uniform(18.0, 46.0)
+        leaf = mk.lathe([(0.0, 0.0), (0.016, 0.05), (0.02, 0.11), (0.012, 0.17), (0.0, 0.21)], 6)
+        bmesh.ops.scale(leaf, vec=Vector((1.0, 0.35, kit.rng.uniform(0.8, 1.25))), verts=leaf.verts)
+        kit.paint("Detail", leaf, pot @ place((0.0, 0.0, 0.10), rot_z_deg=angle, rot_y_deg=lean), (0.20, kit.rng.uniform(0.40, 0.52), 0.22))
+
+
+def build_rugs(kit: Kit) -> None:
+    rug = L.RUG
+    r, thick = rug["radius"], rug["thickness"]
+    disc = mk.cylinder(r, thick, 72, bevel=0.004)
+    uv_layer = disc.loops.layers.uv[mk.UV_NAME]
+    for face in disc.faces:
+        for loop in face.loops:
+            loop[uv_layer].uv = (0.5 + loop.vert.co.x / (2.0 * r), 0.5 + loop.vert.co.y / (2.0 * r))
+    kit.add("Shell", disc, place((0.0, 0.0, thick * 0.5)), "M_Rug")
+
+    small = L.RUG_SMALL
+    sx, sy = small["size"]
+    runner = mk.box(sx, sy, small["thickness"], 0.003, 1)
+    uv_layer = runner.loops.layers.uv[mk.UV_NAME]
+    for face in runner.faces:
+        for loop in face.loops:
+            loop[uv_layer].uv = (0.5 + loop.vert.co.y / sy, 0.5 + loop.vert.co.x / sx)
+    kit.add("Shell", runner, place((small["center"][0], small["center"][1], small["thickness"] * 0.5), rot_z_deg=-3.0), "M_RugSmall")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -169,63 +273,123 @@ def build_seating(kit: Kit) -> None:
 # Wall furniture
 # ----------------------------------------------------------------------------------------------
 
-def _game_box(kit: Kit, matrix: Matrix, size: Sequence[float], color: Color) -> None:
+def _spine_label(color: Color) -> Color:
+    return shade(color, 1.5) if sum(color) < 1.6 else shade(color, 0.5)
+
+
+def _flat_box(kit: Kit, matrix: Matrix, size: Sequence[float], color: Color) -> None:
+    """Board game box lying flat (local origin = centre); the long side faces -Y with a title strip and a logo."""
     kit.paint("Detail", mk.box(size[0], size[1], size[2], 0.004, 1), matrix, color)
-    label = shade(color, 1.45) if sum(color) < 1.6 else shade(color, 0.55)
-    kit.paint("Detail", mk.box(size[0] * 0.56, 0.003, size[2] * 0.46, 0.0), matrix @ place((0.0, -size[1] * 0.5 - 0.0005, 0.0)), label)
+    front = -size[1] * 0.5 - 0.0006
+    kit.paint("Detail", mk.box(size[0] * 0.50, 0.003, size[2] * 0.42, 0.0), matrix @ place((size[0] * 0.08, front, 0.0)), _spine_label(color))
+    kit.paint("Detail", mk.box(size[2] * 0.50, 0.003, size[2] * 0.50, 0.0), matrix @ place((-size[0] * 0.34, front, 0.0)), kit.rng.choice(L.BOX_PALETTE))
 
 
-def _fill_shelf(kit: Kit, matrix: Matrix, width: float, depth: float, clear: float) -> None:
-    """Fill one shelf board (local origin = centre of its top surface, front at -Y) with boxes."""
+def _upright_box(kit: Kit, matrix: Matrix, thickness: float, depth: float, height: float, color: Color) -> None:
+    """Board game box standing on its side (local origin = centre of its base); the spine faces -Y."""
+    kit.paint("Detail", mk.box(thickness, depth, height, 0.004, 1), matrix @ place((0.0, 0.0, height * 0.5)), color)
+    front = -depth * 0.5 - 0.0006
+    kit.paint("Detail", mk.box(thickness * 0.56, 0.003, height * 0.46, 0.0), matrix @ place((0.0, front, height * 0.56)), _spine_label(color))
+    kit.paint("Detail", mk.box(thickness * 0.56, 0.003, thickness * 0.56, 0.0), matrix @ place((0.0, front, height * 0.14)), kit.rng.choice(L.BOX_PALETTE))
+
+
+def _fill_cubby(kit: Kit, matrix: Matrix, width: float, depth: float, clear: float, style: str) -> None:
+    """Fill one shelf compartment (local origin = centre of its floor, front at -Y) with board game boxes."""
     rng = kit.rng
-    x = -width * 0.5 + 0.03
-    while x < width * 0.5 - 0.12:
-        if rng.random() < 0.55:
-            bw = rng.uniform(0.24, 0.33)
-            if x + bw > width * 0.5 - 0.02:
+
+    def stack(center_x: float, max_width: float, count: int) -> None:
+        z = 0.0
+        for _ in range(count):
+            bh = rng.uniform(0.05, 0.085)
+            if z + bh > clear - 0.015:
                 break
-            z = 0.0
-            for _ in range(rng.randint(1, 4)):
-                bh = rng.uniform(0.045, 0.078)
-                if z + bh > clear - 0.02:
-                    break
-                w2 = bw * rng.uniform(0.88, 1.0)
-                d2 = min(rng.uniform(0.20, 0.28), depth - 0.04)
-                _game_box(kit, matrix @ place((x + bw * 0.5 + rng.uniform(-0.008, 0.008), -(depth - d2) * 0.5 * rng.random(), z + bh * 0.5),
-                                               rot_z_deg=rng.uniform(-4.0, 4.0)), (w2, d2, bh), rng.choice(L.BOX_PALETTE))
-                z += bh
-            x += bw + rng.uniform(0.015, 0.05)
-        else:
-            count = rng.randint(2, 5)
-            lean = rng.uniform(-3.0, 3.0)
-            for _ in range(count):
-                th = rng.uniform(0.035, 0.065)
-                if x + th > width * 0.5 - 0.02:
-                    break
-                bh = min(rng.uniform(0.22, 0.30), clear - 0.02)
-                d2 = min(rng.uniform(0.19, 0.27), depth - 0.04)
-                color = rng.choice(L.BOX_PALETTE)
-                kit.paint("Detail", mk.box(th, d2, bh, 0.003, 1), matrix @ place((x + th * 0.5, -0.01, bh * 0.5), rot_y_deg=lean), color)
-                kit.paint("Detail", mk.box(th * 0.6, 0.003, bh * 0.3, 0.0),
-                          matrix @ place((x + th * 0.5, -0.01 - d2 * 0.5 - 0.0005, bh * 0.62), rot_y_deg=lean), shade(color, 1.4) if sum(color) < 1.6 else shade(color, 0.6))
-                x += th + 0.002
-            x += rng.uniform(0.02, 0.06)
+            bw = min(rng.uniform(0.30, 0.41), max_width)
+            bd = min(rng.uniform(0.27, 0.32), depth - 0.03)
+            _flat_box(kit, matrix @ place((center_x + rng.uniform(-0.012, 0.012), -0.012 - 0.03 * rng.random(), z + bh * 0.5),
+                                          rot_z_deg=rng.uniform(-3.0, 3.0)), (bw, bd, bh), rng.choice(L.BOX_PALETTE))
+            z += bh
+
+    def row(x0: float, x1: float) -> None:
+        x = x0
+        lean = rng.choice((0.0, 0.0, rng.uniform(-5.0, 5.0)))
+        while True:
+            th = rng.uniform(0.065, 0.10)
+            if x + th > x1:
+                break
+            bh = min(rng.uniform(0.27, 0.32), clear - 0.015)
+            bd = min(rng.uniform(0.27, 0.31), depth - 0.03)
+            _upright_box(kit, matrix @ place((x + th * 0.5, -0.012, 0.0), rot_y_deg=lean), th, bd, bh, rng.choice(L.BOX_PALETTE))
+            x += th + 0.003
+
+    def display(center_x: float) -> None:
+        # One box stands face out and leans back: a cover with a picture panel, a title band and a motif.
+        color = rng.choice(L.BOX_PALETTE)
+        accent = rng.choice([c for c in L.BOX_PALETTE if c != color])
+        side = min(0.29, clear - 0.03)
+        lean = place((center_x, -0.075, 0.0), rot_x_deg=-8.0)
+        kit.paint("Detail", mk.box(side, 0.06, side, 0.005, 1), matrix @ lean @ place((0.0, 0.0, side * 0.5)), color)
+        face = -0.03 - 0.0008
+        kit.paint("Detail", mk.box(side * 0.80, 0.003, side * 0.50, 0.0), matrix @ lean @ place((0.0, face, side * 0.62)), L.CREAM)
+        kit.paint("Detail", mk.box(side * 0.26, 0.003, side * 0.26, 0.0),
+                  matrix @ lean @ place((0.0, face - 0.0015, side * 0.62), rot_y_deg=45.0), accent)
+        kit.paint("Detail", mk.box(side * 0.80, 0.003, side * 0.13, 0.0), matrix @ lean @ place((0.0, face, side * 0.20)), _spine_label(color))
+
+    half = width * 0.5 - 0.012
+    if style == "stack":
+        stack(0.0, width - 0.03, rng.randint(3, 5))
+    elif style == "display":
+        display(-half + 0.155)
+        row(-half + 0.32, half)
+    elif style == "row":
+        row(-half, half - rng.uniform(0.0, 0.10))
+    elif style == "mixed":
+        split = rng.uniform(-0.03, 0.05)
+        row(-half, split)
+        stack((split + half) * 0.5 + 0.01, half - split - 0.03, rng.randint(1, 3))
+    elif style == "card_game":
+        # The clubhouse card game stands alone, face out, where the eye lands first.
+        red = (0.70, 0.13, 0.12)
+        kit.paint("Detail", mk.box(0.15, 0.05, 0.21, 0.006, 2), matrix @ place((0.0, -0.05, 0.105), rot_x_deg=-6.0), red)
+        kit.paint("Detail", mk.box(0.11, 0.003, 0.15, 0.0), matrix @ place((0.0, -0.076, 0.108), rot_x_deg=-6.0), L.CREAM)
+        kit.paint("Detail", mk.box(0.05, 0.003, 0.05, 0.0), matrix @ place((0.0, -0.078, 0.112), rot_x_deg=-6.0, rot_y_deg=45.0), red)
+        kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), matrix @ place((0.14, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
+        kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), matrix @ place((0.14, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
 
 
 def build_shelf_unit(kit: Kit) -> None:
+    """The games shelf on the north wall: a grid of compartments full of board game boxes."""
     s = L.SHELF
     w, d, h = s["width"], s["depth"], s["height"]
-    base = wall_matrix("east", s["center_y"])
-    for sx in (-1.0, 1.0):
-        kit.wood("Furniture", (0.03, d, h), base @ place((sx * (w * 0.5 - 0.015), -d * 0.5, h * 0.5)), color=L.WOOD_TINT_FURNITURE)
+    cols, rows = s["columns"], s["rows"]
+    board, plinth = 0.03, 0.06
+    base = wall_matrix("north", s["center_x"])
+    inner_w = (w - board * (cols + 1)) / cols
+    inner_h = (h - plinth - board * (rows + 1)) / rows
     kit.wood("Furniture", (w, 0.012, h), base @ place((0.0, -0.006, h * 0.5)), color=L.WOOD_TINT_DARK, bevel=0.002)
-    boards = 6
-    spacing = (h - 0.06 - 0.03) / (boards - 1)
-    for i in range(boards):
-        z = 0.06 + i * spacing
-        kit.wood("Furniture", (w - 0.06, d - 0.014, 0.028), base @ place((0.0, -d * 0.5 - 0.007, z)), color=L.WOOD_TINT_FURNITURE, bevel=0.004)
-        clear = spacing - 0.028 if i < boards - 1 else 0.34
-        _fill_shelf(kit, base @ place((0.0, -d * 0.5 - 0.007, z + 0.014)), w - 0.08, d - 0.014, clear)
+    kit.wood("Furniture", (w - 0.04, d - 0.05, plinth), base @ place((0.0, -d * 0.5, plinth * 0.5)), color=L.WOOD_TINT_DARK, bevel=0.004)
+    for c in range(cols + 1):
+        x = -w * 0.5 + board * 0.5 + c * (inner_w + board)
+        kit.wood("Furniture", (board, d - 0.012, h - plinth), base @ place((x, -d * 0.5 - 0.006, plinth + (h - plinth) * 0.5)),
+                 color=L.WOOD_TINT_FURNITURE, bevel=0.004, grain_axis=2)
+    for r in range(rows + 1):
+        z = plinth + board * 0.5 + r * (inner_h + board)
+        kit.wood("Furniture", (w - 2.0 * board, d - 0.016, board), base @ place((0.0, -d * 0.5 - 0.008, z)), color=L.WOOD_TINT_FURNITURE, bevel=0.004)
+    # Mostly flat stacks: wide boxes lying on each other are what tells board games from books.
+    styles = ["stack", "stack", "stack", "mixed", "mixed", "display", "display", "row"]
+    for r in range(rows):
+        for c in range(cols):
+            x = -w * 0.5 + board + inner_w * 0.5 + c * (inner_w + board)
+            z = plinth + board + r * (inner_h + board)
+            style = "card_game" if (r == 2 and c == cols // 2) else kit.rng.choice(styles)
+            _fill_cubby(kit, base @ place((x, -d * 0.5 - 0.008, z)), inner_w, d - 0.016, inner_h, style)
+    # On top: two big boxes, a cup and a dice tower of three cubes.
+    top = base @ place((0.0, -d * 0.5, h))
+    _flat_box(kit, top @ place((-0.78, 0.0, 0.045), rot_z_deg=4.0), (0.42, 0.30, 0.09), L.BOX_PALETTE[4])
+    _flat_box(kit, top @ place((-0.76, 0.0, 0.125), rot_z_deg=-5.0), (0.36, 0.28, 0.07), L.BOX_PALETTE[1])
+    cup = mk.lathe([(0.0, 0.0), (0.045, 0.0), (0.05, 0.012), (0.018, 0.03), (0.016, 0.07), (0.05, 0.10), (0.065, 0.17), (0.058, 0.175), (0.0, 0.14)], 16)
+    kit.paint("Detail", cup, top @ place((0.88, 0.0, 0.0)), (0.86, 0.66, 0.22), "M_Gloss")
+    for i, color in enumerate(((0.90, 0.88, 0.80), (0.80, 0.22, 0.18), (0.18, 0.32, 0.62))):
+        kit.paint("Detail", mk.box(0.055, 0.055, 0.055, 0.008, 2), top @ place((0.60, 0.02, 0.0275 + 0.055 * i), rot_z_deg=17.0 * i - 9.0), color, "M_Gloss")
 
 
 def _crt(kit: Kit, matrix: Matrix, scale: float, rect: str, color: Color) -> Dict[str, Any]:
@@ -266,12 +430,10 @@ def build_desk(kit: Kit) -> List[Dict[str, Any]]:
 
     # Wall shelf above the desk with a few boxes and a small cup.
     shelf = wall_matrix("west", dsk["center_y"], 1.50)
-    kit.wood("Furniture", (1.20, 0.22, 0.028), shelf @ place((0.0, -0.11, 0.0)), color=L.WOOD_TINT_FURNITURE, bevel=0.006)
+    kit.wood("Furniture", (1.20, 0.30, 0.028), shelf @ place((0.0, -0.15, 0.0)), color=L.WOOD_TINT_FURNITURE, bevel=0.006)
     for sx in (-0.45, 0.45):
-        kit.wood("Furniture", (0.028, 0.18, 0.12), shelf @ place((sx, -0.09, -0.074)), color=L.WOOD_TINT_DARK, bevel=0.004)
-    _fill_shelf(kit, shelf @ place((-0.12, -0.11, 0.014)), 0.80, 0.21, 0.30)
-    cup = mk.lathe([(0.0, 0.0), (0.045, 0.0), (0.05, 0.012), (0.018, 0.03), (0.016, 0.07), (0.05, 0.10), (0.065, 0.17), (0.058, 0.175), (0.0, 0.14)], 16)
-    kit.paint("Detail", cup, shelf @ place((0.47, -0.11, 0.014)), (0.86, 0.66, 0.22), "M_Gloss")
+        kit.wood("Furniture", (0.028, 0.24, 0.14), shelf @ place((sx, -0.12, -0.084)), color=L.WOOD_TINT_DARK, bevel=0.004)
+    _fill_cubby(kit, shelf @ place((-0.05, -0.15, 0.014)), 1.00, 0.33, 0.34, "row")
     return screens
 
 
@@ -321,19 +483,145 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
 def build_couch(kit: Kit) -> None:
     c = L.COUCH
     w, d = c["width"], c["depth"]
-    base = wall_matrix("south", c["center_x"], 0.0, 0.02)
-    body, cushion, pillow = (0.11, 0.29, 0.31), (0.14, 0.36, 0.38), (0.86, 0.62, 0.16)
+    base = wall_matrix("east", c["center_y"], 0.0, 0.02)
+    body, cushion = L.COUCH_BODY, L.COUCH_CUSHION
     for sx in (-1.0, 1.0):
         for y in (-0.08, -d + 0.08):
             kit.wood("Furniture", (0.06, 0.06, 0.07), base @ place((sx * (w * 0.5 - 0.08), y, 0.035)), color=L.WOOD_TINT_DARK)
-        kit.paint("Furniture", mk.box(0.18, d, 0.54, 0.06, 4), base @ place((sx * (w * 0.5 - 0.09), -d * 0.5, 0.06 + 0.27)), body)
-    kit.paint("Furniture", mk.box(w - 0.30, d, 0.22, 0.03, 3), base @ place((0.0, -d * 0.5, 0.06 + 0.11)), body)
-    kit.paint("Furniture", mk.box(w - 0.34, 0.24, 0.56, 0.07, 4), base @ place((0.0, -0.13, 0.28 + 0.26), rot_x_deg=6.0), body)
+        kit.fabric("Furniture", mk.box(0.18, d, 0.54, 0.06, 4), base @ place((sx * (w * 0.5 - 0.09), -d * 0.5, 0.06 + 0.27)), body)
+    kit.fabric("Furniture", mk.box(w - 0.30, d, 0.22, 0.03, 3), base @ place((0.0, -d * 0.5, 0.06 + 0.11)), body)
+    kit.fabric("Furniture", mk.box(w - 0.34, 0.24, 0.56, 0.07, 4), base @ place((0.0, -0.13, 0.28 + 0.26), rot_x_deg=6.0), body)
     inner = w - 0.36
     for sx in (-1.0, 1.0):
-        kit.paint("Furniture", mk.box(inner * 0.5 - 0.012, d - 0.27, 0.16, 0.05, 4), base @ place((sx * inner * 0.25, -0.26 - (d - 0.27) * 0.5, 0.28 + 0.07)), cushion)
-        kit.paint("Furniture", mk.box(inner * 0.5 - 0.012, 0.16, 0.36, 0.06, 4), base @ place((sx * inner * 0.25, -0.31, 0.28 + 0.14 + 0.19), rot_x_deg=12.0), cushion)
-    kit.paint("Furniture", mk.box(0.36, 0.12, 0.36, 0.05, 4), base @ place((-inner * 0.5 + 0.20, -0.45, 0.62), rot_x_deg=20.0, rot_z_deg=-18.0), pillow)
+        kit.fabric("Furniture", mk.box(inner * 0.5 - 0.012, d - 0.27, 0.16, 0.05, 4), base @ place((sx * inner * 0.25, -0.26 - (d - 0.27) * 0.5, 0.28 + 0.07)), cushion)
+        kit.fabric("Furniture", mk.box(inner * 0.5 - 0.012, 0.16, 0.36, 0.06, 4), base @ place((sx * inner * 0.25, -0.31, 0.28 + 0.14 + 0.19), rot_x_deg=12.0), cushion)
+    kit.fabric("Furniture", mk.box(0.36, 0.12, 0.36, 0.05, 4), base @ place((-inner * 0.5 + 0.20, -0.45, 0.62), rot_x_deg=20.0, rot_z_deg=-18.0), L.MUSTARD)
+    kit.fabric("Furniture", mk.box(0.32, 0.11, 0.32, 0.05, 4), base @ place((-inner * 0.5 + 0.50, -0.42, 0.60), rot_x_deg=24.0, rot_z_deg=9.0), L.PETROL)
+    # A blanket thrown over the other armrest.
+    arm_x = w * 0.5 - 0.09
+    kit.fabric("Furniture", mk.box(0.23, 0.52, 0.035, 0.015, 3), base @ place((arm_x, -d * 0.5 - 0.04, 0.60 + 0.02)), L.CREAM)
+    kit.fabric("Furniture", mk.box(0.035, 0.52, 0.30, 0.015, 3), base @ place((arm_x - 0.105, -d * 0.5 - 0.04, 0.60 - 0.12)), L.CREAM)
+    kit.fabric("Furniture", mk.box(0.035, 0.50, 0.20, 0.015, 3), base @ place((arm_x + 0.105, -d * 0.5 - 0.04, 0.60 - 0.07)), L.CREAM)
+    for stripe in (-0.17, 0.17):
+        kit.fabric("Furniture", mk.box(0.236, 0.05, 0.038, 0.012, 2), base @ place((arm_x, -d * 0.5 - 0.04 + stripe, 0.60 + 0.02)), L.MUSTARD)
+
+
+# ----------------------------------------------------------------------------------------------
+# Stove corner and floor lamp
+# ----------------------------------------------------------------------------------------------
+
+def build_stove(kit: Kit) -> None:
+    """Cast-iron wood stove on a stone hearth in the south-east corner, flue into the south wall, logs."""
+    st = L.STOVE
+    hx, hy = L.HALF_X, L.HALF_Y
+    # Hearth: 3 x 3 stone tiles in the corner.
+    tile = st["hearth"] / 3.0
+    for ix in range(3):
+        for iy in range(3):
+            grey = kit.rng.uniform(0.36, 0.48)
+            kit.paint("Shell", mk.box(tile - 0.012, tile - 0.012, 0.03, 0.006, 2),
+                      place((hx - tile * (ix + 0.5), -hy + tile * (iy + 0.5), 0.015)), (grey, grey * 0.97, grey * 0.92))
+    kit.paint("Shell", mk.box(st["hearth"], st["hearth"], 0.016, 0.0), place((hx - st["hearth"] * 0.5, -hy + st["hearth"] * 0.5, 0.008)), (0.16, 0.15, 0.14))
+
+    floor_z = 0.03
+    base = place((st["position"][0], st["position"][1], floor_z), rot_z_deg=st["rot_z_deg"])      # local -Y = stove front
+    iron = L.IRON
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            kit.paint("Furniture", mk.cylinder(0.028, 0.12, 10, radius_top=0.036), base @ place((sx * 0.17, sy * 0.135, 0.06)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(0.50, 0.44, 0.03, 0.008, 2), base @ place((0.0, 0.0, 0.135)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(0.46, 0.40, 0.48, 0.03, 3), base @ place((0.0, 0.0, 0.39)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(0.53, 0.47, 0.035, 0.012, 2), base @ place((0.0, 0.0, 0.6475)), iron, "M_Iron")
+    # Door with a fire window, ash drawer, handle.
+    front = -0.20
+    kit.paint("Detail", mk.box(0.32, 0.022, 0.28, 0.008, 2), base @ place((0.0, front - 0.008, 0.43)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Detail", mk.box(0.30, 0.02, 0.07, 0.006, 2), base @ place((0.0, front - 0.007, 0.215)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Detail", mk.cylinder(0.014, 0.03, 10, 0.004), base @ place((0.0, front - 0.03, 0.215), rot_x_deg=90.0), (0.62, 0.50, 0.24), "M_Gloss")
+    kit.paint("Detail", mk.box(0.022, 0.03, 0.11, 0.006, 2), base @ place((0.185, front - 0.03, 0.43)), (0.62, 0.50, 0.24), "M_Gloss")
+    win_w, win_h, win_z, win_y = 0.23, 0.17, 0.435, front - 0.0195
+    glow = [(-win_w * 0.5, win_y, win_z - win_h * 0.5), (win_w * 0.5, win_y, win_z - win_h * 0.5),
+            (win_w * 0.5, win_y, win_z + win_h * 0.5), (-win_w * 0.5, win_y, win_z + win_h * 0.5)]
+    embers = kit.add("Emissive", mk.quad(glow, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]), base, "M_EmitFire", (0.55, 0.10, 0.02), smooth=False).data
+    hot, cool = mk.linear_color((1.0, 0.42, 0.08)), mk.linear_color((0.30, 0.04, 0.01))
+    colors = embers.color_attributes[mk.COLOR_NAME].data
+    for loop in embers.loops:
+        colors[loop.index].color = hot if embers.vertices[loop.vertex_index].co.z < win_z else cool
+    for i in range(6):
+        cx = -win_w * 0.5 + win_w * (i + 0.5) / 6.0 + kit.rng.uniform(-0.008, 0.008)
+        tip = win_z - win_h * 0.5 + win_h * kit.rng.uniform(0.55, 0.95)
+        half = kit.rng.uniform(0.016, 0.026)
+        flame = mk.quad([(cx - half, win_y - 0.001, win_z - win_h * 0.5), (cx + half, win_y - 0.001, win_z - win_h * 0.5),
+                         (cx + half * 0.25, win_y - 0.001, tip), (cx - half * 0.3, win_y - 0.001, tip * 0.98 + 0.004)],
+                        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        mesh = kit.add("Emissive", flame, base, "M_EmitFire", (1.0, 0.8, 0.4), smooth=False).data
+        low, high = mk.linear_color((1.0, 0.86, 0.50)), mk.linear_color((1.0, 0.36, 0.06))
+        fcolors = mesh.color_attributes[mk.COLOR_NAME].data
+        for loop in mesh.loops:
+            fcolors[loop.index].color = low if mesh.vertices[loop.vertex_index].co.z < win_z - win_h * 0.3 else high
+    for sx in (-0.04, 0.04):
+        kit.paint("Detail", mk.box(0.008, 0.008, win_h, 0.0), base @ place((sx, win_y - 0.006, win_z)), iron, "M_Iron")
+    # Kettle on the top plate.
+    kettle = base @ place((-0.10, 0.02, 0.665))
+    red = (0.66, 0.15, 0.13)
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.075, 0.0), (0.092, 0.03), (0.09, 0.085), (0.06, 0.125), (0.03, 0.135), (0.0, 0.135)], 18), kettle, red, "M_Gloss")
+    kit.paint("Detail", mk.lathe([(0.0, 0.135), (0.014, 0.137), (0.016, 0.155), (0.0, 0.16)], 10), kettle, (0.10, 0.10, 0.10), "M_Gloss")
+    kit.paint("Detail", mk.tube([(0.07, 0.0, 0.06), (0.115, 0.0, 0.085), (0.145, 0.0, 0.125)], 0.012, 8), kettle, red, "M_Gloss")
+    arc = [(-0.07 * math.cos(math.radians(a)), 0.0, 0.115 + 0.075 * math.sin(math.radians(a))) for a in range(0, 181, 20)]
+    kit.paint("Detail", mk.tube(arc, 0.006, 6), kettle, (0.10, 0.10, 0.10), "M_Gloss")
+
+    # Flue: up from the back of the stove, then into the south wall.
+    back = base @ Vector((0.0, 0.10, 0.0))
+    px, py = back.x, back.y
+    run_z = 2.06
+    flue = [(px, py, floor_z + 0.66), (px, py, run_z - 0.10), (px, py - 0.03, run_z - 0.035), (px, py - 0.10, run_z), (px, -hy + 0.005, run_z)]
+    kit.paint("Furniture", mk.tube(flue, 0.06, 14), IDENTITY, iron, "M_Iron")
+    kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), place((px, py, floor_z + 0.675)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Furniture", mk.cylinder(0.095, 0.02, 16, 0.004), place((px, -hy + 0.012, run_z), rot_x_deg=90.0), shade(iron, 1.5), "M_Iron")
+
+    # Log basket beside the hearth and three logs stacked on it.
+    basket = place((hx - st["hearth"] - 0.30, -hy + 0.36, 0.0))
+    wicker = (0.56, 0.40, 0.22)
+    kit.paint("Furniture", mk.lathe([(0.0, 0.0), (0.20, 0.0), (0.245, 0.30), (0.25, 0.32), (0.225, 0.32), (0.185, 0.025), (0.0, 0.025)], 20), basket, wicker)
+    for band in (0.07, 0.15, 0.23):
+        radius = 0.20 + 0.045 * band / 0.30 + 0.004
+        kit.paint("Detail", mk.tube([(radius * math.cos(2.0 * math.pi * k / 20.0), radius * math.sin(2.0 * math.pi * k / 20.0), band) for k in range(20)],
+                                    0.007, 5, closed=True), basket, shade(wicker, 0.8))
+
+    def log(matrix: Matrix, radius: float, length: float) -> None:
+        bm = mk.cylinder(radius, length, 10, bevel=0.004)
+        mk.uv_grain(bm, L.WOOD_TILE, 2, kit.rand_offset())
+        kit.add("Furniture", bm, matrix, "M_Wood", (0.80, 0.70, 0.62))
+        for end in (-1.0, 1.0):
+            cap = mk.cylinder(radius * 0.86, 0.004, 10)
+            mk.uv_grain(cap, 0.18, 0, kit.rand_offset())
+            kit.add("Detail", cap, matrix @ place((0.0, 0.0, end * (length * 0.5 + 0.001))), "M_Wood", (1.0, 0.93, 0.80))
+
+    for i in range(6):
+        angle = i * 60.0 + kit.rng.uniform(-20.0, 20.0)
+        dist = kit.rng.uniform(0.04, 0.12)
+        log(basket @ place((dist * math.cos(math.radians(angle)), dist * math.sin(math.radians(angle)), 0.23),
+                           rot_x_deg=kit.rng.uniform(-9.0, 9.0), rot_y_deg=kit.rng.uniform(-9.0, 9.0)), kit.rng.uniform(0.042, 0.058), 0.40)
+    stack = place((hx - 0.20, -hy + st["hearth"] - 0.22, 0.03), rot_z_deg=90.0)
+    for dx, dz, radius in ((-0.065, 0.055, 0.055), (0.065, 0.055, 0.055), (0.0, 0.15, 0.052)):
+        log(stack @ place((dx, 0.0, dz), rot_x_deg=90.0, rot_z_deg=kit.rng.uniform(-4.0, 4.0)), radius, 0.38)
+
+
+def build_floor_lamp(kit: Kit) -> None:
+    lamp = L.FLOOR_LAMP
+    x, y = lamp["position"]
+    height = lamp["height"]
+    brass = (0.50, 0.40, 0.20)
+    kit.paint("Furniture", mk.cylinder(0.15, 0.022, 20, 0.006), place((x, y, 0.011)), brass, "M_Gloss")
+    kit.paint("Furniture", mk.tube([(x, y, 0.02), (x, y, height - 0.13)], 0.013, 8), IDENTITY, brass, "M_Gloss")
+    bottom, top = height - 0.27, height
+    outer = mk.lathe([(0.20, bottom), (0.145, top)], 24)
+    inner = mk.lathe([(0.143, top), (0.198, bottom)], 24)
+    bmesh.ops.reverse_faces(inner, faces=inner.faces[:])
+    kit.add("Emissive", outer, place((x, y, 0.0)), "M_EmitShade", (1.0, 0.80, 0.52))
+    kit.add("Emissive", inner, place((x, y, 0.0)), "M_EmitShade", (1.0, 0.90, 0.68))
+    r = 0.035
+    bulb = mk.lathe([(r * math.sin(math.pi * i / 6.0), -r * math.cos(math.pi * i / 6.0)) for i in range(7)], 12)
+    kit.add("Emissive", bulb, place((x, y, height - 0.14)), "M_EmitBulb", (1.0, 0.92, 0.74))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -522,12 +810,16 @@ def build_fairy_lights(kit: Kit) -> List[Vector]:
 def build_all(kit: Kit) -> Dict[str, Any]:
     """Build every piece. Returns what the lighting and export steps need."""
     build_shell(kit)
+    build_window(kit)
+    build_rugs(kit)
     build_table(kit)
     build_seating(kit)
     build_shelf_unit(kit)
     crt_screens = build_desk(kit)
     arcade_screens = build_arcade(kit)
     build_couch(kit)
+    build_stove(kit)
+    build_floor_lamp(kit)
     build_pendant(kit)
     neon = build_neon(kit)
     bulbs = build_fairy_lights(kit)

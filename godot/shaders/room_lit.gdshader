@@ -14,8 +14,10 @@ uniform float specular = 0.5;
 
 uniform sampler2D lightmap_base : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D lightmap_key : hint_default_black, filter_linear, repeat_disable;
+uniform sampler2D lightmap_fire : hint_default_black, filter_linear, repeat_disable;
 uniform float base_energy = 1.0;   // fairy lights, neon, screens
-uniform float key_energy = 1.0;    // bounced light of the pendant lamp (follows the lamp level)
+uniform float key_energy = 1.0;
+uniform float fire_energy = 1.0;    // bounced light of the pendant lamp (follows the lamp level)
 
 void fragment() {
 	vec3 orm = texture(orm_tex, UV).rgb;
@@ -27,6 +29,7 @@ void fragment() {
 	NORMAL_MAP_DEPTH = normal_scale;
 	AO = orm.r;
 	AO_LIGHT_AFFECT = 0.5;
-	vec3 baked = texture(lightmap_base, UV2).rgb * base_energy + texture(lightmap_key, UV2).rgb * key_energy;
+	vec3 baked = texture(lightmap_base, UV2).rgb * base_energy + texture(lightmap_key, UV2).rgb * key_energy
+			+ texture(lightmap_fire, UV2).rgb * fire_energy;
 	EMISSION = albedo * baked * orm.r;
 }

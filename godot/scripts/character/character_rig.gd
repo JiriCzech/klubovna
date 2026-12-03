@@ -52,6 +52,8 @@ var _hair_mesh: MeshInstance3D = null
 var _beanie_mesh: MeshInstance3D = null
 var _glasses_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
+var _hand_rest: CharacterHandRest = null
+var _hand_rest_height: float = NAN
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
@@ -90,6 +92,7 @@ func _ready() -> void:
 	_setup_animations()
 	_setup_face_modifier()
 	_setup_spring_bones()
+	_apply_hand_rest()
 
 	if appearance != null:
 		apply_appearance(appearance)
@@ -254,6 +257,34 @@ func trigger_spring_impulse(strength: float = 1.0) -> void:
 
 func get_skeleton() -> Skeleton3D:
 	return _skeleton
+
+
+## Rests both hands on a horizontal surface at this world height (a table top), on top of the
+## current animation. Use it while the character sits at a table; `clear_hand_rest()` ends it.
+## Safe to call before the rig is in the tree: the height is kept and applied once the skeleton exists.
+func set_hand_rest_height(world_y: float) -> void:
+	_hand_rest_height = world_y
+	_apply_hand_rest()
+
+
+func clear_hand_rest() -> void:
+	_hand_rest_height = NAN
+	_apply_hand_rest()
+
+
+func _apply_hand_rest() -> void:
+	if is_nan(_hand_rest_height):
+		if _hand_rest != null:
+			_hand_rest.active = false
+		return
+	if _skeleton == null:
+		return
+	if _hand_rest == null:
+		_hand_rest = CharacterHandRest.new()
+		_hand_rest.name = "CharacterHandRest"
+		_skeleton.add_child(_hand_rest)
+	_hand_rest.surface_height = _hand_rest_height
+	_hand_rest.active = true
 
 
 func get_spring_simulator() -> SpringBoneSimulator3D:

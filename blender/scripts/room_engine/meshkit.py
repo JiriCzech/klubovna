@@ -156,6 +156,25 @@ def prism(outline: Sequence[Tuple[float, float]], width: float, bevel: float = 0
     return bm
 
 
+def ribbon(points: Sequence[Tuple[float, float]], z0: float, z1: float, tile_m: float) -> bmesh.types.BMesh:
+    """Upright strip that follows (x, y) points from left to right (+X), facing -Y: a curtain or a banner.
+
+    UVs: u follows the strip, v goes up, one texture tile per `tile_m` metres."""
+    bm = _new_bm()
+    uv_layer = bm.loops.layers.uv[UV_NAME]
+    lower = [bm.verts.new((x, y, z0)) for x, y in points]
+    upper = [bm.verts.new((x, y, z1)) for x, y in points]
+    travelled = [0.0]
+    for (xa, ya), (xb, yb) in zip(points[:-1], points[1:]):
+        travelled.append(travelled[-1] + math.hypot(xb - xa, yb - ya))
+    for i in range(len(points) - 1):
+        face = bm.faces.new((lower[i], lower[i + 1], upper[i + 1], upper[i]))
+        coords = ((travelled[i], z0), (travelled[i + 1], z0), (travelled[i + 1], z1), (travelled[i], z1))
+        for loop, (u, v) in zip(face.loops, coords):
+            loop[uv_layer].uv = (u / tile_m, v / tile_m)
+    return bm
+
+
 def quad(corners: Sequence[Sequence[float]], uvs: Sequence[Sequence[float]]) -> bmesh.types.BMesh:
     """One quad with explicit UVs (corners counter-clockwise seen from the front)."""
     bm = _new_bm()
@@ -247,6 +266,11 @@ class Kit:
         axis = max(range(3), key=lambda a: size[a]) if grain_axis is None else grain_axis
         uv_grain(bm, tile_m, axis, self.rand_offset())
         return self.add(group, bm, matrix, material, color)
+
+    def fabric(self, group: str, bm: bmesh.types.BMesh, matrix: Matrix, color: Color, tile_m: float = 0.25) -> bpy.types.Object:
+        """Upholstery and cloth: the weave texture is box mapped, the colour comes from `color`."""
+        uv_grain(bm, tile_m, 0, self.rand_offset())
+        return self.add(group, bm, matrix, "M_Fabric", color)
 
     def paint(self, group: str, bm: bmesh.types.BMesh, matrix: Matrix, color: Color, material: str = "M_Paint") -> bpy.types.Object:
         return self.add(group, bm, matrix, material, color)

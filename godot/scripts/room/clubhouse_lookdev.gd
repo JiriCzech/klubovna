@@ -14,6 +14,8 @@ const SEAT_FORWARD: float = 0.04        # the sitting pose keeps the hips this f
 const MOVE_SPEED: float = 2.2
 const LOOK_SPEED: float = 0.0032
 const BENCH_SHOT: String = "02_seat_south"
+const FIRE_SHOT: String = "06_stove_corner"
+const HAND_BONE_PARTS: PackedStringArray = ["Hand", "Thumb", "Index", "Middle", "Ring", "Little"]
 const BENCH_COOLDOWN_SEC: float = 4.0
 const BENCH_MEASURE_SEC: float = 3.0
 
@@ -92,6 +94,7 @@ func _build() -> void:
 			rig.transform = seat_xform.translated_local(Vector3(0.0, 0.0, SEAT_FORWARD))
 			_world.add_child(rig)
 			ClubhouseRoom.mark_dynamic(rig)
+			rig.set_hand_rest_height(_room.table_center().y)
 			rig.set_eye_target(_camera)
 			_characters.append(rig)
 
@@ -140,6 +143,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			QualitySettings.save_preset(_quality)
 		elif key == KEY_L:
 			_room.set_lamp_level(0.0 if _room.get_lamp_level() > 0.5 else 1.0)
+		elif key == KEY_K:
+			_room.set_fire_level(0.0 if _room.get_fire_level() > 0.5 else 1.0)
 		elif key == KEY_P:
 			for rig: CharacterRig in _characters:
 				rig.visible = not rig.visible
@@ -169,7 +174,7 @@ func _shot_named(shot_name: String) -> int:
 
 
 func _update_hud() -> void:
-	_hud.text = "1–%d pohled · Q kvalita: %s · L lampa · P postavy · pravé tlačítko myši + WASD volný pohyb · %d fps" % [
+	_hud.text = "1–%d pohled · Q kvalita: %s · L lampa · K kamna · P postavy · pravé tlačítko myši + WASD volný pohyb · %d fps" % [
 		_room.shots().size(), QualitySettings.label(_quality), int(round(_fps_smooth))]
 
 
@@ -223,6 +228,8 @@ func _run_autotest() -> void:
 	for rig: CharacterRig in _characters:
 		if not rig.is_modular() or rig.get_skeleton() == null:
 			problems.append("a character was not assembled")
+	_room.fire_flicker_enabled = false
+	_room.set_fire_level(1.0)
 	await _settle(50)
 	var report: Dictionary = {}
 	var all_shots: Array[Dictionary] = _room.shots()
@@ -257,6 +264,23 @@ func _run_autotest() -> void:
 	if lamp_off < 0.008:
 		problems.append("the room is black without the lamp (%.3f): baked light is missing" % lamp_off)
 	_room.set_lamp_level(1.0)
+
+	# The stove: putting the fire out must darken its corner, and only a little of the rest.
+	_go_to_shot(_shot_named(FIRE_SHOT))
+	await _settle(12)
+	var fire_on: float = _mean_luminance(await _capture())
+	_room.set_fire_level(0.0)
+	await _settle(12)
+	var fire_off_image: Image = await _capture()
+	fire_off_image.save_png(_autotest_dir.path_join("fire_off.png"))
+	var fire_off: float = _mean_luminance(fire_off_image)
+	_room.set_fire_level(1.0)
+	report["fire_on"] = snappedf(fire_on, 0.001)
+	report["fire_off"] = snappedf(fire_off, 0.001)
+	if fire_off > fire_on * 0.97:
+		problems.append("putting the fire out barely changes the stove corner (%.3f -> %.3f)" % [fire_on, fire_off])
+	_go_to_shot(_shot_named(BENCH_SHOT))
+	await _settle(6)
 	if not _room.missing_materials.is_empty():
 		problems.append("materials without a look: %s" % ", ".join(_room.missing_materials))
 
@@ -281,9 +305,49 @@ func _run_autotest() -> void:
 			report["hips_height"] = snappedf((rig.get_skeleton().global_transform * rig.get_skeleton().get_bone_global_pose(hips)).origin.y, 0.001)
 			break
 
+	# Hands lie on the table: no hand or finger bone under the top, none hovering high above it.
+	var table_top: float = _room.table_center().y
+	var lowest: float = INF
+	var highest: float = -INF
+	for rig: CharacterRig in _characters:
+		var gap: float = await _lowest_hand_bone(rig) - table_top
+		lowest = minf(lowest, gap)
+		highest = maxf(highest, gap)
+	report["hands_above_table"] = [snappedf(lowest, 0.001), snappedf(highest, 0.001)]
+	if lowest < 0.006:
+		problems.append("a hand sinks into the table (lowest bone %.3f m above the top)" % lowest)
+	if highest > 0.04:
+		problems.append("a hand hovers above the table (lowest bone %.3f m above the top)" % highest)
+
 	print("LOOKDEV_REPORT %s" % JSON.stringify(report))
 	print("LOOKDEV_OK" if problems.is_empty() else "LOOKDEV_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## World height of the lowest hand or finger bone, read after the skeleton modifiers have run.
+## Modifier results exist only while `skeleton_updated` is being emitted, so the poses are read in a
+## callback connected to it. Reading after `await skeleton.skeleton_updated` returns the animation pose.
+func _lowest_hand_bone(rig: CharacterRig) -> float:
+	var skeleton: Skeleton3D = rig.get_skeleton()
+	var measured: Array[float] = []
+	var measure: Callable = func() -> void:
+		var lowest: float = INF
+		for bone: int in range(skeleton.get_bone_count()):
+			var bone_name: String = skeleton.get_bone_name(bone)
+			var is_hand: bool = false
+			for part: String in HAND_BONE_PARTS:
+				is_hand = is_hand or bone_name.contains(part)
+			if is_hand:
+				lowest = minf(lowest, (skeleton.global_transform * skeleton.get_bone_global_pose(bone)).origin.y)
+		measured.append(lowest)
+	skeleton.skeleton_updated.connect(measure, CONNECT_ONE_SHOT)
+	for _frame: int in range(30):
+		if not measured.is_empty():
+			break
+		await get_tree().process_frame
+	if skeleton.skeleton_updated.is_connected(measure):
+		skeleton.skeleton_updated.disconnect(measure)
+	return measured[0] if not measured.is_empty() else INF
 
 
 static func _bench_config(run: Dictionary) -> Dictionary:

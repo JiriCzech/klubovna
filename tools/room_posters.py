@@ -289,7 +289,48 @@ def screen_marquee(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
     centered_text(d, "ARKÁDA", w, h * 0.5 - 50, 11, (255, 250, 230), (40, 20, 70))
 
 
-SCREENS = {"crt_a": screen_terminal, "crt_b": screen_pixel_scene, "arcade_screen": screen_arcade, "arcade_marquee": screen_marquee}
+def backdrop_night(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    """What the window looks out on: a clear winter night, snow, a few spruces, the moon."""
+    rng = random.Random(77)
+    horizon = int(h * 0.50)
+    for y in range(0, horizon, 4):
+        t = y / float(horizon)
+        d.rectangle((0, y, w, y + 4), fill=(int(8 + 22 * t), int(14 + 34 * t), int(34 + 52 * t)))
+    for _ in range(170):
+        x, y = rng.uniform(0, w), rng.uniform(0, horizon * 0.92)
+        r = rng.choice((0.8, 0.8, 1.1, 1.5))
+        level = rng.randint(120, 230)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=(level, level, min(level + 20, 255)))
+    mx, my = w * 0.60, h * 0.17
+    for radius, color in ((46, (26, 42, 78)), (34, (40, 58, 98)), (22, (226, 226, 204))):
+        d.ellipse((mx - radius, my - radius, mx + radius, my + radius), fill=color)
+    d.ellipse((mx - 9, my - 6, mx + 1, my + 4), fill=(200, 200, 182))
+    hills = [(0, horizon + 6)] + [(x, horizon - 16 - 14 * math.sin(x / 90.0) - 9 * math.sin(x / 37.0 + 1.3)) for x in range(0, w + 1, 16)] + [(w, h), (0, h)]
+    d.polygon(hills, fill=(16, 26, 46))
+    d.rectangle((0, horizon + 22, w, h), fill=(58, 78, 118))
+    for y in range(horizon + 22, h, 6):
+        t = (y - horizon - 22) / float(h - horizon - 22)
+        d.rectangle((0, y, w, y + 6), fill=(int(58 + 26 * t), int(78 + 30 * t), int(118 + 34 * t)))
+    snow_line = [(0, horizon + 30)] + [(x, horizon + 24 + 7 * math.sin(x / 120.0 + 0.6)) for x in range(0, w + 1, 16)] + [(w, horizon + 60), (0, horizon + 60)]
+    d.polygon(snow_line, fill=(64, 84, 124))
+    for _ in range(15):
+        x = rng.uniform(0, w)
+        base_y = horizon + rng.uniform(26, 120)
+        size = 0.55 + (base_y - horizon) / 150.0
+        height, half = 150 * size, 34 * size
+        dark = (7, 13, 22)
+        d.rectangle((x - 3 * size, base_y - 12 * size, x + 3 * size, base_y), fill=(10, 9, 9))
+        for tier in range(4):
+            top_y = base_y - height + tier * height * 0.2
+            bottom_y = base_y - 10 * size - (3 - tier) * height * 0.19
+            reach = half * (0.45 + 0.18 * tier)
+            d.polygon([(x, top_y), (x + reach, bottom_y), (x - reach, bottom_y)], fill=dark)
+            d.polygon([(x, top_y), (x + reach * 0.5, top_y + (bottom_y - top_y) * 0.5), (x + reach * 0.2, top_y + (bottom_y - top_y) * 0.45)],
+                      fill=(52, 70, 108))
+
+
+SCREENS = {"crt_a": screen_terminal, "crt_b": screen_pixel_scene, "arcade_screen": screen_arcade, "arcade_marquee": screen_marquee,
+           "night": backdrop_night}
 
 
 def _age_paper(image: Image.Image, seed: int) -> Image.Image:

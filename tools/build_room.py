@@ -2,7 +2,7 @@
 
 Steps:
     1. poster and screen atlas (Pillow, `tools/room_posters.py`)
-    2. Blender, headless: wood textures, geometry, lightmap bake, `clubhouse.glb`, `room.json`
+    2. Blender, headless: textures, geometry, lightmap bake, `clubhouse.glb`, `room.json`
        (`blender/scripts/build_room.py`)
     3. Godot `.import` files with the settings these assets need (only where none exists yet)
 
@@ -134,9 +134,11 @@ def main() -> int:
     with open(report_path, encoding="utf-8") as handle:
         report = json.load(handle)
     print("triangles: %s" % report["triangles"])
-    print("lightmap layout: %.0f %% of the atlas used" % (100.0 * report["lightmap_uv"]["used"]))
+    print("lightmap layout: %.0f %% of the atlas used, texels per metre: %s" % (
+        100.0 * report["lightmap_uv"]["used"],
+        ", ".join("%s %.0f" % (name, scale * args.lightmap) for name, scale in sorted(report["lightmap_uv"]["uv_per_metre"].items()))))
     if "bake" in report:
-        print("bake: base %.0f s, key %.0f s" % (report["bake"]["base"]["seconds"], report["bake"]["key"]["seconds"]))
+        print("bake: " + ", ".join("%s %.0f s" % (kind, stats["seconds"]) for kind, stats in report["bake"].items()))
 
     written = write_import_files(out_dir)
     if written:

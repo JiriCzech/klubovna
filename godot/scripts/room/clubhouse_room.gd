@@ -6,6 +6,7 @@ extends Node3D
 ## - Fairy lights, neon and screens are baked into lightmaps (see `tools/build_room.py`).
 ## - The pendant lamp over the table is the only real-time shadowed light. Its bounced light is a
 ##   second lightmap that follows `set_lamp_level()`.
+## - The stove fire is a third lightmap that flickers and follows `set_fire_level()`.
 ## - Things that are not lightmapped (characters, loose props) get a flat ambient plus a few cheap
 ##   fill lights. Mark them with `mark_dynamic()` so the fill lights reach them and nothing else.
 ##
@@ -30,6 +31,14 @@ var _lit_materials: Array[ShaderMaterial] = []
 var _key_emitters: Dictionary[ShaderMaterial, float] = {}
 var _key_energy: float = 0.0
 var _lamp_level: float = 1.0
+var _fire_light: OmniLight3D = null
+var _fire_emitters: Dictionary[ShaderMaterial, float] = {}
+var _fire_energy: float = 0.0
+var _fire_level: float = 1.0
+var _fire_time: float = 0.0
+
+## Off = the fire burns steadily (for screenshots that must be repeatable).
+var fire_flicker_enabled: bool = true
 
 
 ## False until `python tools/build_room.py` and a Godot import have produced the room assets.
@@ -58,6 +67,15 @@ func _ready() -> void:
 	_build_lights()
 	_build_environment()
 	set_lamp_level(_lamp_level)
+	set_fire_level(_fire_level)
+
+
+func _process(delta: float) -> void:
+	if _fire_level <= 0.0 or not fire_flicker_enabled:
+		return
+	_fire_time += delta
+	var wander: float = 0.55 * sin(_fire_time * 9.7) + 0.30 * sin(_fire_time * 23.3 + 1.7) + 0.15 * sin(_fire_time * 41.0 + 0.4)
+	_apply_fire(_fire_level * (1.0 + RoomLook.FIRE_FLICKER * wander))
 
 
 ## Floor point of a seat with the sitter facing the table ("south", "east", "north", "west").
@@ -112,7 +130,29 @@ func set_lamp_level(level: float) -> void:
 		mat.set_shader_parameter(&"energy", _key_emitters[mat] * maxf(_lamp_level, 0.03))
 
 
+func get_fire_level() -> float:
+	return _fire_level
+
+
+## 0 = the stove is cold, 1 = a full fire. Scales the firelight in the room and the glow in the stove window.
+func set_fire_level(level: float) -> void:
+	_fire_level = clampf(level, 0.0, 1.0)
+	_apply_fire(_fire_level)
+
+
+func _apply_fire(brightness: float) -> void:
+	if _fire_light != null:
+		_fire_light.light_energy = _fire_energy * brightness * RoomLook.FILL_LIGHT_SCALE
+		_fire_light.visible = brightness > 0.001
+	for mat: ShaderMaterial in _lit_materials:
+		mat.set_shader_parameter(&"fire_energy", RoomLook.FIRE_LIGHTMAP_ENERGY * brightness)
+	for mat: ShaderMaterial in _fire_emitters:
+		mat.set_shader_parameter(&"energy", _fire_emitters[mat] * brightness)
+
+
 func set_fill_lights_enabled(enabled: bool) -> void:
+	if _fire_light != null:
+		_fire_light.visible = enabled and _fire_level > 0.001
 	for light: OmniLight3D in _fill_lights:
 		light.visible = enabled
 
@@ -155,6 +195,8 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 		var lightmap: Dictionary = data.get("lightmap", {})
 		mat.set_shader_parameter(&"lightmap_base", load(ASSET_DIR + String(lightmap.get("base", ""))))
 		mat.set_shader_parameter(&"lightmap_key", load(ASSET_DIR + String(lightmap.get("key", ""))))
+		if lightmap.has("fire"):
+			mat.set_shader_parameter(&"lightmap_fire", load(ASSET_DIR + String(lightmap["fire"])))
 		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY)
 		_lit_materials.append(mat)
 		return mat
@@ -166,6 +208,8 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 		mat.set_shader_parameter(&"energy", float(cfg["energy"]))
 		if cfg.get("key", false):
 			_key_emitters[mat] = float(cfg["energy"])
+		if cfg.get("fire", false):
+			_fire_emitters[mat] = float(cfg["energy"])
 		return mat
 	push_warning("ClubhouseRoom: material '%s' has no look entry." % mat_name)
 	missing_materials.append(mat_name)
@@ -193,6 +237,20 @@ func _build_lights() -> void:
 		_key_light.shadow_bias = 0.03
 		_key_light.light_cull_mask = LAYER_STATIC | LAYER_DYNAMIC
 		lights.add_child(_key_light)
+	var fire: Dictionary = data.get("fire_light", {})
+	if not fire.is_empty():
+		# The room gets the firelight from its lightmap; this light is for characters and loose things.
+		_fire_light = OmniLight3D.new()
+		_fire_light.name = "FireLight"
+		_fire_light.position = _vec(fire["position"])
+		_fire_light.light_color = _color(fire["color"])
+		_fire_energy = float(fire["energy"])
+		_fire_light.omni_range = float(fire["range"])
+		_fire_light.omni_attenuation = 2.0
+		_fire_light.shadow_enabled = false
+		_fire_light.light_specular = 0.3
+		_fire_light.light_cull_mask = LAYER_DYNAMIC
+		lights.add_child(_fire_light)
 	for fill: Dictionary in data.get("fill_lights", []):
 		var light: OmniLight3D = OmniLight3D.new()
 		light.name = "Fill_%s" % fill["id"]

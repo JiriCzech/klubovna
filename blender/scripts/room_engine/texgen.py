@@ -367,6 +367,140 @@ def table_top(spec: TableTopSpec) -> WoodMaps:
 
 
 # ----------------------------------------------------------------------------------------------
+# Wallpaper, rugs and cloth
+# ----------------------------------------------------------------------------------------------
+
+def _plain_maps(albedo: np.ndarray, height: np.ndarray, roughness: np.ndarray) -> WoodMaps:
+    shape = albedo.shape[:2]
+    return WoodMaps(albedo=np.clip(albedo, 0.0, 1.0), height=height, roughness=np.clip(roughness, 0.05, 1.0),
+                    occlusion=np.ones(shape), plank_id=np.zeros(shape[0], np.int32), seam=np.zeros(shape))
+
+
+def _unit_grid(size: int) -> Tuple[np.ndarray, np.ndarray]:
+    """(u, v) of every texel centre in 0..1; v grows downwards with the image rows."""
+    v, u = np.mgrid[0:size, 0:size]
+    return (u + 0.5) / size, (v + 0.5) / size
+
+
+@dataclass
+class WallpaperSpec:
+    size: int = 1024
+    seed: int = 31
+    motifs: int = 8                         # diamonds per tile in each direction (even, so the half-drop tiles)
+    base: Color = (0.165, 0.325, 0.325)
+    motif: Color = (0.47, 0.50, 0.37)
+    normal_strength: float = 1.2
+
+
+def wallpaper(spec: WallpaperSpec) -> WoodMaps:
+    """Tiling wallpaper: a half-drop pattern of outlined diamonds on a plain ground, slightly embossed."""
+    n = spec.size
+    rng = np.random.default_rng(spec.seed)
+    u, v = _unit_grid(n)
+    cu, cv = u * spec.motifs, v * spec.motifs
+    row = np.floor(cv)
+    fu = (cu + 0.5 * (row % 2)) % 1.0 - 0.5
+    fv = cv % 1.0 - 0.5
+    d = np.abs(fu) / 0.34 + np.abs(fv) / 0.46
+    outline = smoothstep(0.085, 0.035, np.abs(d - 0.80))
+    inner = 0.55 * smoothstep(0.05, 0.02, np.abs(d - 0.50))
+    dot = smoothstep(0.26, 0.17, d)
+    mask = np.clip(outline + inner + dot, 0.0, 1.0)
+    stripes = 0.5 + 0.5 * np.cos(2.0 * np.pi * u * spec.motifs * 8.0)
+    fibre = spectral_noise(rng, n, n, 60.0, 400.0, 0.6)
+    blotch = spectral_noise(rng, n, n, 1.0, 6.0, 1.5)
+    albedo = color_field(spec.base, (n, n)) * (1.0 + 0.04 * fibre + 0.035 * blotch - 0.035 * stripes)[..., None]
+    albedo = mix(albedo, color_field(spec.motif, (n, n)) * (1.0 + 0.04 * fibre)[..., None], (0.62 * mask)[..., None])
+    return _plain_maps(albedo, 0.5 * mask + 0.07 * fibre, 0.88 - 0.16 * mask + 0.02 * fibre)
+
+
+@dataclass
+class RugSpec:
+    size: int = 1024
+    seed: int = 41
+    red: Color = (0.47, 0.155, 0.13)
+    cream: Color = (0.76, 0.68, 0.53)
+    navy: Color = (0.125, 0.17, 0.27)
+    mustard: Color = (0.70, 0.52, 0.21)
+    normal_strength: float = 2.2
+
+
+def _yarn(rng: np.random.Generator, size: int, pitch_px: float) -> np.ndarray:
+    """Woven surface height 0..1: a grid of yarn bumps with some irregularity."""
+    v, u = np.mgrid[0:size, 0:size].astype(np.float64)
+    warp = spectral_noise(rng, size, size, 2.0, 12.0, 1.0) * 0.9
+    bumps = np.sin(np.pi * (u + warp) / pitch_px) ** 2 * np.sin(np.pi * (v + warp) / pitch_px) ** 2
+    return np.clip(0.75 * bumps + 0.25 + 0.08 * spectral_noise(rng, size, size, 40.0, 300.0, 0.5), 0.0, 1.0)
+
+
+def rug_round(spec: RugSpec) -> WoodMaps:
+    """Round woven rug that fills the image circle: medallion, diamond ring, toothed border."""
+    n = spec.size
+    rng = np.random.default_rng(spec.seed)
+    u, v = _unit_grid(n)
+    cx, cy = u - 0.5, v - 0.5
+    r = np.sqrt(cx * cx + cy * cy) / 0.5
+    theta = np.arctan2(cy, cx)
+    edge = 1.5 / n * 2.0
+
+    def band(r0: float, r1: float) -> np.ndarray:
+        return smoothstep(r0 - edge, r0 + edge, r) * (1.0 - smoothstep(r1 - edge, r1 + edge, r))
+
+    def paint(albedo: np.ndarray, color: Color, mask: np.ndarray) -> np.ndarray:
+        return mix(albedo, color_field(color, (n, n)), np.clip(mask, 0.0, 1.0)[..., None])
+
+    albedo = color_field(spec.red, (n, n))
+    star = 1.0 - smoothstep(-edge, edge, r - 0.17 * (1.0 + 0.36 * np.cos(8.0 * theta)))
+    albedo = paint(albedo, spec.cream, star)
+    albedo = paint(albedo, spec.navy, band(0.0, 0.075))
+    albedo = paint(albedo, spec.cream, band(0.305, 0.33))
+    albedo = paint(albedo, spec.navy, band(0.33, 0.345))
+    turn = (theta / (2.0 * np.pi) * 16.0) % 1.0 - 0.5
+    dd = np.abs(turn) / 0.30 + np.abs(r - 0.535) / 0.105
+    albedo = paint(albedo, spec.cream, 1.0 - smoothstep(0.94, 1.0, dd))
+    albedo = paint(albedo, spec.navy, 1.0 - smoothstep(0.48, 0.54, dd))
+    albedo = paint(albedo, spec.mustard, band(0.715, 0.755))
+    albedo = paint(albedo, spec.cream, band(0.755, 0.90))
+    tooth = np.abs((theta / (2.0 * np.pi) * 40.0) % 1.0 - 0.5) * 2.0
+    albedo = paint(albedo, spec.red, band(0.755, 0.90) * smoothstep(-0.04, 0.04, tooth - (r - 0.765) / 0.125))
+    albedo = paint(albedo, spec.navy, smoothstep(0.90 - edge, 0.90 + edge, r))
+    albedo = paint(albedo, spec.mustard, band(0.955, 0.972))
+
+    yarn = _yarn(rng, n, 4.0)
+    shade_ = 0.86 + 0.14 * yarn + 0.05 * spectral_noise(rng, n, n, 2.0, 10.0, 1.2)
+    return _plain_maps(albedo * shade_[..., None], yarn, np.full((n, n), 0.95))
+
+
+def rug_runner(spec: RugSpec) -> WoodMaps:
+    """Rectangular striped runner; the stripes cross the image columns (u = along the rug)."""
+    n = spec.size
+    rng = np.random.default_rng(spec.seed + 1)
+    u, _v = _unit_grid(n)
+    stripes = [(spec.navy, 0.05), (spec.cream, 0.035), (spec.red, 0.11), (spec.mustard, 0.025), (spec.cream, 0.07), (spec.navy, 0.03),
+               (spec.red, 0.09), (spec.cream, 0.025), (spec.mustard, 0.065)]
+    half: List[Tuple[Color, float]] = stripes + stripes[::-1]
+    albedo = np.zeros((n, n, 3))
+    position = 0.0
+    for color, width in half:
+        albedo = np.where(((u >= position) & (u < position + width))[..., None], np.asarray(color), albedo)
+        position += width
+    yarn = _yarn(rng, n, 4.0)
+    shade_ = 0.86 + 0.14 * yarn + 0.05 * spectral_noise(rng, n, n, 2.0, 10.0, 1.2)
+    return _plain_maps(albedo * shade_[..., None], yarn, np.full((n, n), 0.95))
+
+
+def fabric(size: int = 512, seed: int = 53, threads: int = 56) -> WoodMaps:
+    """Tiling cloth weave in near-white; the object colour multiplies it."""
+    rng = np.random.default_rng(seed)
+    u, v = _unit_grid(size)
+    weave = 0.5 + 0.5 * np.sin(2.0 * np.pi * u * threads) * np.sin(2.0 * np.pi * v * threads)
+    fuzz = spectral_noise(rng, size, size, 30.0, 200.0, 0.4)
+    cloud = spectral_noise(rng, size, size, 1.0, 5.0, 1.5)
+    value = 0.90 + 0.07 * weave + 0.02 * fuzz + 0.03 * cloud
+    return _plain_maps(np.repeat(value[..., None], 3, axis=2), weave + 0.12 * fuzz, np.full((size, size), 0.93))
+
+
+# ----------------------------------------------------------------------------------------------
 # Output
 # ----------------------------------------------------------------------------------------------
 

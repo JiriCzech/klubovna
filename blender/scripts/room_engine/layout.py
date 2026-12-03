@@ -1,7 +1,10 @@
 """Clubhouse layout (pure data, no bpy). Blender coordinates: X east, Y north, Z up, metres.
 
-The table stands at the origin. The door is in the south wall. Godot coordinates are (x, z, -y);
-`to_godot()` converts, and `export_dict()` is what `room.json` carries to the Godot side.
+The table stands at the origin, in the middle of the room. The door is in the south wall.
+Zones: games shelf and sign on the north wall, desk on the west wall, arcade in the north-east
+corner, window and couch on the east wall, stove in the south-east corner.
+Godot coordinates are (x, z, -y); `to_godot()` converts, and `export_dict()` is what `room.json`
+carries to the Godot side.
 """
 
 import math
@@ -10,19 +13,21 @@ from typing import Any, Dict, List, Sequence, Tuple
 Color = Tuple[float, float, float]
 
 # --- Room -------------------------------------------------------------------------------------
-HALF_X = 2.9
-HALF_Y = 3.2
+HALF_X = 3.4
+HALF_Y = 3.7
 HEIGHT = 2.7
 PLANK_TILE = 2.4            # metres covered by one plank texture tile
 WOOD_TILE = 1.0             # metres covered by the furniture grain texture
-BEAM_Y = (-2.0, 0.0, 2.0)
+WALLPAPER_TILE = 1.0        # metres covered by one wallpaper tile
+FABRIC_TILE = 0.25          # metres covered by one fabric weave tile
+WAINSCOT_Z = 1.0            # wood panelling up to here, wallpaper above
+BEAM_Y = (-2.4, 0.0, 2.4)
 BEAM_SIZE = (0.16, 0.20)    # width (Y), height (Z)
 POST = 0.12
-MID_POST_Y = (-1.07, 1.07)
 
 # --- Table and seats --------------------------------------------------------------------------
 TABLE_RADIUS = 0.75
-TABLE_TOP_Z = 0.76
+TABLE_TOP_Z = 0.70          # the sitting pose rests its hands at about 0.69 m (0.75 m on tall bodies)
 TABLE_THICKNESS = 0.045
 TABLE_TEX_WORLD = 1.6       # metres covered by the table top texture
 SEAT_Z = 0.405              # the sitting pose keeps the hips at 0.44 m
@@ -41,22 +46,33 @@ KEY_LIGHT = {
     "range": 8.0,
 }
 # A Godot light of energy e (inverse-square falloff) lights a surface like a Blender point or spot
-# light of 4 * pi^2 * e watts. The bake uses this, so both lightmaps are in Godot's light units.
+# light of 4 * pi^2 * e watts. The bake uses this, so every lightmap is in Godot's light units.
 GODOT_ENERGY_TO_WATTS = 4.0 * math.pi ** 2
 
 # --- Colours (sRGB) ---------------------------------------------------------------------------
 WARM_BULB: Color = (1.0, 0.78, 0.48)
+NEON_SIGN: Color = (1.0, 0.36, 0.50)
 NEON_PINK: Color = (1.0, 0.22, 0.62)
 NEON_CYAN: Color = (0.20, 0.90, 1.0)
-NEON_GREEN: Color = (0.45, 1.0, 0.35)
-NEON_RED: Color = (1.0, 0.25, 0.22)
 SCREEN_BLUE: Color = (0.45, 0.70, 1.0)
+FIRE: Color = (1.0, 0.50, 0.18)
+MOON: Color = (0.55, 0.70, 1.0)
 
 WOOD_TINT_BEAM: Color = (0.50, 0.42, 0.38)
 WOOD_TINT_TRIM: Color = (0.62, 0.52, 0.46)
 WOOD_TINT_FURNITURE: Color = (1.0, 1.0, 1.0)
 WOOD_TINT_DARK: Color = (0.66, 0.58, 0.52)
+WOOD_TINT_FRAME: Color = (0.40, 0.33, 0.29)
 CEILING_TINT: Color = (0.72, 0.68, 0.64)
+WAINSCOT_TINT: Color = (1.0, 0.95, 0.90)
+
+COUCH_BODY: Color = (0.47, 0.24, 0.16)
+COUCH_CUSHION: Color = (0.56, 0.30, 0.19)
+MUSTARD: Color = (0.80, 0.58, 0.18)
+PETROL: Color = (0.16, 0.36, 0.38)
+CREAM: Color = (0.86, 0.80, 0.66)
+CURTAIN: Color = (0.74, 0.50, 0.17)
+IRON: Color = (0.075, 0.075, 0.085)
 
 BOX_PALETTE: List[Color] = [
     (0.80, 0.22, 0.18), (0.92, 0.60, 0.12), (0.93, 0.80, 0.25), (0.20, 0.55, 0.32), (0.12, 0.50, 0.58),
@@ -64,7 +80,7 @@ BOX_PALETTE: List[Color] = [
 ]
 
 # --- Fairy lights -----------------------------------------------------------------------------
-FAIRY_Z = 2.34
+FAIRY_Z = 2.42
 FAIRY_INSET = 0.11
 FAIRY_HOOK_SPACING = 0.85
 FAIRY_SAG = 0.10
@@ -81,55 +97,61 @@ ATLAS_RECTS: Dict[str, Tuple[int, int, int, int]] = {     # x, y, w, h
     "crt_b": (320, 1408, 320, 240),
     "arcade_screen": (640, 1408, 384, 512),
     "arcade_marquee": (1024, 1408, 512, 128),
+    "night": (1024, 1536, 1024, 512),
 }
 
-# Posters: wall, position along the wall (x for north/south, y for east/west), centre height, width, tilt.
+# Framed posters: wall, position along the wall (x for north/south, y for east/west), centre height, width, tilt.
 POSTER_ASPECT = POSTER_CELL[1] / POSTER_CELL[0]
 POSTERS: List[Dict[str, Any]] = [
-    {"rect": "poster_0", "wall": "north", "along": 0.62, "z": 1.52, "width": 0.52, "tilt": -1.5},
-    {"rect": "poster_1", "wall": "north", "along": 1.36, "z": 1.66, "width": 0.46, "tilt": 2.0},
-    {"rect": "poster_2", "wall": "north", "along": -2.25, "z": 1.50, "width": 0.50, "tilt": 1.0},
-    {"rect": "poster_3", "wall": "west", "along": -1.72, "z": 1.58, "width": 0.50, "tilt": -2.0},
-    {"rect": "poster_4", "wall": "west", "along": -2.42, "z": 1.44, "width": 0.42, "tilt": 3.0},
-    {"rect": "poster_5", "wall": "east", "along": 1.72, "z": 1.56, "width": 0.52, "tilt": 1.5},
-    {"rect": "poster_6", "wall": "south", "along": 0.10, "z": 1.60, "width": 0.48, "tilt": -1.0},
-    {"rect": "poster_7", "wall": "south", "along": 1.52, "z": 1.72, "width": 0.52, "tilt": 2.5},
+    {"rect": "poster_2", "wall": "north", "along": -2.45, "z": 1.74, "width": 0.50, "tilt": 0.6},
+    {"rect": "poster_0", "wall": "west", "along": -0.80, "z": 1.76, "width": 0.52, "tilt": -0.5},
+    {"rect": "poster_1", "wall": "west", "along": -1.58, "z": 1.68, "width": 0.44, "tilt": 0.8},
+    {"rect": "poster_5", "wall": "south", "along": 0.35, "z": 1.76, "width": 0.52, "tilt": -0.4},
+    {"rect": "poster_7", "wall": "east", "along": -0.75, "z": 1.86, "width": 0.56, "tilt": 0.4},
 ]
 
-# --- Neon signs -------------------------------------------------------------------------------
+# --- Neon sign ----------------------------------------------------------------------------------
 NEON_TUBE_RADIUS = 0.011
 NEON_SIGNS: List[Dict[str, Any]] = [
-    {"id": "klub", "kind": "text", "text": "KLUB", "wall": "north", "along": -0.95, "z": 1.98, "height": 0.40,
-     "color": NEON_PINK, "bake_power_w": 34.0, "fill_energy": 1.5},
-    {"id": "underline", "kind": "line", "wall": "north", "along": -0.95, "z": 1.70, "width": 1.25,
-     "color": NEON_CYAN, "bake_power_w": 16.0, "fill_energy": 0.0},
-    {"id": "heart", "kind": "heart", "wall": "west", "along": 2.25, "z": 1.80, "height": 0.42,
-     "color": NEON_RED, "bake_power_w": 16.0, "fill_energy": 0.9},
-    {"id": "spade", "kind": "spade", "wall": "west", "along": 1.72, "z": 1.66, "height": 0.42,
-     "color": NEON_CYAN, "bake_power_w": 16.0, "fill_energy": 0.0},
-    {"id": "star", "kind": "star", "wall": "east", "along": -2.10, "z": 1.82, "height": 0.50,
-     "color": NEON_GREEN, "bake_power_w": 22.0, "fill_energy": 1.0},
+    {"id": "klubovna", "kind": "text", "text": "KLUBOVNA", "wall": "north", "along": 0.0, "z": 2.03, "height": 0.27,
+     "color": NEON_SIGN, "fill_energy": 1.2},
 ]
 
 # --- Furniture placement ------------------------------------------------------------------------
-SHELF = {"center_y": 0.0, "width": 1.60, "depth": 0.36, "height": 1.90}            # east wall
-DESK = {"center_y": 0.10, "width": 1.50, "depth": 0.62, "top_z": 0.74}             # west wall
-ARCADE = {"center_x": 2.42, "width": 0.66}                                         # north wall, east corner
-COUCH = {"center_x": 1.50, "width": 1.76, "depth": 0.84}                           # south wall
-DOOR = {"center_x": -1.35, "width": 0.92, "height": 2.02}                          # south wall
+SHELF = {"center_x": 0.0, "width": 2.40, "depth": 0.38, "height": 1.62, "columns": 5, "rows": 4}   # north wall, the games shelf
+DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74}             # west wall
+ARCADE = {"center_x": 2.92, "width": 0.66}                                         # north wall, east corner
+COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
+DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02}                           # south wall
+WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16}   # east wall
+RUG = {"radius": 1.55, "thickness": 0.012}                                         # under the table
+RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
+FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
+
+# Wood stove in the south-east corner, turned to face the middle of the room.
+STOVE = {"position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14}
+_STOVE_FRONT = (-math.sqrt(0.5), math.sqrt(0.5))
+FIRE_LIGHT = {
+    "position": (STOVE["position"][0] + 0.36 * _STOVE_FRONT[0], STOVE["position"][1] + 0.36 * _STOVE_FRONT[1], 0.36),
+    "color": FIRE,
+    "energy": 0.9,              # Godot light energy at full fire
+    "range": 5.5,
+}
+MOON_LIGHT = {"strength": 0.22, "direction": (-0.80, -0.22, -0.56)}      # W/m2 on a facing surface; from outside the window
 
 # --- Camera shots for the look check (Blender coordinates) --------------------------------------
 SHOTS: List[Dict[str, Any]] = [
-    {"name": "01_from_door", "eye": (-1.25, -2.85, 1.62), "target": (0.25, 0.4, 1.0), "fov": 72.0},
-    {"name": "02_seat_south", "eye": (0.0, -0.93, 1.19), "target": (0.0, 1.0, 0.93), "fov": 72.0},
-    {"name": "03_table_top", "eye": (0.32, -0.70, 1.40), "target": (0.0, 0.02, 0.76), "fov": 55.0},
-    {"name": "04_arcade_corner", "eye": (-0.9, -0.3, 1.50), "target": (2.3, 3.0, 1.15), "fov": 62.0},
-    {"name": "05_desk_wall", "eye": (1.3, -0.9, 1.50), "target": (-2.9, 0.6, 1.1), "fov": 62.0},
-    {"name": "06_couch_corner", "eye": (-1.4, 1.2, 1.55), "target": (1.7, -3.0, 0.8), "fov": 62.0},
-    {"name": "07_overview", "eye": (2.55, -2.9, 2.25), "target": (-0.6, 0.7, 0.8), "fov": 78.0},
+    {"name": "01_from_door", "eye": (-1.95, -3.30, 1.62), "target": (0.5, 0.5, 1.0), "fov": 74.0},
+    {"name": "02_seat_south", "eye": (0.0, -0.93, 1.19), "target": (0.0, 1.0, 0.90), "fov": 72.0},
+    {"name": "03_table_top", "eye": (0.32, -0.70, 1.34), "target": (0.0, 0.02, 0.70), "fov": 55.0},
+    {"name": "04_games_shelf", "eye": (-0.75, -0.55, 1.50), "target": (0.35, 3.7, 1.15), "fov": 62.0},
+    {"name": "05_desk_wall", "eye": (1.3, -0.6, 1.50), "target": (-3.4, 0.9, 1.1), "fov": 62.0},
+    {"name": "06_stove_corner", "eye": (-0.5, 0.35, 1.50), "target": (3.0, -3.0, 0.75), "fov": 62.0},
+    {"name": "07_window_couch", "eye": (-0.2, 1.1, 1.50), "target": (3.4, 0.2, 1.10), "fov": 66.0},
+    {"name": "08_overview", "eye": (-3.05, -3.35, 2.30), "target": (0.9, 0.5, 0.8), "fov": 80.0},
 ]
 
-SPAWN = {"position": (-1.35, -2.45, 0.0), "facing": (0.3, 1.0, 0.0)}
+SPAWN = {"position": (-2.0, -2.9, 0.0), "facing": (0.5, 1.0, 0.0)}
 
 
 def to_godot(p: Sequence[float]) -> List[float]:
@@ -175,6 +197,10 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any]) -> 
         "key_light": {
             "position": to_godot(KEY_LIGHT["position"]), "color": list(KEY_LIGHT["color"]),
             "energy": KEY_LIGHT["energy"], "angle_deg": KEY_LIGHT["angle_deg"], "range": KEY_LIGHT["range"],
+        },
+        "fire_light": {
+            "position": to_godot(FIRE_LIGHT["position"]), "color": list(FIRE_LIGHT["color"]),
+            "energy": FIRE_LIGHT["energy"], "range": FIRE_LIGHT["range"],
         },
         "fill_lights": fill_lights,
         "lightmap": lightmap,

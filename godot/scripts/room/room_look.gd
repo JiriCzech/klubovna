@@ -12,16 +12,25 @@ const LIT: Dictionary[String, Dictionary] = {
 	"M_Wood": {"set": "wood", "normal_scale": 0.8, "roughness_scale": 1.0, "specular": 0.45},
 	"M_TableTop": {"set": "table", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.5},
 	"M_Poster": {"albedo": "atlas.png", "roughness_scale": 0.85, "specular": 0.3},
+	"M_Wallpaper": {"set": "wallpaper", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.25},
+	"M_Rug": {"set": "rug", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.12},
+	"M_RugSmall": {"set": "runner", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.12},
+	"M_Fabric": {"set": "fabric", "normal_scale": 1.0, "roughness_scale": 1.0, "specular": 0.18},
+	"M_Iron": {"roughness_scale": 0.55, "specular": 0.5},
 	"M_Paint": {"roughness_scale": 0.82, "specular": 0.35},
 	"M_Gloss": {"roughness_scale": 0.30, "specular": 0.5},
 }
 
-## Unlit materials (shader `room_unlit`): energy, optional texture, `key` = follows the pendant lamp.
+## Unlit materials (shader `room_unlit`): energy, optional texture, `key` = follows the pendant lamp,
+## `fire` = follows the stove fire.
 const UNLIT: Dictionary[String, Dictionary] = {
 	"M_EmitNeon": {"energy": 3.4},
 	"M_EmitBulb": {"energy": 5.0},
 	"M_EmitKey": {"energy": 1.5, "key": true},
 	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
+	"M_EmitShade": {"energy": 1.25},
+	"M_EmitFire": {"energy": 3.2, "fire": true},
+	"M_Backdrop": {"energy": 0.6, "texture": "atlas.png"},
 	"M_Wire": {"energy": 1.0},
 }
 
@@ -31,6 +40,9 @@ const SHADOW_CASTERS: PackedStringArray = ["Room_Furniture", "Room_Detail"]
 const EXPOSURE: float = 2.2
 const BASE_LIGHTMAP_ENERGY: float = 0.75
 const KEY_LIGHTMAP_ENERGY: float = 1.0
+const FIRE_LIGHTMAP_ENERGY: float = 1.3
+## The fire's brightness wanders by this fraction around its level.
+const FIRE_FLICKER: float = 0.22
 ## Flat fill for things that are not lightmapped (characters, loose props).
 const AMBIENT_COLOR: Color = Color(1.0, 0.76, 0.52)
 const AMBIENT_ENERGY: float = 0.14
