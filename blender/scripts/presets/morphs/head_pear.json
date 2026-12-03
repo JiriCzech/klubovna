@@ -1,1 +1,6 @@
-{"name": "head_pear", "head_jaw": 0.12, "head_crown": -0.04}
+{
+  "name": "head_pear",
+  "head_jaw": 0.24,
+  "head_crown": -0.12,
+  "head_height": 1.02
+}

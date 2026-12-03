@@ -1,1 +1,7 @@
-{"name": "head_long", "head_width": 0.94, "head_height": 1.08, "head_jaw": -0.06}
+{
+  "name": "head_long",
+  "head_width": 0.89,
+  "head_height": 1.15,
+  "head_depth": 0.95,
+  "head_jaw": -0.06
+}

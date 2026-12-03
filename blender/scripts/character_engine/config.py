@@ -183,6 +183,12 @@ class MorphSpec:
     neck_length: float = 1.0
     neck_thickness: float = 1.0
 
+    # Facial features: local deformations of the canonical face (skin, sockets, face bones, shape keys together)
+    eye_size: float = 1.0          # eyeball + socket + lids, 0.8 .. 1.25
+    eye_spacing: float = 1.0       # distance between the eyes, 0.8 .. 1.25
+    ear_size: float = 1.0          # uniform ear scale around its root, 0.7 .. 1.4
+    mouth_width: float = 1.0       # mouth slit and all mouth shape keys, 0.7 .. 1.5
+
     # Torso (Hips / Spine / Chest)
     torso_width: float = 1.0
     torso_depth: float = 1.0

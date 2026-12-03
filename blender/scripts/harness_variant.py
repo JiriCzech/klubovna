@@ -13,7 +13,9 @@ Measurements (all render based, so they see exactly what a player would see):
   * see_through  : same shots with the body shrunk 2 cm along its normals. Skin that merely pushed through the
                    cloth disappears under it; red that is still visible lies behind a real opening (hole, gap,
                    sleeve too short). In game the skin is gone there, so the player sees inside the garment.
-  * eye_ratio    : blue eyeball pixels / face pixels in a front view (eyes sunk into or popping out of the head).
+  * eye_visible  : eyeball pixels seen from the front / eyeball pixels with everything else hidden. Independent
+                   of eye size; drops when the eyes sink into the head, rises when they pop out.
+  * ear_front / ear_side : the same visibility fraction for the ears (buried or detached ears).
   * scalp_ratio  : red head-skin pixels / all pixels from above and behind (skull through cap / hair).
   * ground       : lowest sneaker point in rest, sit and walk (floating or sinking feet).
 """
@@ -99,6 +101,14 @@ def _sabotage_eyes() -> None:
             _move_vertices(o, lambda co: co + Vector((0.0, 0.03, 0.0)))
 
 
+def _sabotage_ears() -> None:
+    """Pull both ears 3 cm away from the head."""
+    for o in bpy.data.objects:
+        if o.type == "MESH" and o.name.startswith("Char_Ear_"):
+            side = 1.0 if o.name.endswith("_L") else -1.0
+            _move_vertices(o, lambda co, s=side: co + Vector((0.03 * s, 0.0, 0.0)))
+
+
 def _sabotage_cap() -> None:
     """Shrink the cap by 12 % so the skull comes through."""
     obj = bpy.data.objects["Outfit_Cap"]
@@ -115,6 +125,7 @@ def _sabotage_ground() -> None:
 SABOTAGES = {
     "holes": _sabotage_holes,
     "eyes": _sabotage_eyes,
+    "ears": _sabotage_ears,
     "cap": _sabotage_cap,
     "ground": _sabotage_ground,
 }
@@ -401,8 +412,23 @@ def measure_fit(st: Stage, out_dir: str, tag: str, quick: bool) -> Dict[str, Any
     }
 
 
+def _visible_fraction(st: Stage, prefix: str, size: int = 512) -> float:
+    """Blue pixels of the `prefix` objects in the current view / the same with every other mesh hidden."""
+    everything = st.meshes + [st.body_culled]
+    for o in everything:
+        _paint(o, BLUE if o.name.startswith(prefix) else WHITE)
+    seen = _count(st.render(size), (0, 0, 1))
+    hidden = [(o, o.hide_render) for o in everything if not o.name.startswith(prefix)]
+    for o, _state in hidden:
+        o.hide_render = True
+    alone = _count(st.render(size), (0, 0, 1))
+    for o, state in hidden:
+        o.hide_render = state
+    return round(seen / max(1, alone), 4)
+
+
 def measure_face(st: Stage) -> Dict[str, Any]:
-    """Eye visibility from the front and head skin showing from above / behind (rest pose)."""
+    """Eye and ear visibility and head skin showing from above / behind (rest pose)."""
     st.pose(None)
     st.use_culled_body(True)
     st.flat()
@@ -412,11 +438,12 @@ def measure_face(st: Stage) -> Dict[str, Any]:
     center = head_base.lerp(head_top, 0.45)
     eye_mid = (st.bone_world("LeftEye") + st.bone_world("RightEye")) * 0.5
 
-    for o in st.meshes + [st.body_culled]:
-        _paint(o, BLUE if o.name.startswith("Char_Eye_") else WHITE)
     st.aim(Vector((0.0, eye_mid.y, eye_mid.z)), 0.0, 0.0, head_len * 1.6)
-    img = st.render(512)
-    eye_px, face_px = _count(img, (0, 0, 1)), _opaque(img)
+    eye_visible = _visible_fraction(st, "Char_Eye_")
+    st.aim(center, 0.0, 0.0, head_len * 2.2)
+    ear_front = _visible_fraction(st, "Char_Ear_")
+    st.aim(center, 90.0, 0.0, head_len * 2.2)
+    ear_side = _visible_fraction(st, "Char_Ear_L")
 
     has_headwear = any(o.name.startswith(HEADWEAR_PREFIXES) for o in st.meshes)
     for o in st.meshes + [st.body_culled]:
@@ -428,9 +455,9 @@ def measure_face(st: Stage) -> Dict[str, Any]:
         scalp_red += _count(img, (1, 0, 0))
         scalp_all += _opaque(img)
     return {
-        "eye_pixels": eye_px,
-        "face_pixels": face_px,
-        "eye_ratio": round(eye_px / max(1, face_px), 5),
+        "eye_visible": eye_visible,
+        "ear_front": ear_front,
+        "ear_side": ear_side,
         "has_headwear": has_headwear,
         "scalp_ratio": round(scalp_red / max(1, scalp_all), 5),
     }

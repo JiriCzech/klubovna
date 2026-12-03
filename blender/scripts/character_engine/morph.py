@@ -6,9 +6,11 @@ fragile. Instead we build the hero exactly as before and then move *everything* 
 deformation, so whatever fits on the hero keeps fitting on the NPC.
 
 The deformation:
-  1. Head shape taper `D` (jaw / crown) in canonical space, applied to head-deformable meshes (head skin, cap,
-     hair). Rigid riders (nose, ears) and face bones (eyes, lids, brows) are only translated by `D` at their
-     anchor so they keep their shape.
+  1. Head shape `D` in canonical space (`HeadShape`): local facial feature fields (eye size, eye spacing, mouth
+     width) followed by the jaw / crown taper. Applied to head-deformable meshes (head skin, cap, hair, glasses)
+     and to every shape key. Rigid riders (nose, ears) and face bones (eyes, lids, brows) are only translated
+     by `D` at their anchor so they keep their shape (riders also rotate with the skin at their root); ears
+     also take `ear_size`, eyes and lids `eye_size`.
   2. Per-bone rest transform `M_b = T(h'_b) . R_b S_b R_b^T . T(-h_b)`: a scale `S_b` in the bone's own frame
      (X width, Y length, Z depth) around its head, with the head carried along by the parent's transform.
      Bone directions never change, so local-rotation animations stay valid.
@@ -34,10 +36,12 @@ from .config import CharacterSpec, MorphSpec
 # Meshes bound 100% to `Head` that must keep their own shape (only translated by the head taper).
 # Future glasses / accessories can opt in with the custom property `klub_morph_role = "rider"`.
 RIDER_OBJECTS: Set[str] = {"Char_Nose", "Char_Ear_L", "Char_Ear_R"}
+EAR_OBJECTS: Set[str] = {"Char_Ear_L", "Char_Ear_R"}
 MORPH_ROLE_PROP = "klub_morph_role"
 # Body skin mesh whose per-vertex morph is transferred to garments (garment weights are tuned for animation,
 # not for proportions; following the skin keeps the garment-to-skin offset intact).
 PROXY_BODY = "Char_Body"
+HEAD_SKIN = "Char_Head"
 
 FACE_BONES: Tuple[str, ...] = (
     "LeftEye", "RightEye",
@@ -76,34 +80,131 @@ def bone_scales(morph: MorphSpec) -> Dict[str, Tuple[float, float, float]]:
         sc[f"{side}Foot"] = (fs, fs, fs)
         sc[f"{side}Toes"] = (fs, fs, fs)
     # Face bones: uniform scale so eyeballs stay spherical and lids stay concentric around them.
+    # Eyeballs and lids also carry the eye size (their bone heads sit in the eyeball centre).
     s_face = math.sqrt(morph.head_width * morph.head_height)
     for fb in FACE_BONES:
-        sc[fb] = (s_face, s_face, s_face)
+        s_bone = s_face if fb.endswith("Eyebrow") else s_face * morph.eye_size
+        sc[fb] = (s_bone, s_bone, s_bone)
     return sc
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Head taper
+# Head shape (canonical space)
 # ---------------------------------------------------------------------------------------------------------------
 
-class HeadTaper:
-    """Canonical-space head shape deformer: width factor `1 + jaw*(1-u)^2 + crown*u^2`, u = 0 chin .. 1 crown."""
+def _falloff(d: float, d_end: float) -> float:
+    """1 inside the unit core, smooth to 0 at `d_end` (d is a distance normalised by the core radius)."""
+    if d <= 1.0:
+        return 1.0
+    if d >= d_end:
+        return 0.0
+    t = (d_end - d) / (d_end - 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+class HeadShape:
+    """Canonical-space head deformer: local facial feature fields, then the jaw / crown taper.
+
+    Feature fields act on the front of the head only (they fade out towards the back), so the skull, cap and
+    hair behind the face keep their shape. Everything in front of the face (glasses) moves with it.
+      - eye_spacing : each eye region slides sideways as a rigid patch
+      - eye_size    : each eye region scales around the eyeball centre
+      - mouth_width : the mouth region scales in X around the face midline
+    Taper: width factor `1 + jaw*(1-u)^2 + crown*u^2`, u = 0 chin .. 1 crown.
+    """
 
     def __init__(self, spec: CharacterSpec, morph: MorphSpec) -> None:
         self.jaw = morph.head_jaw
         self.crown = morph.head_crown
         self.z0 = spec.chin_z
         self.z1 = spec.head_crown_z
-        self.active = (self.jaw != 0.0) or (self.crown != 0.0)
+        self.taper_active = (self.jaw != 0.0) or (self.crown != 0.0)
 
-    def factor(self, z: float) -> float:
+        self.eye_size = morph.eye_size
+        self.eye_spacing = morph.eye_spacing
+        self.mouth_width = morph.mouth_width
+        self.features_active = (self.eye_size != 1.0) or (self.eye_spacing != 1.0) or (self.mouth_width != 1.0)
+        self.eye_centers = [
+            Vector((side * spec.eye_spacing_half, spec.eye_center_y, spec.eye_z)) for side in (1.0, -1.0)
+        ]
+        self.eye_core = 1.30 * spec.eye_radius          # socket rim
+        self.eye_slide = (self.eye_spacing - 1.0) * spec.eye_spacing_half
+        self.mouth_z = spec.mouth_z
+        self.mouth_core_x = 0.62 * spec.mouth_width     # slightly beyond the mouth corners
+        self.mouth_core_z = 0.022
+        # Front-of-head gate: full in front of the eyeball centres, gone at the ear line.
+        self.y_full = spec.eye_center_y + 0.045
+        self.y_none = 0.0
+        self.active = self.taper_active or self.features_active
+
+    # -- pieces -------------------------------------------------------------------------------------------------
+    def _front_gate(self, y: float) -> float:
+        if y <= self.y_full:
+            return 1.0
+        if y >= self.y_none:
+            return 0.0
+        t = (self.y_none - y) / (self.y_none - self.y_full)
+        return t * t * (3.0 - 2.0 * t)
+
+    def taper_factor(self, z: float) -> float:
         u = max(0.0, min(1.0, (z - self.z0) / (self.z1 - self.z0)))
         return 1.0 + self.jaw * (1.0 - u) ** 2 + self.crown * u * u
+
+    def features(self, p: Vector) -> Vector:
+        if not self.features_active:
+            return p
+        gate = self._front_gate(p.y)
+        if gate <= 0.0:
+            return p
+        out = p.copy()
+        for side, c in zip((1.0, -1.0), self.eye_centers):
+            if self.eye_size != 1.0:
+                rel = p - c
+                w = _falloff(rel.length / self.eye_core, 2.4) * gate
+                out += rel * ((self.eye_size - 1.0) * w)
+            if self.eye_slide != 0.0:
+                d = math.hypot(p.x - c.x, p.z - c.z) / self.eye_core
+                out.x += side * self.eye_slide * _falloff(d, 1.9) * gate
+        if self.mouth_width != 1.0:
+            d = math.hypot(p.x / self.mouth_core_x, (p.z - self.mouth_z) / self.mouth_core_z)
+            out.x += p.x * (self.mouth_width - 1.0) * _falloff(d, 2.6) * gate
+        return out
+
+    def rigid_frame(self, root: Vector) -> Tuple[Vector, Matrix]:
+        """Where a rigid part attached at `root` goes: the moved root and the rotation of the skin under it.
+
+        The skin's tangent plane at the root is spanned by the vertical and the horizontal direction around
+        the head. The rotation maps that tangent frame to its deformed counterpart, so an ear keeps lying on a
+        head side that now slants outward instead of sinking into it. (The polar rotation of the Jacobian is
+        not enough: for a shear it turns only half as far as the surface does.)
+        """
+        if not self.active:
+            return root.copy(), Matrix.Identity(3)
+        radial = Vector((root.x, root.y, 0.0))
+        if radial.length < 1e-6:
+            return self.apply(root), Matrix.Identity(3)
+        n0 = radial.normalized()
+        t1 = Vector((0.0, 0.0, 1.0))
+        t2 = t1.cross(n0)
+        h = 0.004
+
+        def _along(direction: Vector) -> Vector:
+            return (self.apply(root + direction * h) - self.apply(root - direction * h)) / (2.0 * h)
+
+        t1_new = _along(t1).normalized()
+        n_new = _along(t2).cross(t1_new).normalized()
+        t2_new = t1_new.cross(n_new)
+        before = Matrix((n0, t2, t1)).transposed()          # columns = frame axes
+        after = Matrix((n_new, t2_new, t1_new)).transposed()
+        return self.apply(root), after @ before.transposed()
 
     def apply(self, p: Vector) -> Vector:
         if not self.active:
             return p
-        f = self.factor(p.z)
+        p = self.features(p)
+        if not self.taper_active:
+            return p
+        f = self.taper_factor(p.z)
         # Full effect on width, 40 % on depth: reads as a shape change, not a squash.
         return Vector((p.x * f, p.y * (1.0 + 0.4 * (f - 1.0)), p.z))
 
@@ -123,7 +224,7 @@ def _bone_depth(bone: bpy.types.Bone) -> int:
 def compute_bone_transforms(
     arm_obj: bpy.types.Object,
     morph: MorphSpec,
-    taper: HeadTaper,
+    shape: HeadShape,
 ) -> Dict[str, Matrix]:
     """Armature-space rest transform `M_b` (canonical -> morphed) for every bone, parents first."""
     scales = bone_scales(morph)
@@ -134,7 +235,7 @@ def compute_bone_transforms(
         if b.parent is None:
             h_new = h.copy()
         elif b.name in FACE_BONES:
-            h_new = mats[b.parent.name] @ taper.apply(h)
+            h_new = mats[b.parent.name] @ shape.apply(h)
         else:
             h_new = mats[b.parent.name] @ h
         rot = b.matrix_local.to_3x3()
@@ -255,20 +356,24 @@ def _warp_object(
     role: str,
     vmats: List[Matrix],
     unweighted: int,
-    taper: HeadTaper,
+    shape: HeadShape,
+    rider_root: Optional[Vector] = None,
+    rider_scale: float = 1.0,
 ) -> Dict[str, Any]:
     mesh = obj.data
 
-    rider_offset = Vector((0.0, 0.0, 0.0))
-    if role == "rider" and taper.active and len(mesh.vertices) > 0:
-        anchor = sum((v.co for v in mesh.vertices), Vector((0.0, 0.0, 0.0))) / len(mesh.vertices)
-        rider_offset = taper.apply(anchor) - anchor
+    rider_root_new = Vector((0.0, 0.0, 0.0))
+    rider_rot = Matrix.Identity(3)
+    if role == "rider":
+        if rider_root is None:
+            rider_root = sum((v.co for v in mesh.vertices), Vector((0.0, 0.0, 0.0))) / max(1, len(mesh.vertices))
+        rider_root_new, rider_rot = shape.rigid_frame(rider_root)
 
     def _pt(i: int, p: Vector) -> Vector:
         if role == "head":
-            p = taper.apply(p)
+            p = shape.apply(p)
         elif role == "rider":
-            p = p + rider_offset
+            p = rider_root_new + rider_rot @ ((p - rider_root) * rider_scale)
         return vmats[i] @ p
 
     max_disp = 0.0
@@ -288,6 +393,28 @@ def _warp_object(
             v.co = new_co
     mesh.update()
     return {"role": role, "max_displacement": max_disp, "unweighted_verts": unweighted}
+
+
+def _rider_root(obj: bpy.types.Object, head_obj: Optional[bpy.types.Object], band: float = 0.004) -> Vector:
+    """Attachment point of a rigid head part: centre of its vertices lying on the head skin (within `band`).
+
+    Riders are deliberately buried in the head (an ear reaches ~2 cm inside). Scaling or rotating one around
+    its deepest point would sink or lift it, so the pivot has to be where it emerges from the skin.
+    """
+    verts = [v.co for v in obj.data.vertices]
+    centroid = sum(verts, Vector((0.0, 0.0, 0.0))) / max(1, len(verts))
+    if head_obj is None:
+        return centroid
+    hm = head_obj.data
+    bvh = BVHTree.FromPolygons([v.co.copy() for v in hm.vertices], [tuple(p.vertices) for p in hm.polygons])
+    on_skin = []
+    for co in verts:
+        loc, _nrm, _idx, dist = bvh.find_nearest(co)
+        if loc is not None and dist <= band:
+            on_skin.append(co)
+    if not on_skin:
+        return centroid
+    return sum(on_skin, Vector((0.0, 0.0, 0.0))) / len(on_skin)
 
 
 def _translate_object_mesh(obj: bpy.types.Object, offset: Vector) -> None:
@@ -394,8 +521,8 @@ def apply_morph(
         return {"applied": False}
 
     deform_names = {b.name for b in arm_obj.data.bones if b.use_deform}
-    taper = HeadTaper(spec, morph)
-    mats = compute_bone_transforms(arm_obj, morph, taper)
+    shape = HeadShape(spec, morph)
+    mats = compute_bone_transforms(arm_obj, morph, shape)
 
     meshes = _rigged_meshes(arm_obj)
     canonical_min_z = _min_z(meshes)
@@ -419,11 +546,17 @@ def apply_morph(
                 vm, dist = proxy.matrices_for(obj)
                 plans[obj.name] = (vm, 0, dist)
 
+    head_obj = next((o for o in meshes if o.name == HEAD_SKIN), None)
+    rider_roots = {o.name: _rider_root(o, head_obj) for o in meshes if roles[o.name] == "rider"}
+
     # 2. Apply.
     per_obj: Dict[str, Any] = {}
     for obj in meshes:
         vm, unw, dist = plans[obj.name]
-        per_obj[obj.name] = _warp_object(obj, roles[obj.name], vm, unw, taper)
+        scale = morph.ear_size if obj.name in EAR_OBJECTS else 1.0
+        per_obj[obj.name] = _warp_object(
+            obj, roles[obj.name], vm, unw, shape, rider_root=rider_roots.get(obj.name), rider_scale=scale
+        )
         per_obj[obj.name]["max_dist_to_skin"] = dist
 
     ground_dz = canonical_min_z - _min_z(meshes)

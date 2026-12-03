@@ -43,7 +43,9 @@ LIMITS: Dict[str, float] = {
     "see_through_extra_px": 40.0,      # FAIL: worst single image may exceed the hero by this many hole pixels
     "poke_factor": 1.5,                # WARN: summed covered-skin pixels vs hero (not visible in game)
     "poke_extra_px": 300.0,
-    "eye_ratio_tolerance": 0.25,       # FAIL: eye area / face area may differ from the hero by 25 %
+    "eye_visible_tolerance": 0.15,     # FAIL: visible share of the eyeballs vs hero (sunk in / popping out)
+    "ear_front_tolerance": 0.20,       # FAIL: visible share of the ears from the front vs hero (detached / buried)
+    "ear_side_drop": 0.15,             # FAIL: visible share of the ear from the side may drop this much (buried)
     "scalp_factor": 1.3,               # FAIL: head skin seen from above / behind
     "scalp_extra": 0.01,
     "ground_rest_m": 0.005,            # FAIL: lowest point in rest pose must be on the floor (absolute)
@@ -58,29 +60,42 @@ LIMITS: Dict[str, float] = {
 # ---------------------------------------------------------------------------------------------------------------
 
 def discover_matrix() -> List[Dict[str, Any]]:
-    """hero + every `body_*.json` x `head_*.json` preset combination (the hero counts as body and as head)."""
-    bodies: List[Tuple[str, Optional[str]]] = [(HERO_TAG, None)]
-    heads: List[Tuple[str, Optional[str]]] = [(HERO_TAG, None)]
+    """Variant list from the `body_*`, `head_*` and `face_*` presets (the hero counts as each of them).
+
+    Two blocks instead of the full cube, so every pair of axes that can interact is covered:
+      - body x head on the hero face: full fit measurement (clothes on every body, cap and hair on every head)
+      - head x face on the hero body: the body is the hero's, so the quick fit pass is enough
+    """
+    axes: Dict[str, List[Tuple[str, Optional[str]]]] = {k: [(HERO_TAG, None)] for k in ("body", "head", "face")}
     for name in sorted(os.listdir(PRESET_DIR)):
         stem, ext = os.path.splitext(name)
         if ext != ".json":
             continue
-        path = os.path.join(PRESET_DIR, name)
-        if stem.startswith("body_"):
-            bodies.append((stem[len("body_"):], path))
-        elif stem.startswith("head_"):
-            heads.append((stem[len("head_"):], path))
+        for axis in axes:
+            if stem.startswith(axis + "_"):
+                axes[axis].append((stem[len(axis) + 1:], os.path.join(PRESET_DIR, name)))
     variants: List[Dict[str, Any]] = []
+
+    def _add(body, head, face, outfit, head_only):
+        if body[0] == head[0] == face[0] == HERO_TAG:
+            tag = HERO_TAG
+        else:
+            tag = f"{body[0]}-{head[0]}" + (f"-{face[0]}" if face[0] != HERO_TAG else "")
+        if len(OUTFITS) > 1:
+            tag = f"{tag}-{outfit}"
+        variants.append({
+            "tag": tag, "body": body[0], "head": head[0], "face": face[0], "outfit": outfit,
+            "head_only": head_only,
+            "morph_files": [p for p in (body[1], head[1], face[1]) if p],
+        })
+
     for outfit in OUTFITS:
-        for body, body_path in bodies:
-            for head, head_path in heads:
-                tag = HERO_TAG if (body == HERO_TAG and head == HERO_TAG) else f"{body}-{head}"
-                if len(OUTFITS) > 1:
-                    tag = f"{tag}-{outfit}"
-                variants.append({
-                    "tag": tag, "body": body, "head": head, "outfit": outfit,
-                    "morph_files": [p for p in (body_path, head_path) if p],
-                })
+        for body in axes["body"]:
+            for head in axes["head"]:
+                _add(body, head, axes["face"][0], outfit, False)
+        for head in axes["head"]:
+            for face in axes["face"][1:]:
+                _add(axes["body"][0], head, face, outfit, True)
     return variants
 
 
@@ -96,7 +111,7 @@ def run_blender(blender: str, variant: Dict[str, Any], out_dir: str, quick: bool
     ]
     if variant["morph_files"]:
         cmd += ["--morph"] + variant["morph_files"]
-    if quick:
+    if quick or variant.get("head_only"):
         cmd.append("--quick")
     if variant.get("sabotage"):
         cmd += ["--sabotage", variant["sabotage"]]
@@ -239,8 +254,9 @@ def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
     if changed:
         warn.append(f"vertex count differs from hero on {len(changed)} meshes (fallback UV islands are per variant)")
 
-    # Fit
-    fit, hero_fit = variant["fit"], hero["fit"]
+    # Fit (head-only variants ran the quick pass, so they are compared with the hero's quick pass)
+    fit = variant["fit"]
+    hero_fit = hero["fit_quick"] if variant.get("head_only") and "fit_quick" in hero else hero["fit"]
     holes, hero_holes = fit["see_through"]["max_single_image"], hero_fit["see_through"]["max_single_image"]
     if holes > hero_holes + LIMITS["see_through_extra_px"]:
         worst = fit["see_through"]["worst"]
@@ -251,14 +267,20 @@ def judge(variant: Dict[str, Any], hero: Dict[str, Any]) -> None:
 
     # Face
     face, hero_face = variant["face"], hero["face"]
-    ratio = face["eye_ratio"] / max(1e-9, hero_face["eye_ratio"])
-    if abs(ratio - 1.0) > LIMITS["eye_ratio_tolerance"]:
-        fail.append(f"eyes cover {ratio:.2f}x the hero's share of the face (sunk in or popping out)")
+    if abs(face["eye_visible"] - hero_face["eye_visible"]) > LIMITS["eye_visible_tolerance"]:
+        fail.append(f"eyes visible {face['eye_visible']:.2f} vs hero {hero_face['eye_visible']:.2f} "
+                    "(sunk in or popping out)")
+    if abs(face["ear_front"] - hero_face["ear_front"]) > LIMITS["ear_front_tolerance"]:
+        fail.append(f"ears visible from the front {face['ear_front']:.2f} vs hero {hero_face['ear_front']:.2f} "
+                    "(detached or buried)")
+    if face["ear_side"] < hero_face["ear_side"] - LIMITS["ear_side_drop"]:
+        fail.append(f"ear visible from the side {face['ear_side']:.2f} vs hero {hero_face['ear_side']:.2f} (buried)")
     if face["scalp_ratio"] > hero_face["scalp_ratio"] * LIMITS["scalp_factor"] + LIMITS["scalp_extra"]:
         fail.append(f"head skin through headwear: {face['scalp_ratio']:.4f} (hero {hero_face['scalp_ratio']:.4f})")
 
     # Ground
-    ground, hero_ground = variant["ground"], hero["ground"]
+    ground = variant["ground"]
+    hero_ground = hero["ground_quick"] if variant.get("head_only") and "ground_quick" in hero else hero["ground"]
     if abs(ground["rest_min_z"]) > LIMITS["ground_rest_m"]:
         fail.append(f"rest pose is {ground['rest_min_z']:+.4f} m off the floor")
     for key in ("sit_min_z", "walk_min_z"):
@@ -289,12 +311,13 @@ def write_markdown(report: Dict[str, Any], path: str) -> None:
         f"time: {report['seconds']} s",
         f"- Godot: {report['godot_status']}",
         "",
-        "| Variant | Result | Holes px (worst image) | Poke px (sum) | Eye ratio | Scalp | Sit feet mm | Verts | Spring mm |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Variant | Result | Holes px (worst image) | Poke px (sum) | Eyes vis. | Ears front | Ear side | Scalp "
+        "| Sit feet mm | Spring mm |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for v in report["variants"]:
         if v.get("error"):
-            lines.append(f"| {v['tag']} | FAIL | – | – | – | – | – | – | – |")
+            lines.append(f"| {v['tag']} | FAIL | – | – | – | – | – | – | – | – |")
             continue
         gd = v.get("godot") or {}
         travel = gd.get("spring_travel", {})
@@ -302,8 +325,9 @@ def write_markdown(report: Dict[str, Any], path: str) -> None:
         result = "FAIL" if v["fail"] else ("WARN" if v["warn"] else "OK")
         lines.append(
             f"| {v['tag']} | {result} | {v['fit']['see_through']['max_single_image']} | "
-            f"{v['fit']['poke_through']['total']} | {v['face']['eye_ratio']:.4f} | {v['face']['scalp_ratio']:.4f} | "
-            f"{v['ground']['sit_min_z'] * 1000.0:.1f} | {v['glb_facts']['vertices_total']} | {spring:.0f} |"
+            f"{v['fit']['poke_through']['total']}{' (q)' if v.get('head_only') else ''} | "
+            f"{v['face']['eye_visible']:.2f} | {v['face']['ear_front']:.2f} | {v['face']['ear_side']:.2f} | "
+            f"{v['face']['scalp_ratio']:.4f} | {v['ground']['sit_min_z'] * 1000.0:.1f} | {spring:.0f} |"
         )
     lines.append("")
     for v in report["variants"]:
@@ -316,6 +340,7 @@ def write_markdown(report: Dict[str, Any], path: str) -> None:
         "",
         "Holes = covered skin still visible after shrinking the body 2 cm: a real opening in the clothes (visible in game).",
         "Poke = clothing-covered skin outside the clothes; the exporter deletes that skin, so it is a fit indicator only.",
+        "(q) = head-only variant on the hero body, measured with the quick fit pass and judged against the hero's quick pass.",
     ]
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -352,7 +377,8 @@ def write_blender_overview(variants: List[Dict[str, Any]], path: str) -> bool:
 # Deliberately broken heroes and the text the matching FAIL must contain.
 SELF_TEST: Dict[str, str] = {
     "holes": "see-through holes",
-    "eyes": "eyes cover",
+    "eyes": "eyes visible",
+    "ears": "ears visible from the front",
     "cap": "head skin through headwear",
     "ground": "off the floor",
 }
@@ -455,6 +481,19 @@ def main() -> int:
         print("The hero baseline did not build:", hero["error"])
         return 2
     hero["regression"] = glb_diff.diff(HERO_GLB, hero["glb"], 1e-4)
+    if not args.quick and any(v.get("head_only") for v in matrix):
+        # Baseline for the head-only variants: the hero measured with the same quick pass.
+        quick_hero = run_blender(args.blender, {"tag": "hero-quickpass", "morph_files": []}, out_dir, True)
+        if quick_hero.get("error"):
+            print("The quick hero baseline did not build:", quick_hero["error"])
+            return 2
+        hero["fit_quick"] = quick_hero["fit"]
+        hero["ground_quick"] = quick_hero["ground"]     # the quick pass samples fewer walk and sit frames
+        for leftover in ("glb/hero-quickpass.glb", "sheets/hero-quickpass.png", "variants/hero-quickpass.json"):
+            try:
+                os.remove(os.path.join(out_dir, leftover))
+            except OSError:
+                pass
 
     godot: Dict[str, Any] = {"log_errors": [], "variants": {}}
     godot_status = "skipped"

@@ -1,1 +1,6 @@
-{"name": "head_egg", "head_crown": 0.08, "head_jaw": -0.08, "head_height": 1.04}
+{
+  "name": "head_egg",
+  "head_crown": 0.16,
+  "head_jaw": -0.18,
+  "head_height": 1.07
+}
