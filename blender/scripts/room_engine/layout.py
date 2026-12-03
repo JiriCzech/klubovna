@@ -118,12 +118,18 @@ NEON_SIGNS: List[Dict[str, Any]] = [
 ]
 
 # --- Furniture placement ------------------------------------------------------------------------
-SHELF = {"center_x": 0.0, "width": 2.40, "depth": 0.38, "height": 1.62, "columns": 5, "rows": 4}   # north wall, the games shelf
-DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74}             # west wall
+SHELF = {"center_x": 0.0, "width": 2.40, "depth": 0.38, "height": 1.62, "columns": 5, "rows": 4,
+         "card_game_cell": (2, 2)}                                                 # north wall, the games shelf; (row, column) of the card game
+DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74,
+        "vase": (0.02, -0.36)}                                                     # west wall; the vase stands between the monitors
 ARCADE = {"center_x": 2.92, "width": 0.66}                                         # north wall, east corner
 COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
 DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02}                           # south wall
-WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16}   # east wall
+# East wall. The sill stands `sill_out` proud of the wall; the curtain rod hangs `rod_out` from the wall,
+# `rod_rise` above the window. A curtain is `curtain_open` wide when drawn back and starts `curtain_side`
+# beyond the window edge.
+WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16,
+          "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.14, "curtain_side": 0.26, "curtain_open": 0.38}
 RUG = {"radius": 1.55, "thickness": 0.012}                                         # under the table
 RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
 FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
@@ -131,6 +137,10 @@ FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
 # Wood stove in the south-east corner, turned to face the middle of the room.
 STOVE = {"position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14}
 _STOVE_FRONT = (-math.sqrt(0.5), math.sqrt(0.5))
+HEARTH_TOP_Z = 0.03
+# Firewood: a stack on the hearth beside the stove and a basket next to the hearth.
+LOG_STACK = {"position": (HALF_X - 0.20, -HALF_Y + STOVE["hearth"] - 0.22, HEARTH_TOP_Z)}
+LOG_BASKET = {"position": (HALF_X - STOVE["hearth"] - 0.30, -HALF_Y + 0.36), "floor_z": 0.025}
 FIRE_LIGHT = {
     "position": (STOVE["position"][0] + 0.36 * _STOVE_FRONT[0], STOVE["position"][1] + 0.36 * _STOVE_FRONT[1], 0.36),
     "color": FIRE,
@@ -183,7 +193,18 @@ def seat_position(name: str) -> Tuple[float, float, float]:
     return (SEAT_RADIUS * math.cos(a), SEAT_RADIUS * math.sin(a), SEAT_Z)
 
 
-def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any]) -> Dict[str, Any]:
+def matrix_to_godot(matrix) -> List[float]:
+    """A Blender world matrix as a Godot Transform3D: basis x, y, z axis vectors, then the origin (12 numbers)."""
+    cols = [(matrix[0][c], matrix[1][c], matrix[2][c]) for c in range(4)]
+    # Godot axes in Blender terms: X = X, Y = Z, Z = -Y.
+    gx, gy, gz = cols[0], cols[2], (-cols[1][0], -cols[1][1], -cols[1][2])
+    out: List[float] = []
+    for axis in (gx, gy, gz, cols[3]):
+        out += to_godot(axis)
+    return out
+
+
+def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loose: Dict[str, Any]) -> Dict[str, Any]:
     """Everything the Godot scene needs besides the meshes and textures (Godot coordinates)."""
     seats = []
     for name in SEAT_ANGLES:
@@ -204,6 +225,20 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any]) -> 
         },
         "fill_lights": fill_lights,
         "lightmap": lightmap,
+        "props": [{**{k: v for k, v in prop.items() if k != "matrix"}, "transform": matrix_to_godot(prop["matrix"])} for prop in loose["props"]],
+        "curtains": {
+            "closed_scale": (WINDOW["width"] * 0.5 + WINDOW["curtain_side"] + 0.02) / WINDOW["curtain_open"],
+            "panels": [{"id": c["id"], "mesh": c["mesh"], "transform": matrix_to_godot(c["matrix"])} for c in loose["curtains"]],
+        },
+        "window": {
+            "center": to_godot(wall_point("east", WINDOW["center_y"], (WINDOW["sill_z"] + WINDOW["top_z"]) * 0.5, 0.0)),
+            "normal": to_godot(wall_normal("east")), "width": WINDOW["width"], "height": WINDOW["top_z"] - WINDOW["sill_z"],
+        },
+        "stove": {
+            "position": to_godot((STOVE["position"][0], STOVE["position"][1], HEARTH_TOP_Z + 0.39)),
+            "front": to_godot((_STOVE_FRONT[0], _STOVE_FRONT[1], 0.0)), "size": [0.56, 0.74, 0.50],
+        },
+        "shelf": {"center": to_godot(wall_point("north", SHELF["center_x"], SHELF["height"] * 0.5, SHELF["depth"] * 0.5))},
         "atlas_rects": {k: [v[0] / ATLAS_SIZE, v[1] / ATLAS_SIZE, v[2] / ATLAS_SIZE, v[3] / ATLAS_SIZE] for k, v in ATLAS_RECTS.items()},
         "shots": [{"name": s["name"], "eye": to_godot(s["eye"]), "target": to_godot(s["target"]), "fov": s["fov"]} for s in SHOTS],
     }

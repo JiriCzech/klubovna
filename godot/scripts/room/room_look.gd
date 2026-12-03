@@ -34,6 +34,19 @@ const UNLIT: Dictionary[String, Dictionary] = {
 	"M_Wire": {"energy": 1.0},
 }
 
+## Materials of loose props (not lightmapped, lit like the characters): texture set and roughness.
+const DYNAMIC: Dictionary[String, Dictionary] = {
+	"M_Wood": {"set": "wood"},
+	"M_Fabric": {"set": "fabric", "double_sided": true},
+	"M_Paint": {"roughness": 0.82},
+	"M_Gloss": {"roughness": 0.30},
+}
+
+## Nodes of `clubhouse.glb` that the player and thrown things collide with.
+const COLLIDERS: PackedStringArray = ["Room_Shell", "Room_Furniture", "Room_Detail"]
+## Loose props are separate nodes of the model with this prefix (see `blender/scripts/room_engine/props.py`).
+const PROP_PREFIX: String = "Room_Prop_"
+
 ## Nodes of `clubhouse.glb` that cast shadows from the pendant lamp.
 const SHADOW_CASTERS: PackedStringArray = ["Room_Furniture", "Room_Detail"]
 

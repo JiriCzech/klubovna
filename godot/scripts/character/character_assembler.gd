@@ -100,6 +100,16 @@ func sync(appearance: CharacterAppearance) -> Dictionary[String, bool]:
 	return changed
 
 
+## Meshes of the head and of what is worn on it (hair, hat, glasses).
+func head_part_nodes() -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	for key: String in _nodes:
+		if key == CharacterCatalog.KEY_HEAD or key.begins_with("hair/") or key.begins_with("hat/") or key.begins_with("glasses/"):
+			for node: Variant in _nodes[key]:
+				out.append(node as MeshInstance3D)
+	return out
+
+
 ## Names of the bones below `Head`. Their rest pose belongs to the head file, so body animations must
 ## not carry tracks for them.
 func head_child_bones() -> PackedStringArray:

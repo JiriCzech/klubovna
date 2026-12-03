@@ -22,7 +22,7 @@ if _THIS_DIR not in sys.path:
 
 import bpy  # noqa: E402
 
-from room_engine import bake, builders, layout, meshkit, texgen  # noqa: E402
+from room_engine import bake, builders, layout, meshkit, props, texgen  # noqa: E402
 
 WOOD_TEXTURES: Dict[str, texgen.WoodSpec] = {
     "wall": texgen.WoodSpec(size=2048, seed=11, planks=16, joints_per_plank=(0, 1), light=(0.345, 0.225, 0.15), dark=(0.195, 0.115, 0.078)),
@@ -82,7 +82,9 @@ def main() -> None:
     bpy.context.scene.collection.children.link(collection)
     kit = meshkit.Kit(args.seed, collection, bake.make_materials())
     info = builders.build_all(kit)
+    loose = props.build_props(kit)
     groups = kit.join()
+    prop_objects = [obj for name, obj in groups.items() if name.startswith("Prop_")]
     lit = [groups["Shell"], groups["Furniture"], groups["Detail"]]
     report["triangles"] = {}
     for name, obj in groups.items():
@@ -96,7 +98,7 @@ def main() -> None:
     lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in ("base", "key", "fire")}
     lights = bake.make_lights(info)
     if "bake" not in skip:
-        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"]], [groups["Emissive"]], lights, args.lightmap, args.samples,
+        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"]] + prop_objects, [groups["Emissive"]], lights, args.lightmap, args.samples,
                                              {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
     for kind in lights.values():
         for light in kind:
@@ -129,7 +131,7 @@ def main() -> None:
     lamp = layout.FLOOR_LAMP
     fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.25, lamp["position"][1], lamp["height"] - 0.15)),
                         "color": list(layout.WARM_BULB), "energy": 0.6, "range": 3.2})
-    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps})
+    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose)
     with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(room, handle, indent=1)
 

@@ -2,11 +2,12 @@
 
 Groups (one exported object each):
     Shell      walls, floor, ceiling, beams, trim, door, window, rugs, hearth, posters  (lightmapped, casts no shadow)
-    Furniture  table, chairs, shelves, desk, arcade, couch, curtains, stove, lamp shade (lightmapped, casts shadows)
+    Furniture  table, chairs, shelves, desk, arcade, couch, stove, lamp shade       (lightmapped, casts shadows)
     Detail     game boxes, monitors, buttons and other small props       (lightmapped at low density, casts shadows)
     Emissive   neon tubes, screens, lamp bulbs and shades, fire, cord     (unlit)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
     Backdrop   the night outside the window                               (unlit, hidden while baking)
+    Prop_*     loose things the game moves: see `props.py`                (not lightmapped, hidden while baking)
 
 Wall-mounted things are built in a local frame that stands against the north wall: X to the right,
 Z up, the wall at Y = 0 and the front facing -Y. `wall_matrix()` puts them on any wall.
@@ -149,7 +150,7 @@ def build_window(kit: Kit) -> None:
     kit.wood("Shell", (w + 0.06, reveal, 0.03), base @ place((0.0, reveal * 0.5, top + 0.015)), color=L.WOOD_TINT_TRIM, bevel=0.003)
     kit.wood("Shell", (w + 0.15, 0.022, 0.075), base @ place((0.0, -0.011, top + 0.0375)), color=L.WOOD_TINT_BEAM, bevel=0.004)
     # The sill stands only a little proud of the casing, so the curtains hang clear in front of it.
-    sill_out = 0.045
+    sill_out = win["sill_out"]
     kit.wood("Shell", (w + 0.20, reveal + sill_out, 0.035), base @ place((0.0, (reveal - sill_out) * 0.5, sill - 0.0175)), color=L.WOOD_TINT_FURNITURE, bevel=0.006)
     # Sash: outer frame and glazing bars (two columns, three rows).
     y = reveal - 0.045
@@ -166,23 +167,14 @@ def build_window(kit: Kit) -> None:
     backdrop = [(-bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, bh - 0.5), (-bw * 0.5, reveal + 2.0, bh - 0.5)]
     kit.add("Backdrop", atlas_quad("night", backdrop), base, "M_Backdrop", smooth=False)
 
-    # Curtains on a rod, drawn to the sides.
-    rod_z = top + 0.14
-    rod_y = -(sill_out + 0.055)     # folds are 28 mm deep: the cloth stays 2 cm in front of the sill
+    # Curtain rod on two brackets. The curtains themselves are loose props (`props.py`): the game draws them.
+    rod_z = top + win["rod_rise"]
+    rod_y = -win["rod_out"]         # folds are 28 mm deep: the cloth stays 2 cm in front of the sill
     kit.paint("Detail", mk.tube([(-w * 0.5 - 0.30, rod_y, rod_z), (w * 0.5 + 0.30, rod_y, rod_z)], 0.011, 8), base, (0.42, 0.33, 0.16), "M_Gloss")
     for sx in (-1.0, 1.0):
         kit.paint("Detail", mk.tube([(sx * (w * 0.5 + 0.20), 0.0, rod_z), (sx * (w * 0.5 + 0.20), rod_y, rod_z)], 0.007, 6), base, (0.42, 0.33, 0.16), "M_Gloss")
         kit.paint("Detail", mk.lathe([(0.0, -0.022), (0.016, -0.016), (0.022, 0.0), (0.016, 0.016), (0.0, 0.022)], 10),
                   base @ place((sx * (w * 0.5 + 0.31), rod_y, rod_z)), (0.42, 0.33, 0.16), "M_Gloss")
-        outer, inner = sx * (w * 0.5 + 0.26), sx * (w * 0.5 - 0.12)
-        x0, x1 = min(outer, inner), max(outer, inner)
-        steps = 40
-        points = []
-        for i in range(steps + 1):
-            f = i / steps
-            points.append((x0 + (x1 - x0) * f, rod_y + 0.028 * math.sin(f * math.pi * 9.0) + 0.006 * math.sin(f * 23.0)))
-        curtain = mk.ribbon(points, sill - 0.24, rod_z - 0.012, L.FABRIC_TILE)
-        kit.add("Furniture", curtain, base, "M_Fabric", L.CURTAIN)
     # A plant on the sill.
     pot = base @ place((0.36, 0.03, sill))
     kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.045, 0.0), (0.062, 0.10), (0.066, 0.10), (0.066, 0.115), (0.052, 0.115), (0.0, 0.105)], 14), pot, (0.62, 0.33, 0.20))
@@ -348,12 +340,22 @@ def _fill_cubby(kit: Kit, matrix: Matrix, width: float, depth: float, clear: flo
         stack((split + half) * 0.5 + 0.01, half - split - 0.03, rng.randint(1, 3))
     elif style == "card_game":
         # The clubhouse card game stands alone, face out, where the eye lands first.
-        red = (0.70, 0.13, 0.12)
-        kit.paint("Detail", mk.box(0.15, 0.05, 0.21, 0.006, 2), matrix @ place((0.0, -0.05, 0.105), rot_x_deg=-6.0), red)
-        kit.paint("Detail", mk.box(0.11, 0.003, 0.15, 0.0), matrix @ place((0.0, -0.076, 0.108), rot_x_deg=-6.0), L.CREAM)
-        kit.paint("Detail", mk.box(0.05, 0.003, 0.05, 0.0), matrix @ place((0.0, -0.078, 0.112), rot_x_deg=-6.0, rot_y_deg=45.0), red)
+        # The box itself is a loose prop (`props.py`); only the spare deck beside it is fixed.
         kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), matrix @ place((0.14, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
         kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), matrix @ place((0.14, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
+
+
+def shelf_cubby_matrix(row: int, col: int) -> Matrix:
+    """Centre of the floor of one compartment of the games shelf (front at local -Y)."""
+    s = L.SHELF
+    w, d, h = s["width"], s["depth"], s["height"]
+    cols, rows = s["columns"], s["rows"]
+    board, plinth = 0.03, 0.06
+    inner_w = (w - board * (cols + 1)) / cols
+    inner_h = (h - plinth - board * (rows + 1)) / rows
+    x = -w * 0.5 + board + inner_w * 0.5 + col * (inner_w + board)
+    z = plinth + board + row * (inner_h + board)
+    return wall_matrix("north", s["center_x"]) @ place((x, -d * 0.5 - 0.008, z))
 
 
 def build_shelf_unit(kit: Kit) -> None:
@@ -378,10 +380,8 @@ def build_shelf_unit(kit: Kit) -> None:
     styles = ["stack", "stack", "stack", "mixed", "mixed", "display", "display", "row"]
     for r in range(rows):
         for c in range(cols):
-            x = -w * 0.5 + board + inner_w * 0.5 + c * (inner_w + board)
-            z = plinth + board + r * (inner_h + board)
-            style = "card_game" if (r == 2 and c == cols // 2) else kit.rng.choice(styles)
-            _fill_cubby(kit, base @ place((x, -d * 0.5 - 0.008, z)), inner_w, d - 0.016, inner_h, style)
+            style = "card_game" if (r, c) == tuple(s["card_game_cell"]) else kit.rng.choice(styles)
+            _fill_cubby(kit, shelf_cubby_matrix(r, c), inner_w, d - 0.016, inner_h, style)
     # On top: two big boxes, a cup and a dice tower of three cubes.
     top = base @ place((0.0, -d * 0.5, h))
     _flat_box(kit, top @ place((-0.78, 0.0, 0.045), rot_z_deg=4.0), (0.42, 0.30, 0.09), L.BOX_PALETTE[4])
@@ -523,7 +523,7 @@ def build_stove(kit: Kit) -> None:
                       place((hx - tile * (ix + 0.5), -hy + tile * (iy + 0.5), 0.015)), (grey, grey * 0.97, grey * 0.92))
     kit.paint("Shell", mk.box(st["hearth"], st["hearth"], 0.016, 0.0), place((hx - st["hearth"] * 0.5, -hy + st["hearth"] * 0.5, 0.008)), (0.16, 0.15, 0.14))
 
-    floor_z = 0.03
+    floor_z = L.HEARTH_TOP_Z
     base = place((st["position"][0], st["position"][1], floor_z), rot_z_deg=st["rot_z_deg"])      # local -Y = stove front
     iron = L.IRON
     for sx in (-1.0, 1.0):
@@ -578,8 +578,8 @@ def build_stove(kit: Kit) -> None:
     kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), place((px, py, floor_z + 0.675)), shade(iron, 1.5), "M_Iron")
     kit.paint("Furniture", mk.cylinder(0.095, 0.02, 16, 0.004), place((px, -hy + 0.012, run_z), rot_x_deg=90.0), shade(iron, 1.5), "M_Iron")
 
-    # Log basket beside the hearth and three logs stacked on it.
-    basket = place((hx - st["hearth"] - 0.30, -hy + 0.36, 0.0))
+    # Log basket beside the hearth. The logs in it and on the hearth are loose props (`props.py`).
+    basket = place((L.LOG_BASKET["position"][0], L.LOG_BASKET["position"][1], 0.0))
     wicker = (0.56, 0.40, 0.22)
     kit.paint("Furniture", mk.lathe([(0.0, 0.0), (0.20, 0.0), (0.245, 0.30), (0.25, 0.32), (0.225, 0.32), (0.185, 0.025), (0.0, 0.025)], 20), basket, wicker)
     for band in (0.07, 0.15, 0.23):
@@ -587,23 +587,6 @@ def build_stove(kit: Kit) -> None:
         kit.paint("Detail", mk.tube([(radius * math.cos(2.0 * math.pi * k / 20.0), radius * math.sin(2.0 * math.pi * k / 20.0), band) for k in range(20)],
                                     0.007, 5, closed=True), basket, shade(wicker, 0.8))
 
-    def log(matrix: Matrix, radius: float, length: float) -> None:
-        bm = mk.cylinder(radius, length, 10, bevel=0.004)
-        mk.uv_grain(bm, L.WOOD_TILE, 2, kit.rand_offset())
-        kit.add("Furniture", bm, matrix, "M_Wood", (0.80, 0.70, 0.62))
-        for end in (-1.0, 1.0):
-            cap = mk.cylinder(radius * 0.86, 0.004, 10)
-            mk.uv_grain(cap, 0.18, 0, kit.rand_offset())
-            kit.add("Detail", cap, matrix @ place((0.0, 0.0, end * (length * 0.5 + 0.001))), "M_Wood", (1.0, 0.93, 0.80))
-
-    for i in range(6):
-        angle = i * 60.0 + kit.rng.uniform(-20.0, 20.0)
-        dist = kit.rng.uniform(0.04, 0.12)
-        log(basket @ place((dist * math.cos(math.radians(angle)), dist * math.sin(math.radians(angle)), 0.23),
-                           rot_x_deg=kit.rng.uniform(-9.0, 9.0), rot_y_deg=kit.rng.uniform(-9.0, 9.0)), kit.rng.uniform(0.042, 0.058), 0.40)
-    stack = place((hx - 0.20, -hy + st["hearth"] - 0.22, 0.03), rot_z_deg=90.0)
-    for dx, dz, radius in ((-0.065, 0.055, 0.055), (0.065, 0.055, 0.055), (0.0, 0.15, 0.052)):
-        log(stack @ place((dx, 0.0, dz), rot_x_deg=90.0, rot_z_deg=kit.rng.uniform(-4.0, 4.0)), radius, 0.38)
 
 
 def build_floor_lamp(kit: Kit) -> None:

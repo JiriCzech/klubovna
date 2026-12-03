@@ -9,6 +9,9 @@ extends Node3D
 ## - The stove fire is a third lightmap that flickers and follows `set_fire_level()`.
 ## - Things that are not lightmapped (characters, loose props) get a flat ambient plus a few cheap
 ##   fill lights. Mark them with `mark_dynamic()` so the fill lights reach them and nothing else.
+## - Loose props (logs, vase, card game) and the curtains are separate meshes. By default the room
+##   shows the props where they start; a game that moves them sets `spawn_static_props = false`
+##   and builds its own bodies from `prop_definitions()` and `make_prop_visual()`.
 ##
 ## World state lives elsewhere; this node is presentation only.
 
@@ -17,6 +20,11 @@ const LIT_SHADER: Shader = preload("res://shaders/room_lit.gdshader")
 const UNLIT_SHADER: Shader = preload("res://shaders/room_unlit.gdshader")
 const LAYER_STATIC: int = 1
 const LAYER_DYNAMIC: int = 2
+## Physics layers shared by the room, the props and the player.
+const PHYSICS_WORLD: int = 1
+const PHYSICS_PROPS: int = 2
+const PHYSICS_PLAYER: int = 4
+const PHYSICS_INTERACT: int = 8
 
 ## Parsed `room.json`: seats, spawn, lights, camera shots (Godot coordinates).
 var data: Dictionary = {}
@@ -39,6 +47,16 @@ var _fire_time: float = 0.0
 
 ## Off = the fire burns steadily (for screenshots that must be repeatable).
 var fire_flicker_enabled: bool = true
+## Show the loose props as fixed decoration. Set to false before the room enters the tree when the game spawns them itself.
+var spawn_static_props: bool = true
+
+var _prop_meshes: Dictionary[String, Mesh] = {}
+var _dynamic_materials: Dictionary[String, BaseMaterial3D] = {}
+var _curtains: Array[MeshInstance3D] = []
+var _curtain_rest: Array[Transform3D] = []
+var _curtain_material: BaseMaterial3D = null
+var _curtain_closed_scale: float = 1.0
+var _curtain_amount: float = 0.0
 
 
 ## False until `python tools/build_room.py` and a Godot import have produced the room assets.
@@ -64,6 +82,9 @@ func _ready() -> void:
 		return
 	data = parsed
 	_build_model()
+	_build_curtains()
+	if spawn_static_props:
+		_build_static_props()
 	_build_lights()
 	_build_environment()
 	set_lamp_level(_lamp_level)
@@ -112,6 +133,112 @@ func shots() -> Array[Dictionary]:
 
 func table_center() -> Vector3:
 	return _vec(data.get("table", {}).get("center", [0.0, 0.76, 0.0]))
+
+
+## Transform3D from the 12 numbers the room build writes (basis x, y, z, then origin).
+static func transform_from(values: Array) -> Transform3D:
+	var v: PackedFloat64Array = PackedFloat64Array()
+	for value: Variant in values:
+		v.append(float(value))
+	return Transform3D(Basis(Vector3(v[0], v[1], v[2]), Vector3(v[3], v[4], v[5]), Vector3(v[6], v[7], v[8])).orthonormalized(),
+			Vector3(v[9], v[10], v[11]))
+
+
+## Loose props as the room build placed them: [{id, kind, mesh, transform, shape, shards?}].
+func prop_definitions() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for prop: Dictionary in data.get("props", []):
+		out.append(prop)
+	return out
+
+
+## Mesh names of a prop: one mesh, or all its shards for a breakable one.
+func prop_mesh_names(prop: Dictionary) -> PackedStringArray:
+	var names: PackedStringArray = PackedStringArray()
+	if prop.has("shards"):
+		for index: int in range(int(prop["shards"])):
+			names.append("%s%02d" % [prop["mesh"], index])
+	else:
+		names.append(String(prop["mesh"]))
+	return names
+
+
+func prop_mesh(mesh_name: String) -> Mesh:
+	return _prop_meshes.get(mesh_name)
+
+
+## A mesh instance of a loose prop with its materials, lit like the characters. Null when the mesh is unknown.
+func make_prop_visual(mesh_name: String) -> MeshInstance3D:
+	var mesh: Mesh = _prop_meshes.get(mesh_name)
+	if mesh == null:
+		push_warning("ClubhouseRoom: no prop mesh '%s'." % mesh_name)
+		return null
+	var visual: MeshInstance3D = MeshInstance3D.new()
+	visual.name = mesh_name.trim_prefix(RoomLook.PROP_PREFIX)
+	visual.mesh = mesh
+	visual.layers = LAYER_STATIC | LAYER_DYNAMIC
+	for surface: int in range(mesh.get_surface_count()):
+		var source: Material = mesh.surface_get_material(surface)
+		visual.set_surface_override_material(surface, _dynamic_material(source.resource_name if source != null else ""))
+	return visual
+
+
+## Static collision for walking and throwing: the room's own meshes plus solid slabs behind the walls,
+## floor and ceiling, so a fast object cannot slip through a wall.
+func build_collision() -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = "Collision"
+	body.collision_layer = PHYSICS_WORLD
+	body.collision_mask = 0
+	add_child(body)
+	for node_name: String in RoomLook.COLLIDERS:
+		var mesh_instance: MeshInstance3D = _model.find_child(node_name, true, false) as MeshInstance3D if _model != null else null
+		if mesh_instance == null:
+			push_warning("ClubhouseRoom: no mesh '%s' for collision." % node_name)
+			continue
+		var trimesh: ConcavePolygonShape3D = mesh_instance.mesh.create_trimesh_shape()
+		trimesh.backface_collision = true
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		shape.name = node_name
+		shape.shape = trimesh
+		body.add_child(shape)
+		shape.global_transform = mesh_instance.global_transform
+	var room: Dictionary = data.get("room", {})
+	var hx: float = float(room.get("half_x", 3.0))
+	var hz: float = float(room.get("half_z", 3.0))
+	var height: float = float(room.get("height", 2.7))
+	var t: float = 0.5
+	var slabs: Array[Array] = [
+		[Vector3(0.0, -t * 0.5, 0.0), Vector3(2.0 * hx + 2.0 * t, t, 2.0 * hz + 2.0 * t)],
+		[Vector3(0.0, height + t * 0.5, 0.0), Vector3(2.0 * hx + 2.0 * t, t, 2.0 * hz + 2.0 * t)],
+		[Vector3(hx + t * 0.5, height * 0.5, 0.0), Vector3(t, height, 2.0 * hz + 2.0 * t)],
+		[Vector3(-hx - t * 0.5, height * 0.5, 0.0), Vector3(t, height, 2.0 * hz + 2.0 * t)],
+		[Vector3(0.0, height * 0.5, hz + t * 0.5), Vector3(2.0 * hx, height, t)],
+		[Vector3(0.0, height * 0.5, -hz - t * 0.5), Vector3(2.0 * hx, height, t)],
+	]
+	for slab: Array in slabs:
+		var box: BoxShape3D = BoxShape3D.new()
+		box.size = slab[1]
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		shape.shape = box
+		shape.position = slab[0]
+		body.add_child(shape)
+	return body
+
+
+func get_curtains_closed() -> float:
+	return _curtain_amount
+
+
+## 0 = curtains drawn back, 1 = closed. The cloth is stretched along the rod from its outer end.
+func set_curtains_closed(amount: float) -> void:
+	_curtain_amount = clampf(amount, 0.0, 1.0)
+	var stretch: float = lerpf(1.0, _curtain_closed_scale, _curtain_amount)
+	for index: int in range(_curtains.size()):
+		_curtains[index].transform = _curtain_rest[index].scaled_local(Vector3(stretch, 1.0, 1.0))
+	if _curtain_material != null:
+		# The cloth is stretched along its width (U): repeat the weave instead of smearing it.
+		_curtain_material.uv1_scale = Vector3(stretch, 1.0, 1.0)
 
 
 func get_lamp_level() -> float:
@@ -165,6 +292,12 @@ func _build_model() -> void:
 	var materials: Dictionary[String, ShaderMaterial] = {}
 	for node: Node in _model.find_children("*", "MeshInstance3D", true, false):
 		var mesh_instance: MeshInstance3D = node
+		if String(mesh_instance.name).begins_with(RoomLook.PROP_PREFIX):
+			# A loose prop: keep its mesh for whoever spawns it, drop the node.
+			_prop_meshes[String(mesh_instance.name)] = mesh_instance.mesh
+			mesh_instance.get_parent().remove_child(mesh_instance)
+			mesh_instance.queue_free()
+			continue
 		mesh_instance.layers = LAYER_STATIC
 		mesh_instance.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_ON if RoomLook.SHADOW_CASTERS.has(String(mesh_instance.name))
 				else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
@@ -214,6 +347,62 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 	push_warning("ClubhouseRoom: material '%s' has no look entry." % mat_name)
 	missing_materials.append(mat_name)
 	return null
+
+
+func _dynamic_material(mat_name: String) -> BaseMaterial3D:
+	if _dynamic_materials.has(mat_name):
+		return _dynamic_materials[mat_name]
+	var cfg: Dictionary = RoomLook.DYNAMIC.get(mat_name, {})
+	if cfg.is_empty():
+		push_warning("ClubhouseRoom: prop material '%s' has no look entry." % mat_name)
+	var mat: BaseMaterial3D = null
+	if cfg.has("set"):
+		var textured: ORMMaterial3D = ORMMaterial3D.new()
+		textured.albedo_texture = _texture("%s_albedo.png" % cfg["set"])
+		textured.normal_enabled = true
+		textured.normal_texture = _texture("%s_normal.png" % cfg["set"])
+		textured.orm_texture = _texture("%s_orm.png" % cfg["set"])
+		mat = textured
+	else:
+		var plain: StandardMaterial3D = StandardMaterial3D.new()
+		plain.roughness = float(cfg.get("roughness", 0.8))
+		mat = plain
+	mat.resource_name = mat_name
+	mat.vertex_color_use_as_albedo = true
+	if cfg.get("double_sided", false):
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_dynamic_materials[mat_name] = mat
+	return mat
+
+
+func _build_curtains() -> void:
+	var info: Dictionary = data.get("curtains", {})
+	_curtain_closed_scale = float(info.get("closed_scale", 1.0))
+	for panel: Dictionary in info.get("panels", []):
+		var visual: MeshInstance3D = make_prop_visual(String(panel["mesh"]))
+		if visual == null:
+			continue
+		visual.name = String(panel["id"])
+		# The curtains share one material of their own: its texture scale follows how far they are drawn.
+		if _curtain_material == null:
+			_curtain_material = visual.get_surface_override_material(0).duplicate() as BaseMaterial3D
+		visual.set_surface_override_material(0, _curtain_material)
+		visual.transform = transform_from(panel["transform"])
+		add_child(visual)
+		_curtains.append(visual)
+		_curtain_rest.append(visual.transform)
+
+
+func _build_static_props() -> void:
+	var holder: Node3D = Node3D.new()
+	holder.name = "Props"
+	add_child(holder)
+	for prop: Dictionary in prop_definitions():
+		for mesh_name: String in prop_mesh_names(prop):
+			var visual: MeshInstance3D = make_prop_visual(mesh_name)
+			if visual != null:
+				visual.transform = transform_from(prop["transform"])
+				holder.add_child(visual)
 
 
 func _build_lights() -> void:

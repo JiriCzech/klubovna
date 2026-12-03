@@ -54,6 +54,7 @@ var _glasses_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
 var _hand_rest: CharacterHandRest = null
 var _hand_rest_height: float = NAN
+var _head_hidden: bool = false
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
@@ -93,6 +94,7 @@ func _ready() -> void:
 	_setup_face_modifier()
 	_setup_spring_bones()
 	_apply_hand_rest()
+	_apply_head_hidden()
 
 	if appearance != null:
 		apply_appearance(appearance)
@@ -193,6 +195,42 @@ func play_anim(anim_name: StringName, blend_time: float = 0.25) -> void:
 	_anim_player.play(resolved, blend_time)
 	if _spring_simulator != null and blend_time <= 0.01:
 		_spring_simulator.reset()
+
+
+## Playback speed of the current clip (1 = as authored). Used to match the walk cycle to the walking speed.
+func set_animation_speed(speed: float) -> void:
+	if _anim_player != null:
+		_anim_player.speed_scale = speed
+
+
+## Hides the head and what is worn on it but keeps their shadows: for the first-person camera of the
+## player who is this character, so the camera does not look at the inside of its own head.
+func set_head_hidden(hidden: bool) -> void:
+	_head_hidden = hidden
+	_apply_head_hidden()
+
+
+func _apply_head_hidden() -> void:
+	var nodes: Array[MeshInstance3D] = []
+	if _assembler != null:
+		nodes.assign(_assembler.head_part_nodes())
+	else:
+		nodes.assign([_head_mesh, _cap_mesh, _hair_mesh, _beanie_mesh, _glasses_mesh])
+	for node: MeshInstance3D in nodes:
+		if node != null:
+			node.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if _head_hidden
+					else GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+
+
+## Height of a bone above the character's feet in the rest pose (metres), or `fallback` when there is no such bone.
+func rest_height(bone_name: String, fallback: float) -> float:
+	if _skeleton == null:
+		return fallback
+	var bone: int = _skeleton.find_bone(bone_name)
+	if bone < 0:
+		return fallback
+	var to_rig: Transform3D = global_transform.affine_inverse() * _skeleton.global_transform
+	return (to_rig * _skeleton.get_bone_global_rest(bone).origin).y
 
 
 func get_current_anim() -> StringName:

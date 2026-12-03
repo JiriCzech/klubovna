@@ -1,0 +1,273 @@
+class_name PlayerController
+extends CharacterBody3D
+## One participant on foot in the clubhouse: body, the character model, both cameras, what they aim at.
+##
+## It does not read the keyboard or the mouse and it changes no world state. Whoever drives it (the
+## local player's input in `ClubhouseGame`, a test, later the network) calls `set_move()`,
+## `add_look()` and friends; the game asks it what it aims at and tells it to sit, stand or hold.
+
+signal view_changed(first_person: bool)
+
+enum Mode { ROAM, SEATED }
+
+const WALK_SPEED: float = 2.2
+const RUN_SPEED: float = 3.6
+const ACCELERATION: float = 16.0
+const GRAVITY: float = 9.8
+## How far the hands reach from the eyes.
+const REACH: float = 2.3
+const BODY_RADIUS: float = 0.26
+const BODY_HEIGHT: float = 1.60
+## The first-person camera sits this far in front of the head centre, clear of the chest and hood.
+const EYE_FORWARD: float = 0.11
+## The view pitches about the neck, this far below the eyes: looking down leans the eyes forward,
+## past the chest, as a real head does.
+const NECK_DROP: float = 0.10
+const PITCH_LIMIT: float = 1.45
+const SEATED_LOOK_LIMIT: float = 2.0
+## The sitting clip keeps the hips this high and this far in front of the seat centre.
+const SEATED_HIPS_HEIGHT: float = 0.444
+const SEAT_FORWARD: float = 0.04
+## The walk clip is authored for about this speed.
+const WALK_CLIP_SPEED: float = 1.5
+const THIRD_PERSON_DISTANCE: float = 2.6
+
+## Identity of this participant for the world state (never 0).
+var participant_id: int = 1
+var appearance: CharacterAppearance = null
+var mode: Mode = Mode.ROAM
+var rig: CharacterRig = null
+
+var _head: Node3D = null
+var _camera_first: Camera3D = null
+var _camera_third: Camera3D = null
+var _arm: SpringArm3D = null
+var _hold_point: Node3D = null
+var _first_person: bool = true
+var _move: Vector2 = Vector2.ZERO
+var _running: bool = false
+var _yaw: float = 0.0
+var _pitch: float = 0.0
+var _seat_look: float = 0.0
+var _eye_height: float = 1.45
+var _hips_height: float = 0.85
+var _return_transform: Transform3D = Transform3D.IDENTITY
+var _aim_exclude: Array[RID] = []
+
+
+func _ready() -> void:
+	collision_layer = ClubhouseRoom.PHYSICS_PLAYER
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	floor_snap_length = 0.12
+	floor_max_angle = deg_to_rad(50.0)
+	var capsule: CapsuleShape3D = CapsuleShape3D.new()
+	capsule.radius = BODY_RADIUS
+	capsule.height = BODY_HEIGHT
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	shape.name = "Body"
+	shape.shape = capsule
+	shape.position = Vector3(0.0, BODY_HEIGHT * 0.5, 0.0)
+	add_child(shape)
+
+	rig = CharacterRig.new()
+	rig.name = "Character"
+	rig.appearance = appearance if appearance != null else CharacterAppearance.new()
+	rig.initial_animation = CharacterRig.ANIM_IDLE_STAND
+	rig.rotation = Vector3(0.0, PI, 0.0)        # the model faces +Z, the body walks towards -Z
+	add_child(rig)
+	ClubhouseRoom.mark_dynamic(rig)
+	_eye_height = (rig.rest_height("LeftEye", 1.45) + rig.rest_height("RightEye", 1.45)) * 0.5
+	_hips_height = rig.rest_height("Hips", 0.85)
+
+	_head = Node3D.new()
+	_head.name = "Head"
+	_head.position = Vector3(0.0, _eye_height - NECK_DROP, 0.0)
+	add_child(_head)
+	_camera_first = Camera3D.new()
+	_camera_first.name = "FirstPerson"
+	_camera_first.position = Vector3(0.0, NECK_DROP, -EYE_FORWARD)
+	_camera_first.near = 0.04
+	_camera_first.far = 40.0
+	_camera_first.fov = 78.0
+	_head.add_child(_camera_first)
+	_hold_point = Node3D.new()
+	_hold_point.name = "Hands"
+	_hold_point.position = Vector3(0.22, NECK_DROP - 0.24, -0.72)
+	_head.add_child(_hold_point)
+	_arm = SpringArm3D.new()
+	_arm.name = "ThirdPersonArm"
+	_arm.position = Vector3(0.48, NECK_DROP + 0.22, 0.0)
+	_arm.spring_length = THIRD_PERSON_DISTANCE
+	_arm.margin = 0.12
+	_arm.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	_arm.add_excluded_object(get_rid())
+	_head.add_child(_arm)
+	_camera_third = Camera3D.new()
+	_camera_third.name = "ThirdPerson"
+	_camera_third.near = 0.05
+	_camera_third.far = 40.0
+	_camera_third.fov = 70.0
+	_arm.add_child(_camera_third)
+	_aim_exclude = [get_rid()]
+	set_first_person(true)
+
+
+func _physics_process(delta: float) -> void:
+	if mode == Mode.SEATED:
+		velocity = Vector3.ZERO
+		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
+		return
+	rotation = Vector3(0.0, _yaw, 0.0)
+	_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	var wish: Vector3 = (global_basis.x * _move.x - global_basis.z * _move.y)
+	wish.y = 0.0
+	wish = wish.limit_length(1.0) * (RUN_SPEED if _running else WALK_SPEED)
+	var horizontal: Vector3 = Vector3(velocity.x, 0.0, velocity.z).move_toward(wish, ACCELERATION * delta)
+	velocity = Vector3(horizontal.x, 0.0 if is_on_floor() else velocity.y - GRAVITY * delta, horizontal.z)
+	move_and_slide()
+	var speed: float = Vector3(velocity.x, 0.0, velocity.z).length()
+	if speed > 0.25:
+		if rig.get_current_anim() != CharacterRig.ANIM_WALK_LOOP:
+			rig.play_anim(CharacterRig.ANIM_WALK_LOOP, 0.15)
+		rig.set_animation_speed(clampf(speed / WALK_CLIP_SPEED, 0.6, 2.4))
+	elif rig.get_current_anim() != CharacterRig.ANIM_IDLE_STAND:
+		rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.2)
+		rig.set_animation_speed(1.0)
+
+
+## Walking intent: x = right, y = forward (each -1..1), relative to where the participant looks.
+func set_move(direction: Vector2, running: bool = false) -> void:
+	_move = direction.limit_length(1.0)
+	_running = running
+
+
+## Turn the view by these angles (radians): positive yaw turns left, positive pitch looks up.
+func add_look(yaw: float, pitch: float) -> void:
+	_pitch = clampf(_pitch + pitch, -PITCH_LIMIT, PITCH_LIMIT)
+	if mode == Mode.SEATED:
+		_seat_look = clampf(_seat_look + yaw, -SEATED_LOOK_LIMIT, SEATED_LOOK_LIMIT)
+	else:
+		_yaw = wrapf(_yaw + yaw, -PI, PI)
+
+
+## Turn the view straight at a point in the world.
+func look_at_point(point: Vector3) -> void:
+	# The eyes move as the head pitches, so aim twice: the second pass starts from the turned head.
+	for _pass: int in 2:
+		_aim_head_at(point)
+
+
+func _aim_head_at(point: Vector3) -> void:
+	var to_point: Vector3 = point - eye_position()
+	var yaw: float = atan2(-to_point.x, -to_point.z)
+	_pitch = clampf(atan2(to_point.y, Vector2(to_point.x, to_point.z).length()), -PITCH_LIMIT, PITCH_LIMIT)
+	if mode == Mode.SEATED:
+		_seat_look = clampf(wrapf(yaw - rotation.y, -PI, PI), -SEATED_LOOK_LIMIT, SEATED_LOOK_LIMIT)
+		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
+	else:
+		_yaw = yaw
+		rotation = Vector3(0.0, _yaw, 0.0)
+		_head.rotation = Vector3(_pitch, 0.0, 0.0)
+
+
+## Put the participant on a floor point, looking along `facing` (for spawning and tests).
+func place_at(floor_point: Vector3, facing: Vector3) -> void:
+	global_position = floor_point
+	velocity = Vector3.ZERO
+	_yaw = atan2(-facing.x, -facing.z)
+	_pitch = 0.0
+	rotation = Vector3(0.0, _yaw, 0.0)
+	_head.rotation = Vector3.ZERO
+
+
+func is_first_person() -> bool:
+	return _first_person
+
+
+func set_first_person(enabled: bool) -> void:
+	_first_person = enabled
+	(_camera_first if enabled else _camera_third).make_current()
+	rig.set_head_hidden(enabled)
+	view_changed.emit(enabled)
+
+
+func active_camera() -> Camera3D:
+	return _camera_first if _first_person else _camera_third
+
+
+## The node in front of the eyes that a carried thing follows.
+func hands() -> Node3D:
+	return _hold_point
+
+
+func eye_position() -> Vector3:
+	return _camera_first.global_position
+
+
+func view_direction() -> Vector3:
+	return -_head.global_basis.z
+
+
+## Bodies the aim ray ignores besides the participant (the thing they carry).
+func set_aim_exclusions(extra: Array[RID]) -> void:
+	_aim_exclude = [get_rid()]
+	_aim_exclude.append_array(extra)
+
+
+## What the middle of the view points at within reach: {} or {collider, position, normal}.
+## Without `include_zones` only solid things count (for putting something down).
+func aim_hit(include_zones: bool = true) -> Dictionary:
+	var camera: Camera3D = active_camera()
+	var direction: Vector3 = -camera.global_basis.z
+	var origin: Vector3 = camera.global_position
+	if not _first_person:
+		origin += direction * _arm.get_hit_length()
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + direction * REACH)
+	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS
+	if include_zones:
+		query.collision_mask |= ClubhouseRoom.PHYSICS_INTERACT
+	query.collide_with_areas = include_zones
+	query.exclude = _aim_exclude
+	return get_world_3d().direct_space_state.intersect_ray(query)
+
+
+## The prop or interact zone aimed at, or null when the view points at nothing usable.
+func aim_target() -> Node:
+	var hit: Dictionary = aim_hit()
+	if hit.is_empty():
+		return null
+	var collider: Object = hit["collider"]
+	if collider is PropBody or collider is InteractZone:
+		return collider as Node
+	return null
+
+
+## Sit on a seat: `seat` is its floor point with +Z towards the table; hands rest at `table_height`.
+func sit(seat: Transform3D, table_height: float) -> void:
+	_return_transform = global_transform
+	mode = Mode.SEATED
+	collision_layer = 0
+	collision_mask = 0
+	velocity = Vector3.ZERO
+	global_transform = Transform3D(seat.basis * Basis(Vector3.UP, PI), seat.origin + seat.basis.z * SEAT_FORWARD)
+	_head.position = Vector3(0.0, _eye_height - NECK_DROP - (_hips_height - SEATED_HIPS_HEIGHT), 0.0)
+	_seat_look = 0.0
+	_pitch = -0.30
+	_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	rig.set_animation_speed(1.0)
+	rig.play_anim(CharacterRig.ANIM_SIT_TABLE, 0.2)
+	rig.set_hand_rest_height(table_height)
+
+
+## Get up and step back to where the participant stood before sitting down.
+func stand() -> void:
+	mode = Mode.ROAM
+	rig.clear_hand_rest()
+	rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.2)
+	global_transform = _return_transform
+	_yaw = rotation.y
+	_pitch = 0.0
+	_head.position = Vector3(0.0, _eye_height - NECK_DROP, 0.0)
+	_head.rotation = Vector3.ZERO
+	collision_layer = ClubhouseRoom.PHYSICS_PLAYER
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD

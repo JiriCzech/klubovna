@@ -1,0 +1,157 @@
+class_name PropBody
+extends RigidBody3D
+## A loose thing in the clubhouse: it lies around, can be carried, put down and thrown, and some break.
+##
+## Physics and looks only. Who may pick it up, and what happens when it breaks, is decided by the
+## world state (`ClubhouseState`); this body follows.
+
+## The body hit something hard enough to break (only when `breakable`). Emitted once.
+signal broke(prop: PropBody, impact_speed: float)
+## The carried body got stuck too far from the hands of its carrier.
+signal pulled_away(prop: PropBody)
+
+## Speed along the contact normal at which a breakable prop breaks (a fall of about 45 cm).
+const BREAK_SPEED: float = 3.0
+const CARRY_GAIN: float = 18.0
+const CARRY_MAX_SPEED: float = 8.0
+const CARRY_TURN_GAIN: float = 12.0
+const CARRY_MAX_STRETCH: float = 1.1
+
+## Labels for the prompt: "Vzít <label>".
+const LABELS: Dictionary[String, String] = {"log": "poleno", "vase": "vázu", "card_box": "karty"}
+const MASSES: Dictionary[String, float] = {"log": 1.2, "vase": 0.8, "card_box": 0.25}
+
+var prop_id: String = ""
+var kind: String = ""
+var breakable: bool = false
+## Distance from the origin down to the surface the prop stands on when put down upright.
+var rest_offset: float = 0.0
+## Mesh names of the pieces (one for a plain prop, all shards for a breakable one).
+var mesh_names: PackedStringArray = PackedStringArray()
+
+var _hold_point: Node3D = null
+var _carrier: PhysicsBody3D = null
+var _previous_velocity: Vector3 = Vector3.ZERO
+var _broken: bool = false
+
+
+## Builds the body from a prop definition of the room (`ClubhouseRoom.prop_definitions()`).
+static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
+	var body: PropBody = PropBody.new()
+	body.prop_id = String(definition["id"])
+	body.kind = String(definition["kind"])
+	body.name = body.prop_id
+	body.breakable = definition.has("shards")
+	body.mesh_names = room.prop_mesh_names(definition)
+	body.mass = MASSES.get(body.kind, 0.5)
+	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
+	body.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER
+	body.continuous_cd = true
+	body.contact_monitor = true
+	body.max_contacts_reported = 4
+	body.angular_damp = 1.2
+	var surface: PhysicsMaterial = PhysicsMaterial.new()
+	surface.friction = 0.9
+	surface.bounce = 0.08
+	body.physics_material_override = surface
+
+	var shape_info: Dictionary = definition["shape"]
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	match String(shape_info["type"]):
+		"convex":
+			# The hull of the prop's own mesh (a log is a prism, so it lies still on a flat side).
+			var mesh: Mesh = room.prop_mesh(body.mesh_names[0])
+			var hull: Shape3D = SphereShape3D.new()
+			if mesh != null:
+				hull = mesh.create_convex_shape(true, false)
+			shape.shape = hull
+			body.rest_offset = float(shape_info["rest_offset"])
+		"cylinder_y":
+			var upright: CylinderShape3D = CylinderShape3D.new()
+			upright.radius = float(shape_info["radius"])
+			upright.height = float(shape_info["length"])
+			shape.shape = upright
+			shape.position = Vector3(0.0, float(shape_info["center_y"]), 0.0)
+			body.rest_offset = upright.height * 0.5 - float(shape_info["center_y"])
+		_:
+			var box: BoxShape3D = BoxShape3D.new()
+			var size: Array = shape_info["size"]
+			box.size = Vector3(float(size[0]), float(size[1]), float(size[2]))
+			shape.shape = box
+			body.rest_offset = box.size.y * 0.5
+	body.add_child(shape)
+	for mesh_name: String in body.mesh_names:
+		var visual: MeshInstance3D = room.make_prop_visual(mesh_name)
+		if visual != null:
+			body.add_child(visual)
+	body.transform = ClubhouseRoom.transform_from(definition["transform"])
+	# Props start exactly where they rest, asleep, so nothing settles or rolls before somebody touches it.
+	body.sleeping = true
+	return body
+
+
+func label() -> String:
+	return LABELS.get(kind, "věc")
+
+
+func is_carried() -> bool:
+	return _hold_point != null
+
+
+## Follow `hold_point` (a node in front of the carrier's eyes) until `stop_carry()`.
+func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
+	_hold_point = hold_point
+	_carrier = carrier
+	sleeping = false
+	gravity_scale = 0.0
+	if _carrier != null:
+		add_collision_exception_with(_carrier)
+
+
+## Let go with this velocity (zero = dropped).
+func stop_carry(velocity: Vector3) -> void:
+	if _carrier != null:
+		remove_collision_exception_with(_carrier)
+	_hold_point = null
+	_carrier = null
+	gravity_scale = 1.0
+	sleeping = false
+	linear_velocity = velocity
+	angular_velocity = Vector3.ZERO
+	_previous_velocity = velocity
+
+
+## Stand the prop on a surface point, upright, turned by `yaw`, at rest.
+func put_on(surface_point: Vector3, yaw: float) -> void:
+	stop_carry(Vector3.ZERO)
+	global_transform = Transform3D(Basis(Vector3.UP, yaw), surface_point + Vector3.UP * (rest_offset + 0.004))
+
+
+func _physics_process(_delta: float) -> void:
+	if _hold_point == null:
+		return
+	var to_hands: Vector3 = _hold_point.global_position - global_position
+	if to_hands.length() > CARRY_MAX_STRETCH:
+		pulled_away.emit(self)
+		return
+	linear_velocity = (to_hands * CARRY_GAIN).limit_length(CARRY_MAX_SPEED)
+	var turn: Quaternion = _hold_point.global_basis.get_rotation_quaternion() * global_basis.get_rotation_quaternion().inverse()
+	var angle: float = turn.get_angle()
+	if angle > PI:
+		angle -= TAU
+	angular_velocity = turn.get_axis() * angle * CARRY_TURN_GAIN if absf(angle) > 0.001 else Vector3.ZERO
+
+
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	var velocity: Vector3 = state.linear_velocity
+	if breakable and not _broken and _hold_point == null:
+		# How fast the body ran into what it now touches: its speed before the step, along the contact
+		# normal. (The change of its own velocity is no measure: a vase landing on its rim mostly starts
+		# to spin.) Resting, rolling and sliding have no speed along the normal.
+		var impact: float = 0.0
+		for index: int in state.get_contact_count():
+			impact = maxf(impact, absf(_previous_velocity.dot(state.get_contact_local_normal(index))))
+		if impact > BREAK_SPEED:
+			_broken = true
+			broke.emit.call_deferred(self, impact)
+	_previous_velocity = velocity
