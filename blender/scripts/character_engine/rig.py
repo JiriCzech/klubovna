@@ -1446,7 +1446,9 @@ def build_character_rig(
             for v in top_obj.data.vertices:
                 if not on_sleeve[v.index] or v.co.x * s_sign <= 0.0:
                     continue
-                t_arm = min(1.0, max(0.0, ((v.co - sh_o).dot(a_dir) - 0.035) / 0.060))
+                # From 0.010 m along the arm: the ring next to the armhole (0.044) already goes a third of the
+                # way with the arm. Left with the chest, it folds the sleeve when the hands rest on the table.
+                t_arm = min(1.0, max(0.0, ((v.co - sh_o).dot(a_dir) - 0.010) / 0.085))
                 follow = t_arm * t_arm * (3.0 - 2.0 * t_arm)
                 if follow <= 0.0:
                     continue

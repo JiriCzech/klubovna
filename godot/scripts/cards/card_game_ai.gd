@@ -26,7 +26,6 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 ## they shrink and grow with the `set_matched` / `set_failed` events.
 var _known: Array[PackedInt32Array] = []
 var _held: int = CardDeck.NO_CARD
-var _red_king_value: int = 13
 var _cards_per_seat: int = 4
 
 
@@ -36,7 +35,6 @@ func _init(own_seat: int, seats: int, rng_seed: int, overrides: Dictionary = {},
 	profile = DEFAULT_PROFILE.duplicate()
 	profile.merge(overrides, true)
 	_rng.seed = rng_seed
-	_red_king_value = int(rules_config.get("red_king_value", 13))
 	_cards_per_seat = int(rules_config.get("cards_per_seat", 4))
 	_forget_everything()
 
@@ -84,8 +82,12 @@ func observe(event: Dictionary) -> void:
 			if row_seat == seat:
 				_held = CardDeck.NO_CARD
 		"set_failed":
+			# The named cards were shown (`set_shown`) and stay face up; the new card joins the row,
+			# and after it a penalty card nobody has seen.
 			var grown: int = event["seat"]
 			_known[grown].append(int(event["card"]) if bool(event["from_discard"]) else CardDeck.NO_CARD)
+			if bool(event.get("penalty", false)):
+				_known[grown].append(CardDeck.NO_CARD)
 		"turn":
 			if int(event["seat"]) == seat:
 				_forget_a_little()
@@ -185,9 +187,11 @@ func _play(view: Dictionary) -> Dictionary:
 		CardGameRules.Step.HOLD_DECK:
 			var best: Dictionary = _best_swap(_value(_held))
 			var many: Dictionary = _best_set(_value(_held))
-			if not many.is_empty() and float(many["gain"]) > float(best["gain"]) and float(many["gain"]) >= float(profile["min_gain"]):
+			# The round ends with the deck: on the last lap every point saved counts.
+			var need: float = 0.5 if int(view["deck_count"]) < seat_count else float(profile["min_gain"])
+			if not many.is_empty() and float(many["gain"]) > float(best["gain"]) and float(many["gain"]) >= need:
 				return {"cmd": "swap_many", "slots": many["slots"]}
-			if float(best["gain"]) >= float(profile["min_gain"]):
+			if float(best["gain"]) >= need:
 				return {"cmd": "swap", "slot": best["slot"]}
 			return {"cmd": "discard"}
 		CardGameRules.Step.HOLD_DISCARD:
@@ -209,7 +213,8 @@ func _choose(view: Dictionary) -> Dictionary:
 	@warning_ignore("integer_division")
 	var unknown_allowed: int = int(profile["max_unknown"]) + restless / 3
 	if int(view["caller"]) == -1 and int(view["turns_taken"]) >= seat_count \
-			and unknown <= unknown_allowed and _own_estimate() <= float(profile["call_at"]) + float(restless):
+			and unknown <= unknown_allowed and _own_estimate() <= float(profile["call_at"]) + float(restless) \
+			and not _someone_surely_lower():
 		return {"cmd": "call"}
 	var top: int = view["discard_top"]
 	if top != CardDeck.NO_CARD and _value(top) <= int(profile["take_below"]):
@@ -222,6 +227,25 @@ func _choose(view: Dictionary) -> Dictionary:
 	if int(view["deck_count"]) == 0 and int(view["discard_count"]) < 2:
 		return {"cmd": "take_discard"} if top != CardDeck.NO_CARD else {"cmd": "call"}
 	return {"cmd": "draw"}
+
+
+## True when this NPC knows every card of another row and that row is worth less than its own:
+## calling would then cost ten points instead of scoring 0.
+func _someone_surely_lower() -> bool:
+	var own: float = _own_estimate()
+	for other: int in range(seat_count):
+		if other == seat:
+			continue
+		var sum: int = 0
+		var sure: bool = true
+		for card: int in _known[other]:
+			if card == CardDeck.NO_CARD:
+				sure = false
+				break
+			sum += _value(card)
+		if sure and float(sum) < own:
+			return true
+	return false
 
 
 ## Which own card is best replaced by a card worth `new_value`: {slot, gain}.
@@ -251,8 +275,6 @@ func _best_set(new_value: int) -> Dictionary:
 	for group: Array in by_rank.values():
 		if group.size() < 2:
 			continue
-		# Within one rank values can still differ (red king house rule): give away the dearest first.
-		group.sort_custom(func(a: int, b: int) -> bool: return _value(_known[seat][a]) > _value(_known[seat][b]))
 		var sum: int = 0
 		for count: int in range(group.size()):
 			sum += _value(_known[seat][int(group[count])])
@@ -302,7 +324,7 @@ func _use_power(kind: int) -> Dictionary:
 
 
 func _value(card: int) -> int:
-	return CardDeck.value(card, _red_king_value)
+	return CardDeck.value(card)
 
 
 ## Points a card is expected to cost: its value when known, the deck average otherwise.

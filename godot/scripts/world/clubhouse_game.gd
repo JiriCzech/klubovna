@@ -41,6 +41,7 @@ const PROMPT_BOTTOM_FOCUS: float = -34.0
 const TEST_END_SCORE: int = 30
 ## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
 const LONG_ROW: int = 8
+const RULES_LEFT_PARAGRAPHS: int = 5        # paragraphs of the rules text in the left column of the sheet
 ## Autotest: one rank of each kind of power (KUK, ŠPEH, VÝMĚNA).
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
@@ -59,6 +60,7 @@ var _curtain_amount: float = 0.0
 var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
 var _rules_panel: Control = null
+var _rules_texts: Array[Label] = []
 var _repeat_left: float = 0.0
 var _focus_dir: Vector3 = Vector3.BACK                  # focus mode: from the table centre to the own seat
 var _zoom: float = 0.0                                  # focus mode: how far the view is zoomed in right now (0..1)
@@ -246,7 +248,9 @@ func _build_card_table() -> void:
 	_card_table.set_box(_props.get(CARD_BOX_ID))
 	_card_table.open_requested.connect(func() -> void: _state.request_open_table_game(_player.participant_id, CARD_BOX_ID))
 	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_player.participant_id))
-	_card_table.rules_sheet_requested.connect(func() -> void: _rules_panel.visible = not _rules_panel.visible)
+	_card_table.rules_sheet_requested.connect(func() -> void:
+		_fit_rules_sheet()
+		_rules_panel.visible = not _rules_panel.visible)
 	_state.table_game_opened.connect(_on_table_game_opened)
 	_state.table_game_packed.connect(_on_table_game_packed)
 	_card_table.prepare(_room.table_center(), CardEdition.load_edition())
@@ -302,13 +306,21 @@ func _build_hud() -> void:
 	sheet_title.add_theme_font_size_override("font_size", 30)
 	sheet_title.add_theme_color_override("font_color", Color(0.66, 0.12, 0.11))
 	sheet_column.add_child(sheet_title)
-	var sheet_text: Label = Label.new()
-	sheet_text.text = CardTable.RULES_TEXT
-	sheet_text.custom_minimum_size.x = 600.0
-	sheet_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sheet_text.add_theme_font_size_override("font_size", 18)
-	sheet_text.add_theme_color_override("font_color", Color(0.13, 0.16, 0.20))
-	sheet_column.add_child(sheet_text)
+	# The text stands in two columns of whole paragraphs. (A working copy with Windows line ends
+	# carries a carriage return in every line of the text; a Label would draw it as an empty line.)
+	var sheet_columns: HBoxContainer = HBoxContainer.new()
+	sheet_columns.add_theme_constant_override("separation", 36)
+	sheet_column.add_child(sheet_columns)
+	var paragraphs: PackedStringArray = CardTable.RULES_TEXT.replace("\r", "").split("\n\n")
+	for part: PackedStringArray in [paragraphs.slice(0, RULES_LEFT_PARAGRAPHS), paragraphs.slice(RULES_LEFT_PARAGRAPHS)]:
+		var sheet_text: Label = Label.new()
+		sheet_text.text = "\n\n".join(part)
+		sheet_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sheet_text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		sheet_text.add_theme_color_override("font_color", Color(0.13, 0.16, 0.20))
+		sheet_columns.add_child(sheet_text)
+		_rules_texts.append(sheet_text)
+	_fit_rules_sheet()
 
 	_menu = Control.new()
 	_menu.theme = UiKit.theme()
@@ -525,11 +537,11 @@ func _zoom_at(pixel: Vector2, steps: int) -> void:
 		return
 	if steps > 0:
 		var camera: Camera3D = _player.active_camera()
-		var size: Vector2 = camera.get_viewport().get_visible_rect().size
-		var screen: Vector2 = Vector2(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0)
+		var view_size: Vector2 = camera.get_viewport().get_visible_rect().size
+		var screen: Vector2 = Vector2(pixel.x / view_size.x * 2.0 - 1.0, 1.0 - pixel.y / view_size.y * 2.0)
 		var center: Vector3 = _room.table_center()
 		var point: Vector3 = CardTable.zoom_point(center, camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
-		_zoom_aim_goal = CardTable.zoom_aim(center, _focus_dir, amount, point, screen, size.x / size.y)
+		_zoom_aim_goal = CardTable.zoom_aim(center, _focus_dir, amount, point, screen, view_size.x / view_size.y)
 	else:
 		# Back towards the view at rest; the lean over the table fades with the zoom by itself.
 		_zoom_aim_goal = Vector3(_zoom_aim_goal.x * amount / _zoom_goal, _zoom_aim_goal.y * amount / _zoom_goal, _zoom_aim_goal.z)
@@ -954,15 +966,153 @@ func _rig_pair(rules: CardGameRules, brain: CardGameAI, me: int) -> int:
 				rules._discard[rules._discard.size() - 1] = low
 				break
 		_card_table._refresh_piles()
+		_refresh_faces()
 		return wanted
 	return 0
 
 
-## Two own cards of different rank (the test reads the rules, so the set is sure to fail), or [].
-func _unequal_pair(rules: CardGameRules, me: int) -> Array:
+## Test rig: every card that rests in a row shows what the rules say (after the test moved cards).
+func _refresh_faces() -> void:
+	for row: Array in _card_table._cards:
+		for card: Variant in row:
+			if card != null:
+				(card as MeshInstance3D).mesh = CardArt.card_mesh(_card_table._resting_face(card as MeshInstance3D))
+
+
+## Test rig: finds a card of `rank` outside the row of `me`, puts `give` in its place and returns it.
+func _trade_for_rank(rules: CardGameRules, me: int, rank: int, give: int) -> int:
+	for index: int in range(rules._deck.size()):
+		if CardDeck.rank(rules._deck[index]) == rank:
+			var from_deck: int = rules._deck[index]
+			rules._deck[index] = give
+			return from_deck
+	for index: int in range(rules._discard.size()):
+		if CardDeck.rank(rules._discard[index]) == rank:
+			var from_discard: int = rules._discard[index]
+			rules._discard[index] = give
+			return from_discard
+	for seat: int in range(rules.seat_count):
+		if seat == me:
+			continue
+		for slot: int in range(rules.row_size(seat)):
+			if CardDeck.rank(rules._slots[seat][slot]) == rank:
+				var from_row: int = rules._slots[seat][slot]
+				rules._slots[seat][slot] = give
+				return from_row
+	return CardDeck.NO_CARD
+
+
+## Test rig: the local row of four becomes two 12s and two 13s. Each card changes places with the
+## card that was there, so every card still exists once. False when the row is not four cards long.
+func _rig_storm(rules: CardGameRules, me: int) -> bool:
+	if rules.row_size(me) != CardGameRules.STORM_HAND.size():
+		return false
+	for slot: int in range(rules.row_size(me)):
+		var wanted: int = CardGameRules.STORM_HAND[slot]
+		if CardDeck.rank(rules._slots[me][slot]) == wanted:
+			continue
+		var found: int = CardDeck.NO_CARD
+		for later: int in range(slot + 1, rules.row_size(me)):
+			if found == CardDeck.NO_CARD and CardDeck.rank(rules._slots[me][later]) == wanted:
+				found = rules._slots[me][later]
+				rules._slots[me][later] = rules._slots[me][slot]
+		if found == CardDeck.NO_CARD:
+			found = _trade_for_rank(rules, me, wanted, rules._slots[me][slot])
+		if found == CardDeck.NO_CARD:
+			return false
+		rules._slots[me][slot] = found
+	_card_table._refresh_piles()
+	_refresh_faces()
+	return true
+
+
+## A second game of one round, for the two rules a normal game seldom shows. The local seat rings;
+## when the cards are to be turned over the test gives it two 12s and two 13s, and before the score
+## is written one friend gets a total that lands exactly on 100. Returns what went wrong.
+func _play_storm_round(rules: CardGameRules, me: int, out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	rules.config["end_score"] = int(CardGameRules.DEFAULT_CONFIG["end_score"])
+	_set_friends_calling(false)
+	_card_table.pace = 8.0
+	var lucky: int = (me + 1) % rules.seat_count
+	var rigged: bool = false
+	var deadline: int = Time.get_ticks_msec() + 90000
+	while Time.get_ticks_msec() < deadline and problems.is_empty():
+		match rules.phase:
+			CardGameRules.Phase.BOXED:
+				_table_do({"cmd": "shuffle"})
+			CardGameRules.Phase.DEAL:
+				_table_do({"cmd": "deal"})
+			CardGameRules.Phase.PEEK:
+				if rules.peeks_left(me) > 0:
+					_table_do({"cmd": "peek", "slot": rules.peeks_left(me) - 1})
+			CardGameRules.Phase.PLAY:
+				if rules.current_seat == me:
+					match rules.step:
+						CardGameRules.Step.CHOOSE:
+							_table_do({"cmd": "call"} if rules.caller == -1 else {"cmd": "draw"})
+						CardGameRules.Step.HOLD_DECK:
+							_table_do({"cmd": "discard"})
+						CardGameRules.Step.POWER:
+							_card_table.secondary()
+			CardGameRules.Phase.REVEAL:
+				if not rigged:
+					rigged = true
+					if not _rig_storm(rules, me):
+						problems.append("storm round: the local row could not be made two 12s and two 13s (%d cards)" % rules.row_size(me))
+				for slot: int in range(rules.row_size(me)):
+					if not rules.is_revealed(me, slot):
+						_table_do({"cmd": "reveal", "slot": slot})
+						break
+			CardGameRules.Phase.SCORE:
+				_card_table.pace = 1.0
+				await _seconds(0.6)
+				var status: String = _card_table.status_text()
+				out["card_storm_scores"] = rules.round_scores.duplicate()
+				if rules.storm_seat != me or rules.caller != me:
+					problems.append("storm round: the rules did not see the hand of two 12s and two 13s (storm seat %d, caller %d)" % [rules.storm_seat, rules.caller])
+				for seat: int in range(rules.seat_count):
+					var wanted_score: int = 0 if seat == me else int(rules.config["storm_others"])
+					if rules.round_scores[seat] != wanted_score:
+						problems.append("storm round: seat %d scores %d, not %d" % [seat, rules.round_scores[seat], wanted_score])
+				if not status.begins_with("Bouřka!") or not status.contains(_card_table.seat_name(me)):
+					problems.append("storm round: the status line does not name the hand ('%s')" % status)
+				problems.append_array(_table_matches_rules(rules))
+				await _shot("p_storm_revealed", true)
+				# One friend stands at 50 before this round: 50 and 50 is exactly 100.
+				rules.totals[lucky] = int(rules.config["drop_at"]) - rules.round_scores[lucky]
+				if not _table_do({"cmd": "write_score"}):
+					problems.append("storm round: the score could not be written")
+				await _seconds(0.6)
+				status = _card_table.status_text()
+				out["card_storm_totals"] = rules.totals.duplicate()
+				if rules.totals[lucky] != int(rules.config["drop_to"]) or rules.phase != CardGameRules.Phase.ROUND_DONE:
+					problems.append("storm round: a total of exactly 100 did not drop to 50 (total %d, phase %d)" % [rules.totals[lucky], rules.phase])
+				if not status.begins_with("Přesně 100") or not status.contains(_card_table.seat_name(lucky)):
+					problems.append("storm round: the status line does not tell about the drop to 50 ('%s')" % status)
+				await _shot("p_storm_score", true)
+				await _test_zoom(_card_table._pad.global_position, 3)
+				await _shot("p_storm_score_zoom_pad")
+				await _test_zoom(_card_table._pad.global_position, -3)
+				_set_friends_calling(true)
+				return problems
+		await _seconds(0.04)
+	if problems.is_empty():
+		problems.append("the storm round did not reach its score (phase %d)" % rules.phase)
+	_set_friends_calling(true)
+	return problems
+
+
+## `count` own cards (2 or 3) that are not all of one rank (the test reads the rules, so the set is
+## sure to fail), or [].
+func _unequal_set(rules: CardGameRules, me: int, count: int) -> Array:
 	for slot: int in range(1, rules.row_size(me)):
 		if CardDeck.rank(rules._slots[me][slot]) != CardDeck.rank(rules._slots[me][0]):
-			return [0, slot]
+			var named: Array = [0, slot]
+			for third: int in range(1, rules.row_size(me)):
+				if named.size() < count and third != slot:
+					named.append(third)
+			return named if named.size() == count else []
 	return []
 
 
@@ -1023,10 +1173,19 @@ func _test_power(rules: CardGameRules, me: int, rank: int) -> String:
 		await _seconds(0.75)
 	else:
 		var peeked_seat: int = me if power == CardDeck.Power.PEEK_OWN else other
-		if not _table_do({"cmd": "power_peek", "target": peeked_seat, "slot": 0}):
+		var peeked_slot: int = -1
+		for slot: int in range(rules.row_size(peeked_seat)):
+			if not rules.is_revealed(peeked_seat, slot):
+				if peeked_slot == -1:
+					peeked_slot = slot
+			elif not _card_table.target_for({"cmd": "power_peek", "target": peeked_seat, "slot": slot}).is_empty():
+				return "power test %d: a card that lies face up can be looked at" % rank
+		if peeked_slot == -1:
+			return "power test %d: seat %d has no card face down" % [rank, peeked_seat]
+		if not _table_do({"cmd": "power_peek", "target": peeked_seat, "slot": peeked_slot}):
 			return "power test %d: the card could not be looked at (%s)" % [rank, rules.last_error]
 		await _seconds(0.75)
-		if (_card_table._cards[peeked_seat][0] as MeshInstance3D).mesh != CardArt.card_mesh(rules._slots[peeked_seat][0]):
+		if (_card_table._cards[peeked_seat][peeked_slot] as MeshInstance3D).mesh != CardArt.card_mesh(rules._slots[peeked_seat][peeked_slot]):
 			return "power test %d: the card looked at does not show its face" % rank
 	await _shot("k_power_%d_used" % rank, true)
 	if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me and rules.step == CardGameRules.Step.POWER:
@@ -1242,17 +1401,32 @@ func _play_cards() -> Dictionary:
 	rules.secret.connect(func(to: int, event: Dictionary) -> void:
 		if to == me:
 			brain.learn(event))
-	var sets: Dictionary[String, int] = {"local_matched": 0, "local_failed": 0, "any": 0}      # lambdas copy plain locals
+	var sets: Dictionary[String, int] = {"local_matched": 0, "local_failed": 0, "local_penalty": 0, "any": 0, "deck_out": 0}      # lambdas copy plain locals
 	rules.happened.connect(func(event: Dictionary) -> void:
 		var kind: String = String(event["type"])
+		if kind == "reveal_start" and bool(event.get("deck_out", false)):
+			sets["deck_out"] += 1
 		if kind == "set_matched" or kind == "set_failed":
 			sets["any"] += 1
 			if int(event["seat"]) == me:
-				sets["local_matched" if kind == "set_matched" else "local_failed"] += 1)
+				sets["local_matched" if kind == "set_matched" else "local_failed"] += 1
+				if bool(event.get("penalty", false)):
+					sets["local_penalty"] += 1)
 	var rigged: int = -1
 	var power_tests: int = 0
 	await _seconds(0.9)
 	await _shot("17_game_laid_out", true)
+
+	# The rules sheet: the whole text fits into the window.
+	_fit_rules_sheet()
+	_rules_panel.visible = true
+	await _frames(3)
+	var sheet_box: Control = _rules_panel.get_child(0)
+	if not Rect2(Vector2.ZERO, size).encloses(sheet_box.get_global_rect()):
+		problems.append("the rules sheet does not fit into the window (%s in %s)" % [sheet_box.get_global_rect(), size])
+	out["rules_sheet_px"] = sheet_box.get_global_rect().size
+	await _shot("p_rules_sheet", true)
+	_rules_panel.visible = false
 
 	# Shuffle and deal, one card per click.
 	if not _table_do({"cmd": "shuffle"}):
@@ -1271,6 +1445,10 @@ func _play_cards() -> Dictionary:
 		for card: Variant in row:
 			if card == null:
 				problems.append("a dealt card has no card on the table")
+	out["card_deck_after_deal"] = rules.deck_count()
+	if rules.discard_count() != 1 or not _card_table._discard_top.visible \
+			or _card_table._discard_top.mesh != CardArt.card_mesh(rules.discard_top()):
+		problems.append("after the deal the discard pile does not show its first card")
 	var own_card: Dictionary = _card_table.target_for({"cmd": "peek", "slot": 0})
 	if not own_card.is_empty():
 		var camera: Camera3D = _player.active_camera()
@@ -1280,20 +1458,39 @@ func _play_cards() -> Dictionary:
 	_card_table.clear_hover()
 	problems.append_array(_table_layout_problems("four cards each"))
 
-	# The first look at an own card: the face the rules told this seat, and nobody else's.
-	var look: Dictionary = brain.next_command(rules.view_for(me))
-	if String(look.get("cmd", "")) != "peek" or not _table_do(look):
-		problems.append("the first look at an own card failed")
-	else:
-		await _seconds(0.75)
+	# The two looks at own cards, one right after the other: each card shows the face the rules told
+	# this seat and nobody else's, and the two stand side by side before the eyes.
+	var looked: Array[int] = []
+	for count: int in range(2):
+		var look: Dictionary = brain.next_command(rules.view_for(me))
+		if String(look.get("cmd", "")) != "peek" or not _table_do(look):
+			problems.append("look %d at an own card failed (%s)" % [count + 1, rules.last_error])
+			break
+		looked.append(int(look["slot"]))
+		await _seconds(0.6)
+	if looked.size() == 2:
+		var view_camera: Camera3D = _player.active_camera()
+		var quads: Array[PackedVector2Array] = []
+		for slot: int in looked:
+			var up: MeshInstance3D = _card_table._cards[me][slot]
+			if up.mesh != CardArt.card_mesh(rules._slots[me][slot]):
+				problems.append("the card looked at does not show its own face (card %d)" % slot)
+			if up.global_position.y < _card_table._center.y + 0.08:
+				problems.append("the card looked at is not lifted before the eyes (card %d)" % slot)
+			var quad: PackedVector2Array = _screen_quad(view_camera, up.global_transform, CardArt.CARD_SIZE * 0.5)
+			for corner: Vector2 in quad:
+				if not Rect2(Vector2.ZERO, Vector2(TEST_SIZE)).has_point(corner):
+					problems.append("the card looked at is not whole in the view (card %d, corner at %s)" % [slot, corner])
+					break
+			quads.append(quad)
+		if not Geometry2D.intersect_polygons(quads[0], quads[1]).is_empty():
+			problems.append("two cards looked at one after the other cover each other")
+		out["card_two_looks"] = looked
 		await _shot("19_looking_at_own_card", true)
-		var shown: MeshInstance3D = _card_table._cards[me][int(look["slot"])]
-		if shown.mesh != CardArt.card_mesh(rules._slots[me][int(look["slot"])]):
-			problems.append("the card looked at does not show its own face")
-		var blank: Mesh = CardArt.card_mesh(CardArt.BLANK)
+		var face_blank: Mesh = CardArt.card_mesh(CardArt.BLANK)
 		for seat: int in range(rules.seat_count):
 			for slot: int in range(rules.cards_per_seat()):
-				if (seat != me or slot != int(look["slot"])) and (_card_table._cards[seat][slot] as MeshInstance3D).mesh != blank:
+				if (seat != me or not looked.has(slot)) and (_card_table._cards[seat][slot] as MeshInstance3D).mesh != face_blank:
 					problems.append("a face-down card carries a face (seat %d, card %d)" % [seat, slot])
 
 	# The rest of the game. Two moments are shown at the normal pace, then the table plays fast.
@@ -1347,16 +1544,24 @@ func _play_cards() -> Dictionary:
 								_table_use(target)
 					# After the first set, the local seat names unequal cards on purpose until its row is
 					# LONG_ROW cards long: the failed set goes through the same targets and grows the row.
+					# Three wrong cards while the deck has a card left: a penalty card comes too.
 					var forced: bool = false
+					var grows: int = 1
 					if sets["local_matched"] > 0 and not shots.has("long") and cmd in ["swap", "swap_many", "discard"] \
 							and rules.row_size(me) < LONG_ROW:
-						var unequal: Array = _unequal_pair(rules, me)
+						var with_penalty: bool = rules.row_size(me) + 2 <= LONG_ROW and rules.deck_count() > 0
+						var unequal: Array = _unequal_set(rules, me, 3 if with_penalty else 2)
+						if unequal.is_empty() and with_penalty:
+							with_penalty = false
+							unequal = _unequal_set(rules, me, 2)
 						if not unequal.is_empty():
 							command = {"cmd": "swap_many", "slots": unequal}
 							cmd = "swap_many"
 							forced = true
-					var long_now: bool = forced and rules.row_size(me) == LONG_ROW - 1
-					if long_now:
+							grows = 2 if with_penalty else 1
+					var long_now: bool = forced and rules.row_size(me) + grows == LONG_ROW
+					var penalty_now: bool = forced and grows == 2 and not long_now and not shots.has("penalty")
+					if long_now or penalty_now:
 						_card_table.pace = 1.0
 					var first_set: bool = cmd == "swap_many" and sets["local_matched"] + sets["local_failed"] == 0
 					if cmd == "swap_many":
@@ -1380,6 +1585,19 @@ func _play_cards() -> Dictionary:
 						problems.append_array(_table_matches_rules(rules))
 						out["card_row_after_set"] = rules.row_size(me)
 						await _shot("27_row_after_set", true)
+						_card_table.pace = 8.0
+					elif penalty_now:
+						shots["penalty"] = true
+						var row_before: int = rules.row_size(me) - 2
+						await _seconds(CardTable.SHOW_SEC * 0.7 + CardTable.MOVE_SEC + 0.12)
+						problems.append_array(_table_matches_rules(rules))
+						var face_up: int = 0
+						for slot: int in range(rules.row_size(me)):
+							face_up += 1 if rules.is_revealed(me, slot) else 0
+						if sets["local_penalty"] != 1 or face_up < 3 or rules.is_revealed(me, rules.row_size(me) - 1):
+							problems.append("three wrong cards: no penalty card, or the wrong cards do not lie face up (row %d -> %d, face up %d)" \
+									% [row_before, rules.row_size(me), face_up])
+						await _shot("p_penalty_card", true)
 						_card_table.pace = 8.0
 					elif long_now:
 						shots["long"] = true
@@ -1430,6 +1648,10 @@ func _play_cards() -> Dictionary:
 	out["card_winners"] = rules.winners.duplicate()
 	out["card_sets_local"] = [sets["local_matched"], sets["local_failed"]]
 	out["card_sets_all"] = sets["any"]
+	out["card_penalties_local"] = sets["local_penalty"]
+	out["card_deck_out_rounds"] = sets["deck_out"]
+	if sets["local_penalty"] == 0:
+		problems.append("the local seat never got a penalty card for three wrong cards")
 	if sets["local_matched"] == 0:
 		problems.append("the local seat never swapped several equal cards at once (rig rank %d)" % rigged)
 	if not shots.has("long"):
@@ -1439,6 +1661,13 @@ func _play_cards() -> Dictionary:
 	if _pick_misses > 0:
 		problems.append("%d things on the table were not found by a view ray through them" % _pick_misses)
 
+	# A second game of one round: the hand of two 12s and two 13s, and a total of exactly 100.
+	if not _table_do({"cmd": "collect"}):
+		problems.append("the cards could not be collected")
+	await _seconds(0.8)
+	if problems.is_empty():
+		problems.append_array(await _play_storm_round(rules, me, out))
+
 	# Collect the cards and put the game back into its box.
 	if not _table_do({"cmd": "collect"}):
 		problems.append("the cards could not be collected")
@@ -1447,6 +1676,14 @@ func _play_cards() -> Dictionary:
 	if String(box.get("act", "")) != "pack" or not _table_use(box) or _card_table.is_open() or not _state.table_game_prop.is_empty():
 		problems.append("the game could not be packed away")
 	return out
+
+
+## The letters of the rules sheet follow the height of the window, so the whole text fits into it.
+func _fit_rules_sheet() -> void:
+	var font_size: int = clampi(int(size.y / 45.0), 13, 24)
+	for text: Label in _rules_texts:
+		text.add_theme_font_size_override("font_size", font_size)
+		text.custom_minimum_size.x = float(font_size) * 33.0
 
 
 ## Test helper: sends real input events through the engine, the way the mouse does. The other test

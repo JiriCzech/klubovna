@@ -22,7 +22,11 @@ BODY_REGIONS: Tuple[str, ...] = (
 )
 # Short garments: the upper arm and the thigh are each split in two, so a short sleeve or a short leg
 # hides only the part it covers. Both limits lie on a ring of the body mesh (canonical space).
-ARM_MID_FROM_S = 0.105      # upper-arm faces further than this along the arm axis are "arm_mid"
+# Upper-arm faces further than this along the arm axis are "arm_mid". A short sleeve follows the arm fully
+# from its ring at 0.114 on (`rig.py`), and its mouth is closed by a cap at 0.150 (`tops.py`). The skin starts
+# a little behind that cap, so that no skin shows inside the sleeve: seen from the front, the mouth of the
+# far sleeve of somebody with the hands on the table read as a hole in the shirt.
+ARM_MID_FROM_S = 0.138
 LEG_MID_BELOW_Z = 0.50      # thigh faces below this height are "leg_mid"
 ARMS_COVERED: Tuple[str, ...] = ("arm_upper", "arm_mid", "arm_lower")
 LEGS_COVERED: Tuple[str, ...] = ("leg_upper", "leg_mid", "leg_lower")

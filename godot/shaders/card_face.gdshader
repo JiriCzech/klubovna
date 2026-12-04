@@ -21,9 +21,11 @@ uniform float shimmer : hint_range(0.0, 1.0) = 0.5;
 // Brightness of the print (1 = as drawn).
 uniform float gain = 1.0;
 // A little light of its own, so the print keeps its colours under the warm lamp.
-uniform float base_glow : hint_range(0.0, 1.0) = 0.22;
+uniform float base_glow : hint_range(0.0, 1.0) = 0.06;
 // More of it the more a card stands up: a card held up shows its face away from the lamp above the table.
 uniform float held_glow : hint_range(0.0, 1.0) = 0.5;
+// A card lying flat takes this share of the lamp right above the table (the lamp would grey a dark card).
+uniform float table_dim : hint_range(0.0, 1.0) = 0.45;
 
 vec3 turn_hue(vec3 color, float angle) {
 	vec3 axis = vec3(0.57735);
@@ -37,12 +39,12 @@ void fragment() {
 	float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 	// Seen from about 45 degrees the rainbow foil shows the colours it was drawn in; tilting the card turns them.
 	print = mix(print, clamp(turn_hue(print, (facing - 0.72) * shimmer * 9.0), 0.0, 1.0), mask.g);
-	ALBEDO = print;
+	float upward = clamp((INV_VIEW_MATRIX * vec4(normalize(NORMAL), 0.0)).y, 0.0, 1.0);
+	ALBEDO = print * mix(1.0, table_dim, upward);
 	METALLIC = metal * foil_metallic;
 	ROUGHNESS = mix(paper_roughness, foil_roughness, metal);
 	SPECULAR = mix(paper_specular, foil_specular, metal);
 	NORMAL_MAP = texture(linen, UV2 * vec2(linen_tiles, linen_tiles * 1.4)).rgb;
 	NORMAL_MAP_DEPTH = linen_depth * (1.0 - 0.6 * metal);
-	float upward = clamp((INV_VIEW_MATRIX * vec4(normalize(NORMAL), 0.0)).y, 0.0, 1.0);
 	EMISSION = print * (base_glow + held_glow * (1.0 - upward));
 }

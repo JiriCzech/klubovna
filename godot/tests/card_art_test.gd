@@ -51,7 +51,7 @@ func _test_atlas(edition: CardEdition) -> void:
 		piece.resize(40, 56, Image.INTERPOLATE_BILINEAR)
 		piece.convert(Image.FORMAT_RGB8)
 		prints.append(piece.get_data())
-	for card: int in range(CardDeck.CARD_COUNT):
+	for card: int in range(CardDeck.ID_COUNT):
 		_check(_difference(prints[card], prints[CardArt.BLANK]) > 2.0, "face %d is not the blank face" % card)
 		_check(_difference(prints[card], prints[CardArt.BACK]) > 2.0, "face %d is not the back" % card)
 		for other: int in range(card):
@@ -63,7 +63,7 @@ func _test_atlas(edition: CardEdition) -> void:
 		return
 	# Inside the round left end of the band, before its word starts (cell of 320 x 448: x 32..42, y 394..410).
 	var spot: Rect2i = Rect2i(cell.x * 32 / 320, cell.y * 394 / 448, cell.x * 10 / 320, cell.y * 16 / 448)
-	for card: int in range(CardDeck.CARD_COUNT):
+	for card: int in range(CardDeck.ID_COUNT):
 		@warning_ignore("integer_division")
 		var corner: Vector2i = Vector2i(card % CardArt.COLUMNS, card / CardArt.COLUMNS) * cell
 		var band: Image = foil.get_region(Rect2i(corner + spot.position, spot.size))

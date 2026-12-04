@@ -19,7 +19,11 @@ extends RefCounted
 ##
 ## Rows: every seat is dealt `cards_per_seat` cards, but a row changes length during play
 ## (`swap_many`), so everything after the deal uses `row_size(seat)`. A card that came from the
-## discard pile lies face up (`is_revealed`) until it leaves the row, and every view shows it.
+## discard pile, and a card that was named in a set that failed, lies face up (`is_revealed`) until
+## it leaves the row, and every view shows it.
+##
+## A round ends one turn after a call for every other seat, or at once after the turn in which the
+## deck ran out.
 
 signal happened(event: Dictionary)
 signal secret(seat: int, event: Dictionary)
@@ -50,8 +54,14 @@ const DEFAULT_CONFIG: Dictionary = {
 	"peeks": 2,
 	"caller_penalty": 10,     # added to the caller's score when somebody else has a lower sum
 	"end_score": 100,         # the game ends when a total passes this
-	"red_king_value": 13,     # house rule: red kings count 0 or -1 instead of 13
+	"storm_others": 50,       # what everybody else scores when a seat ends a round with the storm hand
+	"drop_at": 100,           # a total of exactly this drops to `drop_to`, once per seat in a game
+	"drop_to": 50,
+	"penalty_from": 3,        # a failed set of this many cards or more costs a penalty card
 }
+
+## The storm hand: exactly these cards (by number) and no others.
+const STORM_HAND: PackedInt32Array = [12, 12, 13, 13]
 
 var seat_count: int = 0
 var config: Dictionary = {}
@@ -69,8 +79,12 @@ var pending_power: CardDeck.Power = CardDeck.Power.NONE
 var last_error: String = ""
 ## Sum of the cards of every seat in the round that was just revealed (SCORE onwards).
 var round_sums: PackedInt32Array = PackedInt32Array()
-## The same with the caller's penalty added.
+## What every seat scores for that round (the caller's 0 or penalty, the storm hand).
 var round_scores: PackedInt32Array = PackedInt32Array()
+## Seat that ended the round with the storm hand, or -1.
+var storm_seat: int = -1
+## True when the round ended because the deck ran out.
+var deck_ran_out: bool = false
 var totals: PackedInt32Array = PackedInt32Array()
 ## One entry per written round: the round_scores of that round.
 var history: Array[PackedInt32Array] = []
@@ -82,6 +96,7 @@ var _discard: PackedInt32Array = PackedInt32Array()    # top card is the last el
 var _slots: Array[PackedInt32Array] = []               # [seat][slot] -> card; rows change length in play
 var _revealed: Array[PackedByteArray] = []             # [seat][slot] -> 1 when face up (taken from the discard pile, or turned over at the end)
 var _peeked: Array[PackedByteArray] = []               # [seat][slot] -> 1 when looked at in PEEK
+var _dropped: PackedByteArray = PackedByteArray()      # [seat] -> 1 when its total already dropped once in this game
 var _held: int = CardDeck.NO_CARD
 var _dealt: int = 0
 var _turns_taken: int = 0
@@ -93,6 +108,7 @@ func _init(seats: int, rng_seed: int, overrides: Dictionary = {}) -> void:
 	config.merge(overrides, true)
 	_rng.seed = rng_seed
 	totals.resize(seat_count)
+	_dropped.resize(seat_count)
 	_gather()
 
 
@@ -163,6 +179,10 @@ func _deal(seat: int) -> bool:
 	_dealt += 1
 	happened.emit({"type": "deal", "seat": to_seat, "slot": to_slot, "dealer": seat})
 	if _dealt >= seat_count * cards_per_seat():
+		# The top card of the deck starts the discard pile, face up. Its power does nothing.
+		var first: int = _pop(_deck)
+		_discard.append(first)
+		happened.emit({"type": "first_discard", "card": first, "dealer": seat})
 		phase = Phase.PEEK
 		happened.emit({"type": "peek_start"})
 	return true
@@ -195,18 +215,7 @@ func _draw(seat: int) -> bool:
 	if not _on_turn(seat, Step.CHOOSE):
 		return false
 	if _deck.is_empty():
-		if _discard.size() < 2:
-			return _refuse("no cards left to draw")
-		# The discard pile, except its top card, becomes the new deck.
-		var top: int = _pop(_discard)
-		_deck = _discard.duplicate()
-		_discard = PackedInt32Array([top])
-		for index: int in range(_deck.size() - 1, 0, -1):
-			var other: int = _rng.randi_range(0, index)
-			var card: int = _deck[index]
-			_deck[index] = _deck[other]
-			_deck[other] = card
-		happened.emit({"type": "reshuffle"})
+		return _refuse("no cards left to draw")
 	_held = _pop(_deck)
 	step = Step.HOLD_DECK
 	happened.emit({"type": "draw", "seat": seat})
@@ -248,7 +257,9 @@ func _swap(seat: int, slot: int) -> bool:
 
 ## The held card for two or more own cards. All named cards are shown to everybody. When they all
 ## have the same rank they go to the discard pile, the held card takes the first named slot and the
-## other named slots disappear. Otherwise they stay and the held card is added at the end of the row.
+## other named slots disappear. Otherwise they stay, face up from now on, and the held card is added
+## at the end of the row; a failed set of `penalty_from` cards or more also brings a penalty card
+## from the deck, face down and unseen, to the end of the row.
 func _swap_many(seat: int, named: Variant) -> bool:
 	if phase != Phase.PLAY or seat != current_seat or (step != Step.HOLD_DECK and step != Step.HOLD_DISCARD):
 		return _refuse("no card in hand to swap in")
@@ -291,12 +302,19 @@ func _swap_many(seat: int, named: Variant) -> bool:
 		happened.emit({"type": "set_matched", "seat": seat, "slots": slots.duplicate(), "slot": final_slot, "discarded": cards.duplicate(),
 				"from_discard": from_discard, "card": placed if from_discard else CardDeck.NO_CARD})
 	else:
+		for slot: int in slots:
+			_revealed[seat][slot] = 1
 		_slots[seat].append(placed)
 		_revealed[seat].append(1 if from_discard else 0)
 		_peeked[seat].append(0)
 		final_slot = _slots[seat].size() - 1
+		var penalty: bool = slots.size() >= int(config["penalty_from"]) and not _deck.is_empty()
+		if penalty:
+			_slots[seat].append(_pop(_deck))
+			_revealed[seat].append(0)
+			_peeked[seat].append(0)
 		happened.emit({"type": "set_failed", "seat": seat, "slots": slots.duplicate(), "slot": final_slot,
-				"from_discard": from_discard, "card": placed if from_discard else CardDeck.NO_CARD})
+				"from_discard": from_discard, "card": placed if from_discard else CardDeck.NO_CARD, "penalty": penalty})
 	secret.emit(seat, {"type": "placed", "seat": seat, "slot": final_slot, "card": placed})
 	_end_turn()
 	return true
@@ -329,6 +347,8 @@ func _power_peek(seat: int, target: int, slot: int) -> bool:
 		return _refuse("this power looks at somebody else's card")
 	if pending_power != CardDeck.Power.PEEK_OWN and pending_power != CardDeck.Power.PEEK_OTHER:
 		return _refuse("this power does not look at a card")
+	if _revealed[target][slot] == 1:
+		return _refuse("this card already lies face up")
 	happened.emit({"type": "power_peek", "seat": seat, "target": target, "slot": slot})
 	secret.emit(seat, {"type": "peek", "seat": seat, "owner": target, "slot": slot, "card": _slots[target][slot]})
 	_end_turn()
@@ -391,18 +411,29 @@ func _write_score(seat: int) -> bool:
 	if phase != Phase.SCORE:
 		return _refuse("no score to write down")
 	history.append(round_scores.duplicate())
+	var dropped: PackedInt32Array = PackedInt32Array()
 	for index: int in range(seat_count):
 		totals[index] += round_scores[index]
+		if totals[index] == int(config["drop_at"]) and _dropped[index] == 0:
+			totals[index] = int(config["drop_to"])
+			_dropped[index] = 1
+			dropped.append(index)
 	var lowest: int = totals[0]
 	var highest: int = totals[0]
 	for total: int in totals:
 		lowest = mini(lowest, total)
 		highest = maxi(highest, total)
-	happened.emit({"type": "score_written", "seat": seat, "scores": round_scores.duplicate(), "totals": totals.duplicate()})
+	happened.emit({"type": "score_written", "seat": seat, "scores": round_scores.duplicate(), "totals": totals.duplicate(),
+			"dropped": dropped})
 	if highest > int(config["end_score"]):
+		# The lowest total wins; among equal totals the lower score of the last round.
+		var best_last: int = -1
+		for index: int in range(seat_count):
+			if totals[index] == lowest and (best_last == -1 or round_scores[index] < best_last):
+				best_last = round_scores[index]
 		winners = PackedInt32Array()
 		for index: int in range(seat_count):
-			if totals[index] == lowest:
+			if totals[index] == lowest and round_scores[index] == best_last:
 				winners.append(index)
 		phase = Phase.GAME_OVER
 		happened.emit({"type": "game_over", "winners": winners.duplicate()})
@@ -420,9 +451,11 @@ func _collect(seat: int) -> bool:
 		history.clear()
 		winners = PackedInt32Array()
 		round_number = 1
+		_dropped.fill(0)
+		first_seat = (first_seat + 1) % seat_count
 	else:
 		round_number += 1
-	first_seat = (first_seat + 1) % seat_count
+		first_seat = _next_starter()
 	_gather()
 	happened.emit({"type": "collected", "seat": seat, "new_game": new_game})
 	return true
@@ -536,6 +569,31 @@ func _slot_ok(seat: int, slot: int) -> bool:
 	return slot >= 0 and slot < _slots[seat].size()
 
 
+## Who starts the next round: the seat with the lowest score of the round just written. Among equal
+## scores the first one in turn order after the seat that started this round.
+func _next_starter() -> int:
+	if history.is_empty():
+		return first_seat
+	var last: PackedInt32Array = history[history.size() - 1]
+	var lowest: int = last[0]
+	for score: int in last:
+		lowest = mini(lowest, score)
+	for step_on: int in range(1, seat_count + 1):
+		var seat: int = (first_seat + step_on) % seat_count
+		if last[seat] == lowest:
+			return seat
+	return first_seat
+
+
+## True for a row of exactly the storm hand.
+func _is_storm(row: PackedInt32Array) -> bool:
+	var ranks: PackedInt32Array = PackedInt32Array()
+	for card: int in row:
+		ranks.append(CardDeck.rank(card))
+	ranks.sort()
+	return ranks == STORM_HAND
+
+
 func _all_face_up() -> bool:
 	for other: int in range(seat_count):
 		if _revealed[other].count(0) > 0:
@@ -575,6 +633,8 @@ func _gather() -> void:
 	pending_power = CardDeck.Power.NONE
 	round_sums = PackedInt32Array()
 	round_scores = PackedInt32Array()
+	storm_seat = -1
+	deck_ran_out = false
 
 
 func _end_turn() -> void:
@@ -582,11 +642,12 @@ func _end_turn() -> void:
 	step = Step.CHOOSE
 	_turns_taken += 1
 	var next: int = (current_seat + 1) % seat_count
-	if caller != -1 and next == caller:
-		# Everybody else had one more turn after the call.
+	if _deck.is_empty() or (caller != -1 and next == caller):
+		# Everybody else had one more turn after the call, or the deck ran out in this turn.
+		deck_ran_out = _deck.is_empty()
 		current_seat = -1
 		phase = Phase.REVEAL
-		happened.emit({"type": "reveal_start"})
+		happened.emit({"type": "reveal_start", "deck_out": deck_ran_out})
 		# Cards taken from the discard pile already lie face up; with nothing left to turn over, score now.
 		if _all_face_up():
 			_score_round()
@@ -600,16 +661,25 @@ func _score_round() -> void:
 	for seat: int in range(seat_count):
 		var sum: int = 0
 		for card: int in _slots[seat]:
-			sum += CardDeck.value(card, int(config["red_king_value"]))
+			sum += CardDeck.value(card)
 		round_sums.append(sum)
+		if _is_storm(_slots[seat]):
+			storm_seat = seat
 	round_scores = round_sums.duplicate()
 	var penalised: int = -1
-	if caller != -1:
+	if storm_seat != -1:
+		# The storm hand: nothing for its seat, the same fixed score for everybody else, whoever called.
+		for seat: int in range(seat_count):
+			round_scores[seat] = 0 if seat == storm_seat else int(config["storm_others"])
+	elif caller != -1:
+		# The caller scores nothing with the lowest sum (alone or tied), and its sum plus the penalty otherwise.
 		for seat: int in range(seat_count):
 			if seat != caller and round_sums[seat] < round_sums[caller]:
 				penalised = caller
 		if penalised != -1:
 			round_scores[caller] += int(config["caller_penalty"])
+		else:
+			round_scores[caller] = 0
 	phase = Phase.SCORE
 	happened.emit({"type": "round_result", "sums": round_sums.duplicate(), "scores": round_scores.duplicate(),
-			"caller": caller, "penalised": penalised})
+			"caller": caller, "penalised": penalised, "storm": storm_seat})

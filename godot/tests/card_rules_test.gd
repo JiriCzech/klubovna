@@ -20,8 +20,11 @@ func _init() -> void:
 	_test_call_and_scoring()
 	_test_score_and_game_end()
 	_test_views_hide_cards()
-	_test_reshuffle()
+	_test_deck_runs_out()
 	_test_swap_many()
+	_test_failed_set_penalty()
+	_test_storm_hand()
+	_test_starter_and_totals()
 	_test_all_face_up_at_reveal()
 	_test_ai_sets()
 	var stats: Dictionary = _test_ai_games()
@@ -78,24 +81,30 @@ func _all_cards_once(rules: CardGameRules) -> bool:
 
 func _test_deck() -> void:
 	var deck: PackedInt32Array = CardDeck.full_deck()
-	_check(deck.size() == 54, "the deck has 54 cards")
+	_check(deck.size() == 52 and CardDeck.CARD_COUNT == 52, "the deck has 52 cards")
 	var total: int = 0
 	var powers: Dictionary[int, int] = {}
+	var of_rank: Dictionary[int, int] = {}
 	for card: int in deck:
 		total += CardDeck.value(card)
 		powers[CardDeck.power(card)] = int(powers.get(CardDeck.power(card), 0)) + 1
-	_check(total == 4 * 91, "card values add up to 364 (jokers 0)")
+		of_rank[CardDeck.rank(card)] = int(of_rank.get(CardDeck.rank(card), 0)) + 1
+	_check(total == 338, "card values add up to 338 (%d)" % total)
+	var four_each: bool = true
+	for number: int in range(1, 13):
+		four_each = four_each and int(of_rank.get(number, 0)) == 4
+	_check(four_each, "four cards of every number 1 to 12")
+	_check(int(of_rank.get(13, 0)) == 2 and int(of_rank.get(0, 0)) == 2, "two 13s and two 0s")
+	_check(is_equal_approx(CardDeck.AVERAGE_VALUE, 338.0 / 52.0), "the average of an unseen card fits the deck")
 	_check(powers[CardDeck.Power.PEEK_OWN] == 8 and powers[CardDeck.Power.PEEK_OTHER] == 8 and powers[CardDeck.Power.SWAP] == 8,
 			"8 cards of each power")
-	_check(CardDeck.value(12) == 13 and CardDeck.value(12, 0) == 0 and CardDeck.value(38, 0) == 13,
-			"red king house rule changes only red kings")
+	_check(CardDeck.value(12) == 13 and CardDeck.value(38) == 13 and CardDeck.value(52) == 0, "a card counts the number on it")
 	_check(CardDeck.rank(0) == 1 and CardDeck.rank(51) == 13 and CardDeck.rank(52) == 0 and CardDeck.is_joker(53), "ranks")
-	_check(CardDeck.is_red(0) and CardDeck.is_red(13) and not CardDeck.is_red(26) and not CardDeck.is_red(39), "suit colours")
 
 
 func _test_setup_and_peek() -> void:
 	var rules: CardGameRules = _new_game(4)
-	_check(rules.phase == CardGameRules.Phase.BOXED and rules.deck_count() == 54, "a new game starts boxed")
+	_check(rules.phase == CardGameRules.Phase.BOXED and rules.deck_count() == 52, "a new game starts boxed")
 	_check(not rules.request(0, {"cmd": "deal"}), "no dealing before shuffling")
 	_check(not rules.request(0, {"cmd": "draw"}), "no drawing before the round starts")
 	_check(not rules.request(7, {"cmd": "shuffle"}), "a seat that does not exist is refused")
@@ -107,7 +116,10 @@ func _test_setup_and_peek() -> void:
 		order.append(int(rules.next_deal_target()["seat"]))
 		rules.request(0, {"cmd": "deal"})
 	_check(order.size() == 16 and order[0] == 0 and order[1] == 1 and order[4] == 0 and order[15] == 3, "cards are dealt round the table")
-	_check(rules.phase == CardGameRules.Phase.PEEK and rules.deck_count() == 38, "after the deal 38 cards stay in the deck")
+	_check(rules.phase == CardGameRules.Phase.PEEK and rules.deck_count() == 35, "after the deal 35 cards stay in the deck")
+	var first: Array[Dictionary] = _events_of("first_discard")
+	_check(rules.discard_count() == 1 and first.size() == 1 and int(first[0]["card"]) == rules.discard_top(),
+			"the top card of the deck starts the discard pile, face up")
 	_check(_all_cards_once(rules), "all cards exist once after the deal")
 	_check(not rules.request(0, {"cmd": "draw"}), "no drawing while cards are being looked at")
 
@@ -130,7 +142,7 @@ func _test_turns() -> void:
 	_play_to_turns(rules)
 	_check(not rules.request(1, {"cmd": "draw"}), "a seat that is not on turn cannot draw")
 	_check(not rules.request(0, {"cmd": "swap", "slot": 0}), "nothing to swap before drawing")
-	_check(not rules.request(0, {"cmd": "take_discard"}), "the discard pile starts empty")
+	_check(rules.discard_count() == 1, "one card lies on the discard pile when the turns start")
 	var top: int = rules._deck[rules._deck.size() - 1]
 	_secrets.clear()
 	_check(rules.request(0, {"cmd": "draw"}), "draw from the deck")
@@ -197,6 +209,14 @@ func _test_powers() -> void:
 	_secrets.clear()
 	_check(rules.request(2, {"cmd": "power_swap", "slot": 0, "target": 0, "target_slot": 1}), "a jack swaps two cards")
 	_check(rules._slots[2][0] == theirs and rules._slots[0][1] == mine and _secrets.is_empty(), "the swap is blind")
+	# A card that lies face up cannot be looked at.
+	rules._revealed[0][2] = 1
+	_draw_and_discard(rules, 0, 19)                                         # a 7
+	_check(not rules.request(0, {"cmd": "power_peek", "target": 0, "slot": 2}), "a 7 cannot look at a card that lies face up")
+	_check(rules.request(0, {"cmd": "power_peek", "target": 0, "slot": 0}), "it looks at a face-down card instead")
+	rules._revealed[0][2] = 0
+	_draw_and_discard_plain(rules, 1)
+	_draw_and_discard_plain(rules, 2)
 	# Queen, power not used.
 	_draw_and_discard(rules, 0, 11)
 	_check(rules.request(0, {"cmd": "skip_power"}) and rules.current_seat == 1, "a power may be left unused")
@@ -288,8 +308,8 @@ func _test_call_and_scoring() -> void:
 			rules.request(seat, {"cmd": "reveal", "slot": slot})
 	_check(not rules.request(0, {"cmd": "reveal", "slot": 0}), "a card is turned over once")
 	_check(rules.phase == CardGameRules.Phase.SCORE and rules.revealed_card(1, 2) == 52, "all cards face up")
-	_check(rules.round_sums == PackedInt32Array([46, 2, 26]) and rules.round_scores == PackedInt32Array([46, 2, 26]),
-			"the caller with the lowest sum gets no penalty")
+	_check(rules.round_sums == PackedInt32Array([46, 2, 26]) and rules.round_scores == PackedInt32Array([46, 0, 26]),
+			"the caller with the lowest sum scores nothing (%s)" % str(rules.round_scores))
 
 	# The caller does not have the lowest sum: +10.
 	rules = _new_game(3)
@@ -303,14 +323,7 @@ func _test_call_and_scoring() -> void:
 	_play_to_turns(rules)
 	_set_hands(rules, [[0, 1, 2, 3], [13, 14, 15, 16]])       # 10 and 10
 	_play_round_with_call(rules, 0)
-	_check(rules.round_scores == PackedInt32Array([10, 10]), "a tie costs the caller nothing")
-
-	# House rule: red kings count 0.
-	rules = _new_game(2, 7, {"red_king_value": 0})
-	_play_to_turns(rules)
-	_set_hands(rules, [[12, 25, 38, 51], [0, 1, 2, 3]])       # kings: hearts, diamonds, spades, clubs
-	_play_round_with_call(rules, 1)
-	_check(rules.round_sums[0] == 26, "red kings count 0 with the house rule")
+	_check(rules.round_scores == PackedInt32Array([0, 10]), "a caller tied for the lowest sum scores nothing (%s)" % str(rules.round_scores))
 
 
 func _test_score_and_game_end() -> void:
@@ -320,17 +333,17 @@ func _test_score_and_game_end() -> void:
 	_play_round_with_call(rules, 1)
 	_check(not rules.request(0, {"cmd": "collect"}), "no collecting before the score is written")
 	_check(rules.request(1, {"cmd": "write_score"}), "write the score")
-	_check(rules.totals == PackedInt32Array([46, 2]) and rules.history.size() == 1 and rules.phase == CardGameRules.Phase.ROUND_DONE, "totals after round 1")
+	_check(rules.totals == PackedInt32Array([46, 0]) and rules.history.size() == 1 and rules.phase == CardGameRules.Phase.ROUND_DONE, "totals after round 1")
 	_check(not rules.request(1, {"cmd": "write_score"}), "the score is written once")
 	_check(rules.request(0, {"cmd": "collect"}), "collect the cards")
-	_check(rules.phase == CardGameRules.Phase.BOXED and rules.deck_count() == 54 and rules.round_number == 2 and rules.first_seat == 1,
-			"the next round starts with the next seat")
+	_check(rules.phase == CardGameRules.Phase.BOXED and rules.deck_count() == 52 and rules.round_number == 2 and rules.first_seat == 1,
+			"the next round is started by the seat with the lowest score")
 	_play_to_turns(rules)
 	_check(rules.current_seat == 1, "the new first seat is on turn")
 	_set_hands(rules, [[9, 10, 11, 12], [0, 13, 52, 53]])
 	_play_round_with_call(rules, 1)
 	rules.request(0, {"cmd": "write_score"})
-	_check(rules.totals == PackedInt32Array([92, 4]) and rules.phase == CardGameRules.Phase.GAME_OVER, "the game ends when a total passes the end score")
+	_check(rules.totals == PackedInt32Array([92, 0]) and rules.phase == CardGameRules.Phase.GAME_OVER, "the game ends when a total passes the end score")
 	_check(rules.winners == PackedInt32Array([1]), "the lowest total wins")
 	_check(rules.request(0, {"cmd": "collect"}) and rules.totals == PackedInt32Array([0, 0]) and rules.round_number == 1, "collecting after the end starts a new game")
 	# Exactly the end score does not end the game.
@@ -364,20 +377,40 @@ func _test_views_hide_cards() -> void:
 	_check(int(rules.view_for(2)["held"]) == rules._held, "a card taken from the discard pile is public")
 
 
-func _test_reshuffle() -> void:
+## The round ends at once after the turn in which the deck ran out: no new deck, no extra turns.
+func _test_deck_runs_out() -> void:
 	var rules: CardGameRules = _new_game(2)
 	_play_to_turns(rules)
 	var guard: int = 0
-	while rules.deck_count() > 0 and guard < 200:
+	while rules.deck_count() > 1 and guard < 200:
 		_draw_and_discard_plain(rules, rules.current_seat)
 		guard += 1
-	_check(rules.deck_count() == 0 and rules.discard_count() == 46, "the whole deck can be played through")
-	var top: int = rules.discard_top()
+	_check(rules.deck_count() == 1 and rules.phase == CardGameRules.Phase.PLAY, "the deck can be played down to its last card")
+	var last_seat: int = rules.current_seat
 	_public.clear()
-	_check(rules.request(rules.current_seat, {"cmd": "draw"}), "drawing from an empty deck reshuffles the discard pile")
-	_check(String(_public[0]["type"]) == "reshuffle" and rules.discard_top() == top and rules.discard_count() == 1 and rules.deck_count() == 44,
-			"the top discard stays, the rest becomes the deck")
-	_check(_all_cards_once(rules), "all cards exist once after the reshuffle")
+	_check(rules.request(last_seat, {"cmd": "draw"}) and rules.deck_count() == 0 and rules.phase == CardGameRules.Phase.PLAY,
+			"the last card can be drawn and the turn goes on")
+	rules.request(last_seat, {"cmd": "discard"})
+	if rules.step == CardGameRules.Step.POWER:
+		rules.request(last_seat, {"cmd": "skip_power"})
+	var ended: Array[Dictionary] = _events_of("reveal_start")
+	_check(rules.phase == CardGameRules.Phase.REVEAL and rules.current_seat == -1 and rules.deck_ran_out
+			and ended.size() == 1 and bool(ended[0]["deck_out"]), "the round ends at once after the turn that emptied the deck")
+	_check(rules.discard_count() == 44 and rules.deck_count() == 0 and _all_cards_once(rules), "the discard pile is not made into a new deck")
+	_check(not rules.request(1 - last_seat, {"cmd": "draw"}), "nobody plays after the deck ran out")
+	_reveal_all(rules)
+	_check(rules.phase == CardGameRules.Phase.SCORE and rules.caller == -1 and rules.round_scores == rules.round_sums,
+			"without a call every seat scores its sum")
+	# A call that the empty deck overtakes: the round ends before everybody had the extra turn.
+	rules = _new_game(3)
+	_play_to_turns(rules)
+	_set_hands(rules, [[9, 10, 11, 12], [0, 13, 52, 53], [4, 5, 6, 7]])     # 46, 2, 26
+	rules._deck.resize(1)
+	rules.request(0, {"cmd": "call"})
+	_draw_and_discard_plain(rules, 1)
+	_check(rules.phase == CardGameRules.Phase.REVEAL, "the empty deck ends a called round before the last seat plays")
+	_reveal_all(rules)
+	_check(rules.round_scores == PackedInt32Array([56, 2, 26]), "the caller is still scored as the caller (%s)" % str(rules.round_scores))
 
 
 func _events_of(kind: String) -> Array[Dictionary]:
@@ -423,13 +456,14 @@ func _test_swap_many() -> void:
 	_check(_events_of("set_failed").size() == 1 and _events_of("set_matched").is_empty() and _events_of("set_shown").size() == 1,
 			"unequal cards are no match, but they were shown")
 	_check(_row(rules, 1) == [4, 5, 6, 7, 12], "the named cards stay and the held card is added at the end")
-	_check(not rules.is_revealed(1, 0) and not rules.is_revealed(1, 1), "the named cards go back face down")
+	_check(rules.is_revealed(1, 0) and rules.is_revealed(1, 1) and not rules.is_revealed(1, 2), "the named cards stay face up, the others face down")
+	_check(not bool(_events_of("set_failed")[0]["penalty"]), "two wrong cards cost no penalty card")
 	_check(rules.current_seat == 2 and rules.step == CardGameRules.Step.CHOOSE and rules.pending_power == CardDeck.Power.NONE,
 			"a failed set ends the turn, no power")
 	var everybody_sees: bool = true
 	for seat: int in range(3):
 		var row: Array = rules.view_for(seat)["table"][1]
-		everybody_sees = everybody_sees and row.size() == 5 and int(row[4]) == 12 and int(row[0]) == CardDeck.NO_CARD
+		everybody_sees = everybody_sees and row.size() == 5 and int(row[4]) == 12 and int(row[0]) == 4 and int(row[2]) == CardDeck.NO_CARD
 	_check(rules.is_revealed(1, 4) and everybody_sees, "a card from the discard pile lies face up in every seat's view")
 
 	# 3. A whole row of equal cards: the row ends with one card, never fewer.
@@ -477,6 +511,127 @@ func _test_swap_many() -> void:
 	_play_to_turns(rules)
 	_check(rules.row_size(0) == 4 and rules.row_size(1) == 4 and rules.row_size(2) == 4 and not rules.is_revealed(0, 0),
 			"the next round starts with full face-down rows")
+
+
+## A failed set of three or more cards: the cards stay face up, the new card and a penalty card join the row.
+func _test_failed_set_penalty() -> void:
+	var rules: CardGameRules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[0, 1, 2, 3], [4, 5, 6, 7]])
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 8)       # a 9
+	rules.request(0, {"cmd": "draw"})
+	var deck_before: int = rules.deck_count()
+	var next_card: int = rules._deck[rules._deck.size() - 1]
+	_public.clear()
+	_secrets.clear()
+	_check(rules.request(0, {"cmd": "swap_many", "slots": [0, 1, 2]}), "three unequal cards may be named")
+	var failed: Array[Dictionary] = _events_of("set_failed")
+	_check(failed.size() == 1 and bool(failed[0]["penalty"]) and int(failed[0]["slot"]) == 4, "a failed set of three brings a penalty card")
+	_check(_row(rules, 0) == [0, 1, 2, 3, 8, next_card] and rules.deck_count() == deck_before - 1,
+			"the new card and then the penalty card lie at the end of the row")
+	_check(rules.is_revealed(0, 0) and rules.is_revealed(0, 1) and rules.is_revealed(0, 2) and not rules.is_revealed(0, 3)
+			and not rules.is_revealed(0, 4) and not rules.is_revealed(0, 5), "the three named cards lie face up, the new cards face down")
+	var told_penalty: bool = false
+	for told: Dictionary in _secrets:
+		told_penalty = told_penalty or int(told["event"].get("card", -1)) == next_card
+	_check(not told_penalty and JSON.stringify(_public).find("\"card\":%d" % next_card) == -1, "nobody is told the penalty card")
+	_check(rules.current_seat == 1 and _all_cards_once(rules), "the turn passes on and no card is lost")
+	# An NPC that watched knows the row is two cards longer and knows nothing about the last one.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[0, 1, 2, 3], [4, 5, 6, 7]])
+	var watcher: CardGameAI = CardGameAI.new(1, 2, 3, {}, rules.config)
+	rules.happened.connect(watcher.observe)
+	rules.request(0, {"cmd": "draw"})
+	rules.request(0, {"cmd": "swap_many", "slots": [0, 1, 2]})
+	_check(watcher.known_row_size(0) == 6 and watcher.believed(0, 0) == 0 and watcher.believed(0, 5) == CardDeck.NO_CARD,
+			"a watching NPC follows the longer row")
+
+
+## Exactly two 12s and two 13s: nothing for that seat, 50 for everybody else, whoever called.
+func _test_storm_hand() -> void:
+	var storm: Array = [11, 24, 12, 38]          # 12, 12, 13, 13
+	var rules: CardGameRules = _new_game(3)
+	_play_to_turns(rules)
+	_set_hands(rules, [storm, [0, 13, 52, 53], [4, 5, 6, 7]])
+	_play_round_with_call(rules, 0)
+	_check(rules.round_sums == PackedInt32Array([50, 2, 26]) and rules.round_scores == PackedInt32Array([0, 50, 50]) and rules.storm_seat == 0,
+			"the storm hand called by its own seat: 0 and 50 for the others (%s)" % str(rules.round_scores))
+	var result: Array[Dictionary] = _events_of("round_result")
+	_check(result.size() == 1 and int(result[0]["storm"]) == 0 and int(result[0]["penalised"]) == -1, "the round result names the storm seat")
+	rules = _new_game(3)
+	_play_to_turns(rules)
+	_set_hands(rules, [storm, [0, 13, 52, 53], [4, 5, 6, 7]])
+	_play_round_with_call(rules, 1)
+	_check(rules.round_scores == PackedInt32Array([0, 50, 50]), "the storm hand beats a caller with the lowest sum (%s)" % str(rules.round_scores))
+	# One card more or one card fewer is no storm hand.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [storm, [0, 13, 52, 53]])
+	rules._slots[0].append(1)
+	rules._revealed[0].append(0)
+	rules._peeked[0].append(0)
+	rules._deck.remove_at(rules._deck.find(1))
+	_play_round_with_call(rules, 1)
+	_check(rules.storm_seat == -1 and rules.round_scores == PackedInt32Array([52, 0]), "five cards are no storm hand (%s)" % str(rules.round_scores))
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[11, 24, 12, 37], [0, 13, 52, 53]])      # 12, 12, 13, 12
+	_play_round_with_call(rules, 1)
+	_check(rules.storm_seat == -1 and rules.round_scores == PackedInt32Array([49, 0]), "three 12s and a 13 are no storm hand (%s)" % str(rules.round_scores))
+
+
+## Who starts the next round, the drop from 100 to 50, and a tie at the end of the game.
+func _test_starter_and_totals() -> void:
+	# Lowest score starts. Seats 1 and 2 tie for the lowest: the first of them after the old starter.
+	var rules: CardGameRules = _new_game(3)
+	_play_to_turns(rules)
+	_set_hands(rules, [[9, 10, 11, 12], [0, 13, 1, 14], [26, 39, 27, 40]])     # 46, 6, 6
+	_play_round_with_call(rules, 0)
+	rules.request(0, {"cmd": "write_score"})
+	rules.request(0, {"cmd": "collect"})
+	_check(rules.history[0] == PackedInt32Array([56, 6, 6]) and rules.first_seat == 1, "a tie for the lowest score: the nearer seat after the old starter starts")
+	# Round 2 was started by seat 1. Seats 1 and 0 tie for the lowest: seat 0 comes first after seat 1 (1 → 2 → 0).
+	_play_to_turns(rules)
+	_set_hands(rules, [[0, 13, 1, 14], [26, 39, 27, 40], [9, 10, 11, 12]])     # 6, 6, 46
+	_play_round_with_call(rules, 2)
+	rules.request(0, {"cmd": "write_score"})
+	rules.request(0, {"cmd": "collect"})
+	_check(rules.first_seat == 0, "the old starter comes last among equal scores (first seat %d)" % rules.first_seat)
+
+	# Exactly 100 drops to 50, once per seat in a game.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[9, 10, 11, 12], [0, 13, 52, 53]])      # 46 and 2
+	rules.totals = PackedInt32Array([54, 30])
+	_play_round_with_call(rules, 1)
+	_public.clear()
+	rules.request(0, {"cmd": "write_score"})
+	var written: Array[Dictionary] = _events_of("score_written")
+	_check(rules.totals == PackedInt32Array([50, 30]) and rules.phase == CardGameRules.Phase.ROUND_DONE
+			and written.size() == 1 and written[0]["dropped"] == PackedInt32Array([0]), "a total of exactly 100 drops to 50 (%s)" % str(rules.totals))
+	rules.request(0, {"cmd": "collect"})
+	_play_to_turns(rules)
+	_set_hands(rules, [[9, 10, 11, 12], [0, 13, 52, 53]])
+	rules.totals = PackedInt32Array([54, 30])
+	_play_round_with_call(rules, 1)
+	rules.request(0, {"cmd": "write_score"})
+	_check(rules.totals == PackedInt32Array([100, 30]) and rules.phase == CardGameRules.Phase.ROUND_DONE,
+			"the second time the total stays at 100, and 100 does not end the game (%s)" % str(rules.totals))
+
+	# Equal totals at the end: the lower score of the last round wins.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[4, 5, 6, 7], [9, 10, 11, 12]])         # 26 and 46; seat 1 calls and pays 10
+	rules.totals = PackedInt32Array([90, 60])
+	_play_round_with_call(rules, 1)
+	rules.request(0, {"cmd": "write_score"})
+	_check(rules.totals == PackedInt32Array([116, 116]) and rules.phase == CardGameRules.Phase.GAME_OVER and rules.winners == PackedInt32Array([0]),
+			"equal totals: the lower score of the last round wins (%s)" % str(rules.winners))
+	rules.request(0, {"cmd": "collect"})
+	rules._dropped.fill(1)
+	rules.request(0, {"cmd": "shuffle"})
+	_check(rules.totals == PackedInt32Array([0, 0]), "a new game starts from nothing")
 
 
 func _test_all_face_up_at_reveal() -> void:

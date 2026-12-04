@@ -47,36 +47,43 @@ const POWER_WORDS: Dictionary[CardDeck.Power, String] = {
 const DEAL_SEC: float = 0.24
 const MOVE_SEC: float = 0.42
 const SHOW_SEC: float = 1.7
+const LOOK_SPREAD: float = 1.18         # own cards lifted to the eyes stand this much wider apart than in the row
 const BOX_REACH: float = 0.72           # the box counts as "on the table" within this radius
 
 const INK: Color = Color(0.13, 0.16, 0.20)
-const PAPER: Color = Color(0.96, 0.93, 0.85)        # score pad and rules sheet
+const PAPER: Color = Color(0.66, 0.635, 0.575)      # score pad and rules sheet (dimmed: the lamp hangs right above them)
 const WINNER: Color = Color(0.76, 0.15, 0.13)
 const HILITE: Color = Color(1.0, 0.78, 0.25)
 const SELECTED: Color = Color(0.45, 0.85, 1.0)
 
 const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých karet.
 
-Hodnoty: každá karta platí číslo, které na ní je (1 až 13). Duha je 0.
+Karty: 52 kusů. Každá platí číslo, které na ní je. Čísla 1 až 12 jsou čtyřikrát, 13 dvakrát a duha (0) dvakrát.
 
-Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je.
+Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je. Vrchní karta balíčku se otočí a začne odhoz.
 
 Tah, vyber jedno:
-  •  Lízni z balíčku. Kartu vyměň za jednu svou, nebo ji odhoď.
+  •  Lízni z balíčku. Kartu vyměň za jednu svou (leží pak lícem dolů), nebo ji odhoď.
   •  Vezmi vrchní kartu z odhozu a vyměň ji za jednu svou. Ta pak leží lícem nahoru.
   •  Zazvoň. Ostatní odehrají ještě jeden tah a karty se otočí.
 
 Víc za jednu: kartu z ruky můžeš dát i za dvě nebo víc svých karet. Všechny se otočí.
   •  Jsou stejné (třeba dvě sedmičky): jdou do odhozu, tvoje řada se zkrátí.
-  •  Nejsou stejné: zůstanou ležet a karta z ruky se přidá do řady navíc.
+  •  Nejsou stejné: zůstanou ležet lícem nahoru a karta z ruky se přidá na konec řady. Za tři a víc špatných karet dostaneš navíc trestnou kartu z balíčku, naslepo.
 
 Síla karty platí, jen když ji lízneš a hned odhodíš:
-  •  7 a 8, KUK: podívej se na jednu svou kartu.
-  •  9 a 10, ŠPEH: podívej se na jednu cizí kartu.
+  •  7 a 8, KUK: podívej se na jednu svou kartu, která leží lícem dolů.
+  •  9 a 10, ŠPEH: podívej se na jednu cizí kartu, která leží lícem dolů.
   •  11 a 12, VÝMĚNA: vyměň naslepo jednu svou kartu za cizí.
 
-Konec kola: kdo zvonil a nemá nejnižší součet, připíše si 10 navíc.
-Hraje se, dokud někdo nepřekročí 100. Vyhrává nejnižší součet."""
+Konec kola: jeden tah po zazvonění, nebo hned po tahu, ve kterém došel balíček.
+  •  Kdo zvonil a má nejnižší součet (i společně s někým), píše si 0.
+  •  Kdo zvonil a někdo má méně, píše si svůj součet a 10 navíc.
+  •  Bouřka: kdo má na konci kola přesně dvě 12 a dvě 13, píše si 0 a všichni ostatní 50.
+Další kolo začíná ten, kdo si v tomhle zapsal nejméně.
+
+Konec hry: jakmile někdo překročí 100. Vyhrává nejnižší součet; při shodě ten, kdo měl méně v posledním kole.
+Kdo má přesně 100, spadne na 50. Jen jednou za hru."""
 
 const NPC_PROFILES: Array[Dictionary] = [
 	{"call_at": 5, "max_unknown": 0, "take_below": 3, "min_gain": 2.0, "forget": 0.05, "patience": 5},
@@ -117,6 +124,7 @@ var _box: PropBody = null
 var _hover: Dictionary = {}
 var _selected_slot: int = -1
 var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
+var _dropped: PackedInt32Array = PackedInt32Array()     # seats whose total just dropped from 100 to 50
 var _mark_frames: Array[MeshInstance3D] = []    # frame 0 is `_select_frame`; more are made when needed
 var _npc_cooldown: float = 0.0
 var _moods: Dictionary[int, float] = {}     # seat -> seconds until the face relaxes
@@ -208,7 +216,7 @@ static func zoom_aim(center: Vector3, dir: Vector3, amount: float, point: Vector
 	var wanted: Vector3 = (point - _zoom_eye(center, dir, amount, lean)).normalized()
 	# Turn the view until its pointer ray is the wanted direction. A few rounds are enough.
 	var forward: Vector3 = wanted
-	for round: int in range(8):
+	for _pass: int in range(8):
 		forward = (Quaternion(_zoom_basis(dir, forward) * ray, wanted) * forward).normalized()
 	var rest: Vector2 = _angles(-focus_view(center, dir).basis.z)
 	var angles: Vector2 = _angles(forward)
@@ -412,12 +420,14 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 			match rules.pending_power:
 				CardDeck.Power.PEEK_OWN:
 					for slot: int in range(rules.row_size(me)):
-						out.append(_slot_target(me, slot, "Podívat se", {"cmd": "power_peek", "target": me, "slot": slot}))
+						if not rules.is_revealed(me, slot):
+							out.append(_slot_target(me, slot, "Podívat se", {"cmd": "power_peek", "target": me, "slot": slot}))
 				CardDeck.Power.PEEK_OTHER:
 					for other: int in range(_seats.size()):
 						if other != me:
 							for slot: int in range(rules.row_size(other)):
-								out.append(_slot_target(other, slot, "Podívat se", {"cmd": "power_peek", "target": other, "slot": slot}))
+								if not rules.is_revealed(other, slot):
+									out.append(_slot_target(other, slot, "Podívat se", {"cmd": "power_peek", "target": other, "slot": slot}))
 				CardDeck.Power.SWAP:
 					for slot: int in range(rules.row_size(me)):
 						var choice: Dictionary = _slot_target(me, slot, "Vybrat svou kartu", {})
@@ -586,6 +596,8 @@ func status_text() -> String:
 				return "Hraje %s" % seat_name(rules.current_seat)
 			match rules.step:
 				CardGameRules.Step.CHOOSE:
+					if rules.deck_count() == 1:
+						return "V balíčku je poslední karta: kdo ji lízne, ukončí kolo"
 					return "Jsi na tahu" if rules.caller == -1 else "Tvůj poslední tah"
 				CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
 					if _marked.size() == 1:
@@ -611,11 +623,19 @@ func status_text() -> String:
 						CardDeck.Power.SWAP:
 							return "VÝMĚNA: vyměň svou kartu za cizí"
 		CardGameRules.Phase.REVEAL:
-			return "Otoč své karty" if me >= 0 and not targets().filter(func(t: Dictionary) -> bool: return String(t["kind"]) == "slot").is_empty() \
-					else "Ostatní otáčejí karty"
+			var mine_left: bool = me >= 0 and not targets().filter(func(t: Dictionary) -> bool: return String(t["kind"]) == "slot").is_empty()
+			var why: String = "Balíček došel, kolo končí. " if rules.deck_ran_out else ""
+			return why + ("Otoč své karty" if mine_left else "Ostatní otáčejí karty")
 		CardGameRules.Phase.SCORE:
+			if rules.storm_seat != -1:
+				return "Bouřka! %s: 0, ostatní 50. Zapiš skóre do bloku" % seat_name(rules.storm_seat)
 			return "Zapiš skóre do bloku"
 		CardGameRules.Phase.ROUND_DONE:
+			if not _dropped.is_empty():
+				var lucky_names: PackedStringArray = PackedStringArray()
+				for lucky: int in _dropped:
+					lucky_names.append(seat_name(lucky))
+				return "Přesně 100: %s padá na 50. Seber karty na další kolo" % " a ".join(lucky_names)
 			return "Seber karty na další kolo"
 		CardGameRules.Phase.GAME_OVER:
 			var names: PackedStringArray = PackedStringArray()
@@ -699,6 +719,14 @@ func _on_event(event: Dictionary) -> void:
 			_fly(card, _slot_xform(seat, slot, false), DEAL_SEC, 0.05)
 			_reach(int(event["dealer"]), _pile_pos(true))
 			_busy(DEAL_SEC)
+		"first_discard":
+			# The dealer turns the top card of the deck over next to it.
+			var first: MeshInstance3D = _new_card(int(event["card"]))
+			first.global_transform = _deck_top.global_transform
+			_set_pile(_deck_stack, _deck_top, rules.deck_count(), true)
+			_fly(first, _pile_top_xform(false), MOVE_SEC, 0.07, _landed_on_discard.bind(first))
+			_reach(int(event["dealer"]), _pile_pos(true))
+			_busy(MOVE_SEC + 0.3)
 		"peek":
 			_show_slot(int(event["seat"]), int(event["slot"]), int(event["seat"]))
 			_busy(0.5)
@@ -803,12 +831,18 @@ func _on_event(event: Dictionary) -> void:
 			_set_face(set_seat, CharacterRig.ExpressionState.SMILE, 2.0)
 			_busy(wait + MOVE_SEC + 0.4)
 		"set_failed":
-			# Not equal: the named cards go back, the held card joins the end of the row.
+			# Not equal: the named cards go back and stay face up, the held card joins the end of the row,
+			# and after three or more wrong cards a penalty card comes from the deck.
 			var grown_seat: int = event["seat"]
 			var extra: MeshInstance3D = _held
 			_held = null
 			extra.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
 			(_cards[grown_seat] as Array).append(extra)
+			if bool(event.get("penalty", false)):
+				var penalty: MeshInstance3D = _new_card(CardArt.BLANK)
+				penalty.global_transform = _deck_top.global_transform
+				(_cards[grown_seat] as Array).append(penalty)
+				_refresh_piles()
 			var pause: float = SHOW_SEC * 0.7
 			_relayout_row(grown_seat, pause)
 			_set_face(grown_seat, CharacterRig.ExpressionState.SHOCK, 2.0)
@@ -833,12 +867,18 @@ func _on_event(event: Dictionary) -> void:
 			var lowest: int = sums[0]
 			for sum: int in sums:
 				lowest = mini(lowest, sum)
+			var storm: int = int(event.get("storm", -1))
 			for seat_index: int in range(sums.size()):
-				if seat_index == int(event["penalised"]):
+				if storm != -1:
+					_set_face(seat_index, CharacterRig.ExpressionState.SMILE if seat_index == storm else CharacterRig.ExpressionState.SHOCK, 3.5)
+				elif seat_index == int(event["penalised"]):
 					_set_face(seat_index, CharacterRig.ExpressionState.SHOCK, 3.5)
 				elif sums[seat_index] == lowest:
 					_set_face(seat_index, CharacterRig.ExpressionState.SMILE, 3.5)
 		"score_written":
+			_dropped = event.get("dropped", PackedInt32Array())
+			for lucky: int in _dropped:
+				_set_face(lucky, CharacterRig.ExpressionState.SMILE, 3.5)
 			_update_pad()
 			_wiggle(_pad)
 			_reach(int(event["seat"]), _pad.global_position)
@@ -847,6 +887,7 @@ func _on_event(event: Dictionary) -> void:
 				_set_face(winner, CharacterRig.ExpressionState.SMILE, 8.0)
 			_update_pad()
 		"collected":
+			_dropped = PackedInt32Array()
 			for row: Array in _cards:
 				for slot_index: int in range(row.size()):
 					var gathered: MeshInstance3D = row[slot_index]
@@ -859,9 +900,6 @@ func _on_event(event: Dictionary) -> void:
 			_reach(int(event["seat"]), _pile_pos(true))
 			_refresh_piles()
 			_update_pad()
-		"reshuffle":
-			_refresh_piles()
-			_wiggle(_deck_stack)
 
 
 func _on_secret(seat: int, event: Dictionary) -> void:
@@ -886,7 +924,7 @@ func _on_secret(seat: int, event: Dictionary) -> void:
 func _tell(seat: int, card: int) -> void:
 	if _rng.randf() > 0.6:
 		return
-	var value: int = CardDeck.value(card, int(rules.config["red_king_value"]))
+	var value: int = CardDeck.value(card)
 	if value <= 2:
 		_set_face(seat, CharacterRig.ExpressionState.SMILE, 1.6)
 	elif value >= 11:
@@ -906,7 +944,12 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var home: Transform3D = _row_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
-		shown = _facing(_before_eyes(0.37, -0.03, -0.01), _view.origin)
+		# An own card rises above its place in the row, so two cards looked at one after the other
+		# stand side by side. Somebody else's card comes to the middle.
+		var side: float = -0.03
+		if seat == local_seat:
+			side = (_slot_pos(seat, slot) - _center).dot(_right_of(_local_dir)) * LOOK_SPREAD
+		shown = _facing(_before_eyes(0.37, side, -0.01), _view.origin)
 	else:
 		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.12, _seats[viewer]["eye"])
 	_look_at(_slot_pos(seat, slot))
@@ -1383,5 +1426,7 @@ func _update_pad() -> void:
 		for row: int in range(rows.size()):
 			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.058 + float(row) * 0.025), 42, INK)
 		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.098), 54, WINNER if won else INK)
+		if _dropped.has(seat):
+			_text(_pad_labels, "ze 100", Vector3(x, y, 0.060), 32, WINNER)
 	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.074))
 	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.076))

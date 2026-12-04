@@ -258,14 +258,15 @@ def _build_top_body(
         bicep_station = (s_bicep_end, bicep_ry, bicep_rd, 0.008, 0.0, 0.08)
         if shape.short_sleeve:
             # Hem band, its edge, then back inside to a cap that closes the empty sleeve behind the opening.
-            # The arm skin shows from the ring at s = 0.10 on; the cap at s = 0.118 hides where it starts.
+            # The arm skin starts at s = 0.138 (`ARM_MID_FROM_S`); the cap at s = 0.150, just inside the mouth,
+            # hides where it starts and keeps the inside of the sleeve in the shirt's colour.
             sleeve_stations = [
                 armpit_station,
                 bicep_station,
                 (0.143, bicep_ry, bicep_rd, 0.009, 0.0, 0.10),
                 (0.158, bicep_ry + 0.001, bicep_rd + 0.001, 0.009, 0.0, 0.12),
                 (0.155, bicep_ry - 0.007, bicep_rd - 0.007, 0.009, 0.0, 0.12),
-                (0.126, bicep_ry - 0.010, bicep_rd - 0.010, 0.008, 0.0, 0.09),
+                (0.150, bicep_ry - 0.012, bicep_rd - 0.012, 0.009, 0.0, 0.11),
             ]
             station_mats = [shape.sleeve_mat] * 3 + [shape.cuff_mat] * 2 + [shape.sleeve_mat]
             cap_half = (0.5 * bicep_ry, 0.5 * bicep_rd)
