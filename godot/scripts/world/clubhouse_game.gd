@@ -1731,8 +1731,8 @@ func _play_cards() -> Dictionary:
 		problems.append("the game could not be packed away")
 	await _seconds(0.8)
 	await _shot("e_box_packed", true)
-	var look: CardBox = _card_table._box_look
-	if look != null and (not look.lid.transform.is_equal_approx(look.lid_closed()) or look.global_basis.z.dot(Vector3.UP) < 0.95):
+	var packed_box: CardBox = _card_table._box_look
+	if packed_box != null and (not packed_box.lid.transform.is_equal_approx(packed_box.lid_closed()) or packed_box.global_basis.z.dot(Vector3.UP) < 0.95):
 		problems.append("after packing the box is not closed and lying cover up")
 	return out
 
