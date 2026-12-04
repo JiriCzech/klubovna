@@ -234,6 +234,18 @@ func enter_focus(view: Transform3D, fov: float = 64.0, seconds: float = 0.45) ->
 	_blend_focus(view, fov, seconds, Callable())
 
 
+## While in focus mode: goes on to another fixed place.
+func refocus(view: Transform3D, fov: float, seconds: float = 0.3) -> void:
+	if _focused:
+		_blend_focus(view, fov, seconds, Callable())
+
+
+## While in focus mode: moves the view a little (a lean), without a blend. Ignored while a blend runs.
+func nudge_focus(view: Transform3D) -> void:
+	if _focused and (_focus_tween == null or not _focus_tween.is_running()):
+		_camera_focus.global_transform = view
+
+
 ## Back to the participant's own eyes.
 func leave_focus(seconds: float = 0.35) -> void:
 	if not _focused:

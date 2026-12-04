@@ -14,13 +14,22 @@ signal open_requested
 signal pack_requested
 signal rules_sheet_requested
 
+## How the local player looks at the table while playing.
+enum FocusStyle {
+	WIDE,       ## from above the own seat: the whole table and the friends' faces, small cards
+	CLOSE,      ## closer and steeper: big cards, the friends' faces are out of view
+	LEAN,       ## in between; the view leans towards whatever the pointer is on
+}
+static var focus_style: FocusStyle = FocusStyle.WIDE
+
 const ROW_RADIUS: float = 0.43          # own cards: distance of the row from the table centre
 const SLOT_STEP: float = 0.074
 const ROW_SPAN: float = 0.37            # longest distance between the first and the last card centre of a row
-const OVERLAP_LIFT: float = 0.0004      # cards of a squeezed row overlap; each one lies a little higher
+const OVERLAP_LIFT: float = 0.0009      # cards of a squeezed row overlap; each one lies a little higher
 const PILE_OFFSET: float = 0.052        # deck and discard pile: left and right of the centre
 const CARD_STEP: float = 0.0003         # height one card adds to a pile
-const SURFACE_GAP: float = 0.0012
+const SURFACE_GAP: float = 0.0008       # middle of a lying card above the table (half its thickness, its bow, a little air)
+const LEAN_DEPTH: float = 0.26          # FocusStyle.LEAN: how far the view moves towards what the pointer is on
 const DEAL_SEC: float = 0.24
 const MOVE_SEC: float = 0.42
 const SHOW_SEC: float = 1.7
@@ -76,7 +85,6 @@ var _seats: Array[Dictionary] = []          # rules seat -> {name, dir, eye, rig
 var _ready_to_play: bool = false
 ## The edition whose cards lie on the table.
 var edition: CardEdition = null
-var _material: Material = null
 var _cards: Array = []                      # [seat][slot] -> MeshInstance3D
 var _held: MeshInstance3D = null
 var _deck_stack: MeshInstance3D = null
@@ -110,9 +118,9 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	_center = center
 	edition = card_edition
 	_rng.randomize()
-	_material = CardArt.card_material(edition)
-	_deck_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), edition.card_color, 0.8)
-	_discard_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), edition.card_color, 0.8)
+	CardArt.use(edition)
+	_deck_stack = _make_pile()
+	_discard_stack = _make_pile()
 	_deck_top = _new_card(CardArt.BLANK)
 	_discard_top = _new_card(CardArt.BLANK)
 	_frame = _make_frame(HILITE)
@@ -149,10 +157,40 @@ func box_on_table() -> bool:
 			and _box.linear_velocity.length() < 0.15
 
 
-## Where a seat looks from when it concentrates on the table (the focus view of the local player).
+## Where a seat looks from when it concentrates on the table (the focus view of the local player),
+## in the current `focus_style`.
 static func focus_view(center: Vector3, dir: Vector3) -> Transform3D:
 	var eye: Vector3 = center + dir * 0.88 + Vector3.UP * 0.74
-	return Transform3D(Basis.IDENTITY, eye).looking_at(center - dir * 0.06, Vector3.UP)
+	var aim: Vector3 = center - dir * 0.06
+	match focus_style:
+		FocusStyle.CLOSE:
+			eye = center + dir * 0.70 + Vector3.UP * 0.58
+			aim = center + dir * 0.12
+		FocusStyle.LEAN:
+			eye = center + dir * 0.80 + Vector3.UP * 0.66
+			aim = center + dir * 0.02
+	return Transform3D(Basis.IDENTITY, eye).looking_at(aim, Vector3.UP)
+
+
+## Field of view that goes with `focus_view()`.
+static func focus_fov() -> float:
+	match focus_style:
+		FocusStyle.CLOSE:
+			return 56.0
+		FocusStyle.LEAN:
+			return 60.0
+	return 64.0
+
+
+## Tells the table where the local player looks from right now (the view may lean). What the player
+## holds up in front of the eyes stays in front of them.
+func set_view(view: Transform3D) -> void:
+	_view = view
+	if _held == null or rules == null or local_seat < 0 or rules.current_seat != local_seat:
+		return
+	var running: Tween = _held.get_meta(&"tween") if _held.has_meta(&"tween") else null
+	if running == null or not running.is_running():
+		_held.global_transform = _hold_xform(local_seat)
 
 
 ## Lays the game out. `seats` in playing order: {name, dir (from the table centre to the seat),
@@ -800,6 +838,7 @@ func _set_pile(stack: MeshInstance3D, top: MeshInstance3D, count: int, is_deck: 
 	var height: float = maxf(float(count - 1) * CARD_STEP, 0.0001)
 	var base: Vector3 = _pile_pos(is_deck)
 	stack.global_transform = _flat(base + Vector3.UP * (height * 0.5), -_local_dir, true).scaled_local(Vector3(1.0, height, 1.0))
+	stack.set_instance_shader_parameter(&"cards", float(count))
 	top.global_transform = _flat(base + Vector3.UP * (height + SURFACE_GAP), -_local_dir, not is_deck)
 
 
@@ -1007,10 +1046,18 @@ func _show_pieces(shown: bool) -> void:
 func _new_card(face: int) -> MeshInstance3D:
 	var card: MeshInstance3D = MeshInstance3D.new()
 	card.mesh = CardArt.card_mesh(face)
-	card.material_override = _material
 	card.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
 	add_child(card)
 	return card
+
+
+## The side of a pile of cards; `_set_pile()` scales it to the pile's height.
+func _make_pile() -> MeshInstance3D:
+	var pile: MeshInstance3D = MeshInstance3D.new()
+	pile.mesh = CardArt.pile_mesh()
+	pile.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	add_child(pile)
+	return pile
 
 
 func _make_box(size: Vector3, color: Color, roughness: float, parent: Node3D = null, at: Vector3 = Vector3.ZERO) -> MeshInstance3D:

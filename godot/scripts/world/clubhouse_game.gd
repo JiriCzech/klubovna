@@ -56,6 +56,8 @@ var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
 var _rules_panel: Control = null
 var _repeat_left: float = 0.0
+var _focus_base: Transform3D = Transform3D.IDENTITY     # the focus view at rest (before any lean)
+var _lean: float = 0.0                                  # 0..1, how far the view leans towards the pointer
 var _pick_misses: int = 0
 ## Autotest only: lets real input events through and counts the mouse events that arrive.
 var _probe_input: bool = false
@@ -431,6 +433,7 @@ func _process(delta: float) -> void:
 		_card_table.tick(delta)
 		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible:
 			_update_table_hover()
+			_update_lean(delta)
 			if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and bool(_card_table.hovered().get("repeat", false)):
 				_repeat_left -= delta
 				if _repeat_left <= 0.0:
@@ -472,7 +475,9 @@ func _enter_focus() -> void:
 	var seat_id: String = _state.seat_of(_player.participant_id)
 	if seat_id.is_empty():
 		return
-	_player.enter_focus(CardTable.focus_view(_room.table_center(), _seat_dir(seat_id)))
+	_focus_base = CardTable.focus_view(_room.table_center(), _seat_dir(seat_id))
+	_lean = 0.0
+	_player.enter_focus(_focus_base, CardTable.focus_fov())
 	_crosshair.visible = false
 	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
 	if _autotest_dir.is_empty():
@@ -494,6 +499,23 @@ func _update_table_hover() -> void:
 	var camera: Camera3D = _player.active_camera()
 	var point: Vector2 = _container.get_local_mouse_position()
 	_card_table.hover_ray(camera.project_ray_origin(point), camera.project_ray_normal(point))
+
+
+## FocusStyle.LEAN: the view moves along the pointer's ray towards what the pointer is on, so that
+## thing stays under the pointer while it grows.
+func _update_lean(delta: float) -> void:
+	if CardTable.focus_style != CardTable.FocusStyle.LEAN:
+		return
+	_lean = move_toward(_lean, 0.0 if _card_table.hovered().is_empty() else 1.0, delta * 3.5)
+	_apply_lean(_container.get_local_mouse_position())
+
+
+func _apply_lean(point: Vector2) -> void:
+	var camera: Camera3D = _player.active_camera()
+	var view: Transform3D = _focus_base
+	view.origin += camera.project_ray_normal(point) * (CardTable.LEAN_DEPTH * smoothstep(0.0, 1.0, _lean))
+	_player.nudge_focus(view)
+	_card_table.set_view(view)
 
 
 func _focus_click(button: MouseButton) -> void:
@@ -924,6 +946,40 @@ func _set_friends_calling(allowed: bool) -> void:
 			seat.erase("saved_call_at")
 
 
+## Test helper: the same moment of the game through every candidate focus view (`c_<tag>_view_<n>.png`).
+## Returns how wide an own card is on the screen in each of them, in pixels.
+func _shoot_focus_styles(tag: String) -> Dictionary:
+	var widths: Dictionary = {}
+	var keep: CardTable.FocusStyle = CardTable.focus_style
+	var me: int = _card_table.local_seat
+	var seat_dir: Vector3 = _seat_dir(_state.seat_of(_player.participant_id))
+	var own: Vector3 = _card_table._slot_pos(me, 0)
+	var half: Vector3 = Vector3.UP.cross(seat_dir) * (CardArt.CARD_SIZE.x * 0.5)
+	for style: CardTable.FocusStyle in [CardTable.FocusStyle.WIDE, CardTable.FocusStyle.CLOSE, CardTable.FocusStyle.LEAN]:
+		CardTable.focus_style = style
+		_focus_base = CardTable.focus_view(_room.table_center(), seat_dir)
+		_lean = 0.0
+		_player.refocus(_focus_base, CardTable.focus_fov(), 0.0)
+		_card_table.set_view(_focus_base)
+		await _frames(2)
+		var camera: Camera3D = _player.active_camera()
+		if style == CardTable.FocusStyle.LEAN:
+			widths["%d_rest" % style] = snappedf(camera.unproject_position(own + half).distance_to(camera.unproject_position(own - half)), 0.1)
+			await _shot("c_%s_view_%d_rest" % [tag, style])
+			_lean = 1.0
+			_apply_lean(camera.unproject_position(own))
+			await _frames(2)
+		widths[str(style)] = snappedf(camera.unproject_position(own + half).distance_to(camera.unproject_position(own - half)), 0.1)
+		await _shot("c_%s_view_%d" % [tag, style])
+	CardTable.focus_style = keep
+	_focus_base = CardTable.focus_view(_room.table_center(), seat_dir)
+	_lean = 0.0
+	_player.refocus(_focus_base, CardTable.focus_fov(), 0.0)
+	_card_table.set_view(_focus_base)
+	await _frames(2)
+	return widths
+
+
 ## Every card shown on the table matches the rules: rows as long as the rules' rows, a face-up card
 ## shows its face to everybody, a face-down card shows none.
 func _table_matches_rules(rules: CardGameRules) -> PackedStringArray:
@@ -992,6 +1048,7 @@ func _play_cards() -> Dictionary:
 		_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	await _shot("18_cards_dealt", true)
 	_card_table.clear_hover()
+	out["card_px_dealt"] = await _shoot_focus_styles("dealt")
 
 	# The first look at an own card: the face the rules told this seat, and nobody else's.
 	var look: Dictionary = brain.next_command(rules.view_for(me))
@@ -1024,6 +1081,7 @@ func _play_cards() -> Dictionary:
 					shots["revealed"] = true
 					await _seconds(0.6)
 					await _shot("22_round_revealed", true)
+					out["card_px_revealed"] = await _shoot_focus_styles("revealed")
 				turns += rules.turns_taken()
 				if not _table_do({"cmd": "write_score"}):
 					problems.append("the score could not be written")
