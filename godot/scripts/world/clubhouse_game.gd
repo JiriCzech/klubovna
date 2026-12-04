@@ -456,7 +456,16 @@ func _process(delta: float) -> void:
 		_card_table.tick(delta)
 		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible:
 			_update_zoom(delta)
-			_update_table_hover()
+			if _card_table.dragging():
+				# The lid follows the pointer while the left button is held.
+				if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+					var camera: Camera3D = _player.active_camera()
+					var point: Vector2 = _container.get_local_mouse_position()
+					_card_table.drag_to(camera.project_ray_origin(point), camera.project_ray_normal(point))
+				else:
+					_card_table.drag_end()
+			else:
+				_update_table_hover()
 			if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and bool(_card_table.hovered().get("repeat", false)):
 				_repeat_left -= delta
 				if _repeat_left <= 0.0:
@@ -510,11 +519,13 @@ func _enter_focus() -> void:
 	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
 	if _autotest_dir.is_empty():
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_card_table.focus_started(_focus_dir)
 
 
 func _leave_focus() -> void:
 	_player.leave_focus()
 	_card_table.clear_hover()
+	_card_table.focus_ended()
 	_rules_panel.visible = false
 	_crosshair.visible = true
 	_prompt.offset_bottom = PROMPT_BOTTOM
@@ -569,6 +580,12 @@ func _focus_click(button: MouseButton) -> void:
 		_rules_panel.visible = false
 	elif button == MOUSE_BUTTON_LEFT:
 		_update_table_hover()
+		if bool(_card_table.hovered().get("drag", false)):
+			# The lid is pulled, not clicked: the drag goes on in `_process`.
+			var camera: Camera3D = _player.active_camera()
+			var point: Vector2 = _container.get_local_mouse_position()
+			_card_table.drag_start(camera.project_ray_origin(point), camera.project_ray_normal(point))
+			return
 		_card_table.click()
 		_repeat_left = DEAL_REPEAT_SEC * 3.0
 	elif button == MOUSE_BUTTON_RIGHT:
@@ -1217,6 +1234,9 @@ func _table_things() -> Array[Dictionary]:
 	for thing: Array in flat:
 		var at: Vector3 = thing[1]
 		things.append({"name": thing[0], "group": thing[0], "at": Vector2(at.x, at.z), "along": mine, "half": thing[2]})
+	var parked: Dictionary = _parked_box()
+	if not parked.is_empty():
+		things.append(parked)
 	return things
 
 
@@ -1391,9 +1411,31 @@ func _stray_cards() -> PackedStringArray:
 func _play_cards() -> Dictionary:
 	var problems: PackedStringArray = PackedStringArray()
 	var out: Dictionary = {"problems": problems}
-	if not _table_use(_card_table.target_of_kind("box")) or _card_rules == null:
-		problems.append("the card box could not be opened")
+	# The lid: a short pull lets it stick and slide back, a long one pulls it off and opens the game.
+	if await _pull_lid(6, 0.25, false) < 0:
+		problems.append("the lid could not be taken hold of")
 		return out
+	out["lid_short_pull_lift_mm"] = snappedf(_card_table.lid_lift() * 1000.0, 0.1)
+	await _shot("e_lid_stuck", true)
+	_card_table.drag_end()
+	await _seconds(0.4)
+	if _card_table.is_open() or not _state.table_game_prop.is_empty():
+		problems.append("a short pull on the lid opened the game")
+		return out
+	if absf(_card_table.lid_lift()) > 0.0005:
+		problems.append("the lid did not go back (%.1f mm above the box)" % (_card_table.lid_lift() * 1000.0))
+	var steps: int = await _pull_lid(20, 1.0, true)
+	if not _card_table.is_open() or _card_rules == null:
+		_card_table.drag_end()
+		problems.append("the lid could not be pulled off")
+		return out
+	out["lid_steps_to_open"] = steps
+	await _seconds(0.5)
+	await _shot("e_lid_off", true)
+	# The deck out of the box: the other pieces appear and the open box is parked.
+	var lift: Dictionary = _card_table.target_of_kind("deck")
+	if String(lift.get("act", "")) != "lift" or not _table_use(lift):
+		problems.append("the deck could not be taken out of the box")
 	var rules: CardGameRules = _card_rules
 	var me: int = _card_table.local_seat
 	var brain: CardGameAI = CardGameAI.new(me, rules.seat_count, 99, {"call_at": 9, "max_unknown": 1, "patience": 2}, rules.config)
@@ -1414,8 +1456,20 @@ func _play_cards() -> Dictionary:
 					sets["local_penalty"] += 1)
 	var rigged: int = -1
 	var power_tests: int = 0
-	await _seconds(0.9)
+	await _seconds(1.2)
 	await _shot("17_game_laid_out", true)
+	if _card_table._deck_travel < 1.0 or not _card_table._bell.visible:
+		problems.append("the deck did not come out of the box")
+	var parked: Dictionary = _parked_box()
+	if not parked.is_empty():
+		var reach: float = 0.0
+		for corner: Vector2 in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+			var at: Vector2 = (parked["at"] as Vector2) + (parked["along"] as Vector2).orthogonal() * (parked["half"] as Vector2).x * corner.x \
+					+ (parked["along"] as Vector2) * (parked["half"] as Vector2).y * corner.y
+			reach = maxf(reach, at.distance_to(Vector2(_room.table_center().x, _room.table_center().z)))
+		out["box_park_reach_m"] = snappedf(reach, 0.001)
+		if reach > 0.74:
+			problems.append("the parked box reaches %.3f m from the table centre (at most 0.74)" % reach)
 
 	# The rules sheet: the whole text fits into the window.
 	_fit_rules_sheet()
@@ -1675,7 +1729,51 @@ func _play_cards() -> Dictionary:
 	var box: Dictionary = _card_table.target_of_kind("box")
 	if String(box.get("act", "")) != "pack" or not _table_use(box) or _card_table.is_open() or not _state.table_game_prop.is_empty():
 		problems.append("the game could not be packed away")
+	await _seconds(0.8)
+	await _shot("e_box_packed", true)
+	var look: CardBox = _card_table._box_look
+	if look != null and (not look.lid.transform.is_equal_approx(look.lid_closed()) or look.global_basis.z.dot(Vector3.UP) < 0.95):
+		problems.append("after packing the box is not closed and lying cover up")
 	return out
+
+
+## Test helper: pulls the lid of the card box the way the mouse does, by view rays through pixels.
+## The button goes down on the middle of the cover, then the pointer moves `steps` times towards the
+## pixel of a point 14 cm above it, `share` of the way there, one frame between steps. With
+## `stop_when_open` it stops once the game is open. Returns the steps made, or -1 when the press did
+## not take hold of the lid.
+func _pull_lid(steps: int, share: float, stop_when_open: bool) -> int:
+	var target: Dictionary = _card_table.target_of_kind("box")
+	if not bool(target.get("drag", false)):
+		return -1
+	var camera: Camera3D = _player.active_camera()
+	var start: Vector2 = camera.unproject_position(target["pos"])
+	var end: Vector2 = camera.unproject_position((target["pos"] as Vector3) + Vector3.UP * 0.14)
+	if String(_card_table.pick(camera.project_ray_origin(start), camera.project_ray_normal(start)).get("kind", "")) != "box":
+		_pick_misses += 1
+	if not _card_table.drag_start(camera.project_ray_origin(start), camera.project_ray_normal(start)):
+		return -1
+	_card_table.drag_to(camera.project_ray_origin(start), camera.project_ray_normal(start))
+	await _frames(1)
+	for step: int in range(1, steps + 1):
+		var pixel: Vector2 = start.lerp(end, share * float(step) / float(steps))
+		_card_table.drag_to(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+		await _frames(1)
+		if stop_when_open and _card_table.is_open():
+			return step
+	return steps
+
+
+## Test helper: the parked open box as a flat thing on the table (see `_table_things`), or {} while
+## it is not parked.
+func _parked_box() -> Dictionary:
+	var look: CardBox = _card_table._box_look
+	if look == null or not _card_table.is_open() or _card_table._deck_travel < 1.0:
+		return {}
+	var at: Vector3 = look.global_position
+	var up_print: Vector3 = look.global_basis.y
+	return {"name": "parked box", "group": "parked box", "at": Vector2(at.x, at.z),
+			"along": Vector2(up_print.x, up_print.z).normalized(), "half": look.cover_half()}
 
 
 ## The letters of the rules sheet follow the height of the window, so the whole text fits into it.
