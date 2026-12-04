@@ -13,11 +13,12 @@ const COLUMNS: int = 8
 const ROWS: int = 7
 const BACK: int = 54
 const BLANK: int = 55
-## Card size in metres (width, height) and half its thickness.
-const CARD_SIZE: Vector2 = Vector2(0.063, 0.088)
+## Card size in metres (width, height) and half its thickness. Twice a real playing card, so the
+## faces read from the seat; the deck still fits the box (0.15 x 0.21 m).
+const CARD_SIZE: Vector2 = Vector2(0.126, 0.176)
 const HALF_THICKNESS: float = 0.0003
-const CORNER: float = 0.0035            # corner radius
-const BOW: float = 0.0003               # how far the middle of a card stands above its long edges
+const CORNER: float = 0.007             # corner radius
+const BOW: float = 0.0005               # how far the middle of a card stands above its long edges
 const CORNER_STEPS: int = 5
 const INNER_COLUMNS: int = 6
 ## The paper core that shows on the edge of a card and on the side of a pile.

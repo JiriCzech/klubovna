@@ -17,20 +17,27 @@ signal rules_sheet_requested
 ## The local player's view of the table. At rest: the whole table and the friends' faces. Zoomed in
 ## (mouse wheel): a narrow view from a little further over the table, to read cards and faces.
 const FOCUS_FOV: float = 64.0
-const ZOOM_FOV: float = 22.0
+const ZOOM_FOV: float = 30.0
 const ZOOM_LEAN_IN: float = 0.25        # fully zoomed in: how far the eye has moved towards the table centre
 const ZOOM_LEAN_UP: float = 0.08        # ... and up
 const ZOOM_CENTER: float = 0.6          # fully zoomed in: how far the thing under the pointer has moved to the middle of the screen (0..1)
 const ZOOM_REACH: float = 0.80          # the pointer is "on the table" within this distance from its centre
 const ZOOM_FAR: float = 1.7             # how far away the thing under the pointer is taken to be otherwise
 
-const ROW_RADIUS: float = 0.43          # own cards: distance of the row from the table centre
-const SLOT_STEP: float = 0.074
-const ROW_SPAN: float = 0.37            # longest distance between the first and the last card centre of a row
+const ROW_RADIUS: float = 0.45          # own cards: distance of the row from the table centre
+const SLOT_STEP: float = 0.134
+const ROW_SPAN: float = 0.58            # longest distance between the first and the last card centre of a row
 const OVERLAP_LIFT: float = 0.0009      # cards of a squeezed row overlap; each one lies a little higher
-const PILE_OFFSET: float = 0.052        # deck and discard pile: left and right of the centre
+const PILE_OFFSET: float = 0.075        # deck and discard pile: left and right of the centre
 const CARD_STEP: float = 0.0003         # height one card adds to a pile
-const SURFACE_GAP: float = 0.0008       # middle of a lying card above the table (half its thickness, its bow, a little air)
+const SURFACE_GAP: float = 0.0010       # middle of a lying card above the table (half its thickness, its bow, a little air)
+const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near of the centre, between the piles and the own row
+const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
+const BOX_SPOT: Vector2 = Vector2(-0.45, -0.45)     # where the box waits while the game is on the table
+## The word for each power, the same as on the cards.
+const POWER_WORDS: Dictionary[CardDeck.Power, String] = {
+	CardDeck.Power.PEEK_OWN: "KUK", CardDeck.Power.PEEK_OTHER: "ŠPEH", CardDeck.Power.SWAP: "VÝMĚNA",
+}
 const DEAL_SEC: float = 0.24
 const MOVE_SEC: float = 0.42
 const SHOW_SEC: float = 1.7
@@ -58,9 +65,9 @@ Víc za jednu: kartu z ruky můžeš dát i za dvě nebo víc svých karet. Vše
   •  Nejsou stejné: zůstanou ležet a karta z ruky se přidá do řady navíc.
 
 Síla karty platí, jen když ji lízneš a hned odhodíš:
-  •  7 a 8: podívej se na jednu svou kartu.
-  •  9 a 10: podívej se na jednu cizí kartu.
-  •  11 a 12: vyměň naslepo jednu svou kartu za cizí.
+  •  7 a 8, KUK: podívej se na jednu svou kartu.
+  •  9 a 10, ŠPEH: podívej se na jednu cizí kartu.
+  •  11 a 12, VÝMĚNA: vyměň naslepo jednu svou kartu za cizí.
 
 Konec kola: kdo zvonil a nemá nejnižší součet, připíše si 10 navíc.
 Hraje se, dokud někdo nepřekročí 100. Vyhrává nejnižší součet."""
@@ -266,15 +273,15 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 	_selected_slot = -1
 	_gaze.global_position = _center
 	_bell.global_transform = _flat(_bell_home(), -_local_dir, true)
-	_pad.global_transform = _flat(_spot(0.33, 0.29), -_local_dir, true)
-	_sheet.global_transform = _flat(_spot(-0.30, 0.29), -_local_dir, true)
+	_pad.global_transform = _flat(_spot(PAD_SPOT.x, PAD_SPOT.y), -_local_dir, true)
+	_sheet.global_transform = _flat(_spot(SHEET_SPOT.x, SHEET_SPOT.y), -_local_dir, true)
 	_show_pieces(true)
 	_update_pad()
 	_refresh_piles()
 	if _box != null and is_instance_valid(_box):
 		_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 		_box.freeze = true
-		var parked: Vector3 = _spot(-0.36, -0.36) + Vector3.UP * _box.rest_offset
+		var parked: Vector3 = _spot(BOX_SPOT.x, BOX_SPOT.y) + Vector3.UP * _box.rest_offset
 		_fly(_box, Transform3D(Basis(Vector3.UP, atan2(_local_dir.x, _local_dir.z) + 0.5), parked), 0.5, 0.08)
 
 
@@ -374,7 +381,8 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 				target["alt_text"] = "Odznačit" if marked else "Označit"
 				out.append(target)
 			if rules.step == CardGameRules.Step.HOLD_DECK:
-				out.append(_pile_target("discard", "Odhodit", {"cmd": "discard"}))
+				out.append(_pile_target("discard", "Odhodit" if _held_power() == CardDeck.Power.NONE else "Odhodit a použít sílu",
+						{"cmd": "discard"}))
 		CardGameRules.Step.POWER:
 			match rules.pending_power:
 				CardDeck.Power.PEEK_OWN:
@@ -528,6 +536,14 @@ func can_skip() -> bool:
 			and rules.step == CardGameRules.Step.POWER
 
 
+## The power the local player would use by discarding the card just drawn, or NONE.
+func _held_power() -> CardDeck.Power:
+	if rules == null or local_seat < 0 or rules.current_seat != local_seat or rules.step != CardGameRules.Step.HOLD_DECK:
+		return CardDeck.Power.NONE
+	var held: int = int(rules.view_for(local_seat)["held"])
+	return CardDeck.power(held) if held != CardDeck.NO_CARD else CardDeck.Power.NONE
+
+
 ## One short line: what the table waits for.
 func status_text() -> String:
 	if rules == null:
@@ -551,17 +567,24 @@ func status_text() -> String:
 						return "Označ další stejnou kartu"
 					if _marked.size() >= 2:
 						return "Označené karty: %d" % _marked.size()
+					match _held_power():
+						CardDeck.Power.PEEK_OWN:
+							return "KUK: odhoď ji a mrkneš na svou kartu"
+						CardDeck.Power.PEEK_OTHER:
+							return "ŠPEH: odhoď ji a mrkneš na cizí kartu"
+						CardDeck.Power.SWAP:
+							return "VÝMĚNA: odhoď ji a vyměníš svou kartu za cizí"
 					if rules.step == CardGameRules.Step.HOLD_DECK:
 						return "Vyměň kartu za jednu svou, nebo ji odhoď"
 					return "Vyměň kartu za jednu svou"
 				CardGameRules.Step.POWER:
 					match rules.pending_power:
 						CardDeck.Power.PEEK_OWN:
-							return "Síla karty: mrkni na jednu svou kartu"
+							return "KUK: mrkni na jednu svou kartu"
 						CardDeck.Power.PEEK_OTHER:
-							return "Síla karty: mrkni na cizí kartu"
+							return "ŠPEH: mrkni na cizí kartu"
 						CardDeck.Power.SWAP:
-							return "Síla karty: vyměň svou kartu za cizí"
+							return "VÝMĚNA: vyměň svou kartu za cizí"
 		CardGameRules.Phase.REVEAL:
 			return "Otoč své karty" if me >= 0 and not targets().filter(func(t: Dictionary) -> bool: return String(t["kind"]) == "slot").is_empty() \
 					else "Ostatní otáčejí karty"
@@ -862,9 +885,9 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var home: Transform3D = _row_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
-		shown = _facing(_before_eyes(0.30, -0.03, -0.01), _view.origin)
+		shown = _facing(_before_eyes(0.44, -0.03, -0.01), _view.origin)
 	else:
-		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.10, _seats[viewer]["eye"])
+		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.14, _seats[viewer]["eye"])
 	_look_at(_slot_pos(seat, slot))
 	var turn_back: Callable = func() -> void: card.mesh = CardArt.card_mesh(_resting_face(card))
 	_fly(card, shown, 0.3, 0.0, Callable(), SHOW_SEC / pace, home, turn_back)
@@ -984,9 +1007,9 @@ func _show_marks() -> void:
 func _hold_xform(seat: int) -> Transform3D:
 	if seat == local_seat:
 		# In a zoomed view the card is held higher, clear of the own row at the bottom of the picture.
-		return _facing(_before_eyes(0.36, 0.19, -0.07 + 0.30 * (1.0 - _view_spread)), _view.origin)
+		return _facing(_before_eyes(0.50, 0.25, -0.08 + 0.36 * (1.0 - _view_spread)), _view.origin)
 	var dir: Vector3 = _seats[seat]["dir"]
-	return _facing(_center + dir * 0.60 + Vector3.UP * 0.17, _seats[seat]["eye"])
+	return _facing(_center + dir * 0.62 + Vector3.UP * 0.21, _seats[seat]["eye"])
 
 
 ## A place in front of the local player's eyes: `depth` ahead, `side` to the right and `up`, measured

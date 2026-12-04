@@ -2,6 +2,8 @@
 
     python tools/build_cards.py --edition duha --sheet <file.png>     # sample sheet for choosing the look
     python tools/build_cards.py --edition duha --out <dir>            # the edition's files for the game
+    python tools/build_cards.py --edition duha --look-sheet <file.png> [--table <photo.png>]
+                                                                      # the simpler look in several palettes
 
 The game's files (normally `--out godot/assets/cards/<edition>`): atlas.png (all faces, back, blank),
 atlas_foil.png (where the foil is), linen.png (paper finish), box.png (box cover), edition.json (names).
@@ -15,7 +17,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from card_art import compose  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from card_art import compose, simple  # noqa: E402
 
 
 def main() -> None:
@@ -23,10 +27,16 @@ def main() -> None:
     parser.add_argument("--edition", default="duha")
     parser.add_argument("--sheet", help="write the sample sheet to this PNG")
     parser.add_argument("--out", help="write the edition's files for the game into this folder")
+    parser.add_argument("--look-sheet", help="write the sheet of simpler looks (palettes to choose from) to this PNG")
+    parser.add_argument("--table", help="for --look-sheet: a photo of the table to lay the cards on")
     args = parser.parse_args()
     edition = importlib.import_module("card_art.editions.%s" % args.edition)
-    if not args.sheet and not args.out:
-        parser.error("nothing to do: give --sheet or --out")
+    if not args.sheet and not args.out and not args.look_sheet:
+        parser.error("nothing to do: give --sheet, --look-sheet or --out")
+    if args.look_sheet:
+        os.makedirs(os.path.dirname(os.path.abspath(args.look_sheet)), exist_ok=True)
+        simple.look_sheet(edition, Image.open(args.table) if args.table else None).save(args.look_sheet)
+        print("LOOK SHEET", args.look_sheet)
     if args.sheet:
         os.makedirs(os.path.dirname(os.path.abspath(args.sheet)), exist_ok=True)
         compose.sample_sheet(edition).save(args.sheet)

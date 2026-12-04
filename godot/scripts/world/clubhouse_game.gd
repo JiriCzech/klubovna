@@ -41,6 +41,8 @@ const PROMPT_BOTTOM_FOCUS: float = -34.0
 const TEST_END_SCORE: int = 30
 ## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
 const LONG_ROW: int = 8
+## Autotest: one rank of each kind of power (KUK, ŠPEH, VÝMĚNA).
+const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
 
@@ -979,6 +981,122 @@ func _set_friends_calling(allowed: bool) -> void:
 			seat.erase("saved_call_at")
 
 
+## Test helper: the local seat draws a card of `rank` (put on top of the deck for the test), discards
+## it and uses its power, all through the same click targets as the mouse. Returns what went wrong, or "".
+func _test_power(rules: CardGameRules, me: int, rank: int) -> String:
+	var found: int = -1
+	for index: int in range(rules._deck.size()):
+		if CardDeck.rank(rules._deck[index]) == rank:
+			found = index
+	if found == -1:
+		return "power test: no %d left in the deck" % rank
+	var top: int = rules._deck.size() - 1
+	var card: int = rules._deck[found]
+	rules._deck[found] = rules._deck[top]
+	rules._deck[top] = card
+	var power: CardDeck.Power = CardDeck.power(card)
+	var word: String = CardTable.POWER_WORDS[power]
+	var pace: float = _card_table.pace
+	_card_table.pace = 1.0
+	if not _table_do({"cmd": "draw"}):
+		return "power test %d: the card could not be drawn (%s)" % [rank, rules.last_error]
+	await _seconds(0.7)
+	var pile: Dictionary = _card_table.target_for({"cmd": "discard"})
+	if not _card_table.status_text().begins_with(word) or pile.is_empty() or not String(pile["text"]).contains("sílu"):
+		return "power test %d: the game does not say that the held card has a power ('%s')" % [rank, _card_table.status_text()]
+	await _shot("k_power_%d_held" % rank, true)
+	if not _table_use(pile) or rules.step != CardGameRules.Step.POWER or rules.pending_power != power:
+		return "power test %d: discarding the card did not start its power (%s)" % [rank, rules.last_error]
+	await _seconds(0.6)
+	if not _card_table.status_text().begins_with(word):
+		return "power test %d: the status line does not name the power ('%s')" % [rank, _card_table.status_text()]
+	var other: int = (me + 1) % rules.seat_count
+	if power == CardDeck.Power.SWAP:
+		var mine: int = rules._slots[me][0]
+		var theirs: int = rules._slots[other][0]
+		for target: Dictionary in _card_table.targets():
+			if String(target.get("act", "")) == "select" and int(target["slot"]) == 0:
+				_table_use(target)
+		if not _table_do({"cmd": "power_swap", "slot": 0, "target": other, "target_slot": 0}) \
+				or rules._slots[me][0] != theirs or rules._slots[other][0] != mine:
+			return "power test %d: the two cards were not swapped (%s)" % [rank, rules.last_error]
+		await _seconds(0.75)
+	else:
+		var owner: int = me if power == CardDeck.Power.PEEK_OWN else other
+		if not _table_do({"cmd": "power_peek", "target": owner, "slot": 0}):
+			return "power test %d: the card could not be looked at (%s)" % [rank, rules.last_error]
+		await _seconds(0.75)
+		if (_card_table._cards[owner][0] as MeshInstance3D).mesh != CardArt.card_mesh(rules._slots[owner][0]):
+			return "power test %d: the card looked at does not show its face" % rank
+	await _shot("k_power_%d_used" % rank, true)
+	if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me and rules.step == CardGameRules.Step.POWER:
+		return "power test %d: the turn did not go on after the power" % rank
+	await _seconds(CardTable.SHOW_SEC)
+	_card_table.pace = pace
+	return ""
+
+
+## Test helper: everything that lies on the table as rectangles seen from above:
+## {"name", "group", "at" (x, z), "along" (unit, the direction of the second half-size), "half"}.
+func _table_things() -> Array[Dictionary]:
+	var things: Array[Dictionary] = []
+	var local: Vector3 = _card_table._local_dir
+	var mine: Vector2 = Vector2(local.x, local.z)
+	for seat: int in range(_card_table._cards.size()):
+		var dir: Vector3 = _card_table._seats[seat]["dir"]
+		for slot: int in range((_card_table._cards[seat] as Array).size()):
+			var at: Vector3 = _card_table._slot_pos(seat, slot)
+			things.append({"name": "card %d of seat %d" % [slot, seat], "group": "row %d" % seat, "at": Vector2(at.x, at.z),
+					"along": Vector2(dir.x, dir.z), "half": CardArt.CARD_SIZE * 0.5})
+	var flat: Array[Array] = [
+		["deck", _card_table._pile_pos(true), CardArt.CARD_SIZE * 0.5],
+		["discard pile", _card_table._pile_pos(false), CardArt.CARD_SIZE * 0.5],
+		["bell", _card_table._bell.global_position, Vector2(0.040, 0.040)],
+		["score pad", _card_table._pad.global_position, Vector2(0.100, 0.125)],
+		["rules sheet", _card_table._sheet.global_position, Vector2(0.0525, 0.074)],
+	]
+	for thing: Array in flat:
+		var at: Vector3 = thing[1]
+		things.append({"name": thing[0], "group": thing[0], "at": Vector2(at.x, at.z), "along": mine, "half": thing[2]})
+	return things
+
+
+func _rect_reach(rect: Dictionary, axis: Vector2) -> float:
+	var along: Vector2 = rect["along"]
+	var half: Vector2 = rect["half"]
+	return half.x * absf(along.orthogonal().dot(axis)) + half.y * absf(along.dot(axis))
+
+
+## Test helper: what overlaps on the table or hangs over its edge. Cards of one row may overlap.
+func _table_layout_problems(tag: String) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var things: Array[Dictionary] = _table_things()
+	var center: Vector3 = _room.table_center()
+	var radius: float = float((_room.data.get("table", {}) as Dictionary).get("radius", 0.75))
+	for index: int in range(things.size()):
+		var a: Dictionary = things[index]
+		var along: Vector2 = a["along"]
+		var half: Vector2 = a["half"]
+		var offset: Vector2 = (a["at"] as Vector2) - Vector2(center.x, center.z)
+		var far: float = 0.0
+		for corner: Vector2 in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+			far = maxf(far, (offset + along.orthogonal() * half.x * corner.x + along * half.y * corner.y).length())
+		if far > radius:
+			problems.append("%s: %s hangs over the table edge (%.3f m from the centre)" % [tag, a["name"], far])
+		for later: int in range(index + 1, things.size()):
+			var b: Dictionary = things[later]
+			if String(a["group"]) == String(b["group"]):
+				continue
+			var between: Vector2 = (b["at"] as Vector2) - (a["at"] as Vector2)
+			var apart: bool = false
+			for axis: Vector2 in [along, along.orthogonal(), b["along"], (b["along"] as Vector2).orthogonal()]:
+				if absf(between.dot(axis)) > _rect_reach(a, axis) + _rect_reach(b, axis) - 0.001:
+					apart = true
+			if not apart:
+				problems.append("%s: %s and %s overlap" % [tag, a["name"], b["name"]])
+	return problems
+
+
 ## Test helper: turns the wheel `steps` notches (in or out) with the pointer over the world point
 ## `point` and lets the view arrive. Returns how far the point then is from the screen place the
 ## zoom promises for it, in pixels.
@@ -1079,6 +1197,7 @@ func _play_cards() -> Dictionary:
 			if int(event["seat"]) == me:
 				sets["local_matched" if kind == "set_matched" else "local_failed"] += 1)
 	var rigged: int = -1
+	var power_tests: int = 0
 	await _seconds(0.9)
 	await _shot("17_game_laid_out", true)
 
@@ -1106,6 +1225,7 @@ func _play_cards() -> Dictionary:
 		_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	await _shot("18_cards_dealt", true)
 	_card_table.clear_hover()
+	problems.append_array(_table_layout_problems("four cards each"))
 
 	# The first look at an own card: the face the rules told this seat, and nobody else's.
 	var look: Dictionary = brain.next_command(rules.view_for(me))
@@ -1149,11 +1269,22 @@ func _play_cards() -> Dictionary:
 			CardGameRules.Phase.ROUND_DONE:
 				_table_do({"cmd": "collect"})
 			_:
-				if rigged == -1 and rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me \
-						and rules.step == CardGameRules.Step.CHOOSE and rules.discard_count() > 0:
+				# First of all the three kinds of power, once each, played through the click targets.
+				# (Before the pair is rigged: the swap power would carry one card of the pair away.)
+				if power_tests < POWER_TEST_RANKS.size() and rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me \
+						and rules.step == CardGameRules.Step.CHOOSE and rules.deck_count() > 6:
+					_set_friends_calling(false)      # until the local row has grown to LONG_ROW cards
+					var failed: String = await _test_power(rules, me, POWER_TEST_RANKS[power_tests])
+					power_tests += 1
+					if not failed.is_empty():
+						problems.append(failed)
+					out["card_power_tests"] = power_tests
+					continue
+				if rigged == -1 and power_tests == POWER_TEST_RANKS.size() and rules.phase == CardGameRules.Phase.PLAY \
+						and rules.current_seat == me and rules.step == CardGameRules.Step.CHOOSE and rules.discard_count() > 0:
 					rigged = _rig_pair(rules, brain, me)
 					out["card_rigged_rank"] = rigged
-					_set_friends_calling(false)      # until the local row has grown to LONG_ROW cards
+					_set_friends_calling(false)
 				var command: Dictionary = brain.next_command(rules.view_for(me))
 				if not command.is_empty():
 					var cmd: String = String(command["cmd"])
@@ -1203,6 +1334,7 @@ func _play_cards() -> Dictionary:
 						problems.append_array(_table_matches_rules(rules))
 						out["card_long_row"] = rules.row_size(me)
 						await _shot("28_long_row", true)
+						problems.append_array(_table_layout_problems("long row"))
 						_set_friends_calling(true)
 						_card_table.pace = 8.0
 					elif cmd == "draw" and not shots.has("holding"):

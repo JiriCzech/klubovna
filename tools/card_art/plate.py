@@ -159,10 +159,12 @@ def _texture(kind: str, size: Tuple[int, int], ed: ModuleType) -> Image.Image:
             else:  # "foil": pastel rainbow that drifts across the card
                 t = (x * 0.8 + y * 0.45) / w
                 hue = (t * 1.35 + 0.02 * math.sin(t * 31.0)) % 1.0
-                fr, fg, fb = colorsys.hsv_to_rgb(hue, 0.50, 1.0)
+                # `FOIL` in the edition's data = (saturation, brightness): pastel on a dark card, deeper on a light one.
+                depth, light = getattr(ed, "FOIL", (0.50, 1.0))
+                fr, fg, fb = colorsys.hsv_to_rgb(hue, depth, 1.0)
                 shine = 0.16 + 0.16 * math.sin(t * 17.0 + 0.8)
-                r, g, b = (255.0 * (fr + (1.0 - fr) * shine), 255.0 * (fg + (1.0 - fg) * shine),
-                           255.0 * (fb + (1.0 - fb) * shine))
+                r, g, b = (255.0 * light * (fr + (1.0 - fr) * shine), 255.0 * light * (fg + (1.0 - fg) * shine),
+                           255.0 * light * (fb + (1.0 - fb) * shine))
             pixels.append((max(0, min(255, round(r))), max(0, min(255, round(g))), max(0, min(255, round(b)))))
     image = Image.new("RGB", size)
     image.putdata(pixels)
@@ -189,9 +191,11 @@ def render(plate: Plate, ed: ModuleType) -> Image.Image:
     # Colour print, with a breath of the foil in it so it belongs to the same card.
     image.paste(Image.blend(ink.convert("RGB"), foil_tex, 0.16), (0, 0), ink.split()[3])
     # The foil catches light: a faint warm halo around the gold, a coloured one around the rainbow foil.
+    # (`HALO` in the edition's data turns it down or off, for a light card printed in dark ink.)
+    glow = float(getattr(ed, "HALO", 1.0))
     halo = gold.filter(ImageFilter.GaussianBlur(blur))
-    image = ImageChops.add(image, Image.merge("RGB", (_scaled(halo, 0.24), _scaled(halo, 0.17), _scaled(halo, 0.06))))
-    halo = _scaled(foil.filter(ImageFilter.GaussianBlur(blur)), 0.45)
+    image = ImageChops.add(image, Image.merge("RGB", (_scaled(halo, 0.24 * glow), _scaled(halo, 0.17 * glow), _scaled(halo, 0.06 * glow))))
+    halo = _scaled(foil.filter(ImageFilter.GaussianBlur(blur)), 0.45 * glow)
     image = ImageChops.add(image, ImageChops.multiply(foil_tex, Image.merge("RGB", (halo, halo, halo))))
     image = Image.composite(gold_tex, image, gold)
     image = Image.composite(foil_tex, image, foil)
