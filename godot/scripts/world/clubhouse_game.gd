@@ -240,7 +240,7 @@ func _build_card_table() -> void:
 	_card_table.rules_sheet_requested.connect(func() -> void: _rules_panel.visible = not _rules_panel.visible)
 	_state.table_game_opened.connect(_on_table_game_opened)
 	_state.table_game_packed.connect(_on_table_game_packed)
-	_card_table.prepare(_room.table_center())      # draws the card faces over the next frames
+	_card_table.prepare(_room.table_center(), CardEdition.load_edition())
 
 
 func _build_hud() -> void:

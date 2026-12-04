@@ -1,6 +1,6 @@
 class_name CardGameRules
 extends RefCounted
-## Rules of the clubhouse card game ("Mrk"): the authority for one table.
+## Rules of the clubhouse card game Šlus: the authority for one table.
 ##
 ## Pure logic: no nodes, no input, no timing. A seat (0..seat_count-1) sends a command through
 ## `request()`; the rules check it, change the state and tell the table what happened:

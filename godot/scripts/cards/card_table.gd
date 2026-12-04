@@ -27,12 +27,14 @@ const SHOW_SEC: float = 1.7
 const BOX_REACH: float = 0.72           # the box counts as "on the table" within this radius
 
 const INK: Color = Color(0.13, 0.16, 0.20)
+const PAPER: Color = Color(0.96, 0.93, 0.85)        # score pad and rules sheet
+const WINNER: Color = Color(0.76, 0.15, 0.13)
 const HILITE: Color = Color(1.0, 0.78, 0.25)
 const SELECTED: Color = Color(0.45, 0.85, 1.0)
 
 const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých karet.
 
-Hodnoty: eso 1, čísla podle čísla, kluk 11, dáma 12, král 13, žolík 0.
+Hodnoty: každá karta platí číslo, které na ní je (1 až 13). Duha je 0.
 
 Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je.
 
@@ -48,7 +50,7 @@ Víc za jednu: kartu z ruky můžeš dát i za dvě nebo víc svých karet. Vše
 Síla karty platí, jen když ji lízneš a hned odhodíš:
   •  7 a 8: podívej se na jednu svou kartu.
   •  9 a 10: podívej se na jednu cizí kartu.
-  •  kluk a dáma: vyměň naslepo jednu svou kartu za cizí.
+  •  11 a 12: vyměň naslepo jednu svou kartu za cizí.
 
 Konec kola: kdo zvonil a nemá nejnižší součet, připíše si 10 navíc.
 Hraje se, dokud někdo nepřekročí 100. Vyhrává nejnižší součet."""
@@ -72,7 +74,9 @@ var _local_dir: Vector3 = Vector3.BACK
 var _view: Transform3D = Transform3D.IDENTITY
 var _seats: Array[Dictionary] = []          # rules seat -> {name, dir, eye, rig, brain}
 var _ready_to_play: bool = false
-var _material: StandardMaterial3D = null
+## The edition whose cards lie on the table.
+var edition: CardEdition = null
+var _material: Material = null
 var _cards: Array = []                      # [seat][slot] -> MeshInstance3D
 var _held: MeshInstance3D = null
 var _deck_stack: MeshInstance3D = null
@@ -100,14 +104,15 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 # Setting up
 # --------------------------------------------------------------------------------------------
 
-## Builds the card texture and the table pieces. `center` is the middle of the table top.
-func prepare(center: Vector3) -> void:
+## Builds the cards' material and the table pieces. `center` is the middle of the table top,
+## `card_edition` the edition whose cards are played with.
+func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	_center = center
+	edition = card_edition
 	_rng.randomize()
-	var atlas: Texture2D = await CardArt.build_atlas(self)
-	_material = CardArt.card_material(atlas)
-	_deck_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), CardArt.PAPER, 0.8)
-	_discard_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), CardArt.PAPER, 0.8)
+	_material = CardArt.card_material(edition)
+	_deck_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), edition.card_color, 0.8)
+	_discard_stack = _make_box(Vector3(CardArt.CARD_SIZE.x, 1.0, CardArt.CARD_SIZE.y), edition.card_color, 0.8)
 	_deck_top = _new_card(CardArt.BLANK)
 	_discard_top = _new_card(CardArt.BLANK)
 	_frame = _make_frame(HILITE)
@@ -1099,8 +1104,8 @@ func _build_sheet() -> void:
 	_sheet = Node3D.new()
 	_sheet.name = "RulesSheet"
 	add_child(_sheet)
-	_make_box(Vector3(0.105, 0.0012, 0.148), CardArt.PAPER, 0.9, _sheet, Vector3(0.0, 0.0006, 0.0))
-	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, 0.0016, -0.038), 44, CardArt.RED)
+	_make_box(Vector3(0.105, 0.0012, 0.148), PAPER, 0.9, _sheet, Vector3(0.0, 0.0006, 0.0))
+	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, 0.0016, -0.038), 44, edition.card_color)
 	for line: int in range(5):
 		_make_box(Vector3(0.078, 0.0003, 0.004), Color(0.45, 0.43, 0.40), 0.9, _sheet, Vector3(0.0, 0.0014, 0.004 + float(line) * 0.013))
 
@@ -1109,8 +1114,8 @@ func _build_pad() -> void:
 	_pad = Node3D.new()
 	_pad.name = "ScorePad"
 	add_child(_pad)
-	_make_box(Vector3(0.200, 0.006, 0.250), CardArt.PAPER, 0.9, _pad, Vector3(0.0, 0.003, 0.0))
-	_make_box(Vector3(0.200, 0.007, 0.018), CardArt.BACK_RED, 0.7, _pad, Vector3(0.0, 0.0035, -0.116))
+	_make_box(Vector3(0.200, 0.006, 0.250), PAPER, 0.9, _pad, Vector3(0.0, 0.003, 0.0))
+	_make_box(Vector3(0.200, 0.007, 0.018), edition.card_color, 0.7, _pad, Vector3(0.0, 0.0035, -0.116))
 	_pad_labels = Node3D.new()
 	_pad.add_child(_pad_labels)
 
@@ -1146,9 +1151,9 @@ func _update_pad() -> void:
 	for seat: int in range(count):
 		var x: float = (float(seat) - float(count - 1) * 0.5) * column_step
 		var won: bool = rules.winners.has(seat)
-		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.090), 30, CardArt.RED if won else INK)
+		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.090), 30, WINNER if won else INK)
 		for row: int in range(rows.size()):
 			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.058 + float(row) * 0.025), 42, INK)
-		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.098), 54, CardArt.RED if won else INK)
+		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.098), 54, WINNER if won else INK)
 	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.074))
 	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.076))

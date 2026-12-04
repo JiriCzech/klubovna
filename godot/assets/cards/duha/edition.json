@@ -1,0 +1,75 @@
+{
+  "id": "duha",
+  "name": "Duhová",
+  "game": "ŠLUS",
+  "suits": [
+    {
+      "name": "plamen",
+      "color": [
+        242,
+        100,
+        72
+      ]
+    },
+    {
+      "name": "hvězda",
+      "color": [
+        252,
+        206,
+        84
+      ]
+    },
+    {
+      "name": "list",
+      "color": [
+        78,
+        204,
+        146
+      ]
+    },
+    {
+      "name": "měsíc",
+      "color": [
+        156,
+        146,
+        244
+      ]
+    }
+  ],
+  "ranks": {
+    "1": "jasno",
+    "2": "skoro jasno",
+    "3": "polojasno",
+    "4": "oblačno",
+    "5": "zataženo",
+    "6": "mrholení",
+    "7": "déšť",
+    "8": "liják",
+    "9": "vítr",
+    "10": "sníh",
+    "11": "kroupy",
+    "12": "bouřka",
+    "13": "tornádo"
+  },
+  "joker": "duha",
+  "card_color": [
+    18,
+    26,
+    60
+  ],
+  "foil_color": [
+    226,
+    184,
+    102
+  ],
+  "atlas": {
+    "columns": 8,
+    "rows": 7,
+    "cell": [
+      320,
+      448
+    ],
+    "back": 54,
+    "blank": 55
+  }
+}
