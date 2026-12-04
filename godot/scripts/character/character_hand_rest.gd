@@ -70,7 +70,7 @@ func _process_modification_with_delta(delta: float) -> void:
 			target = target.lerp(to_world.affine_inverse() * _reach_point, reach_weight)
 		elif absf(shift) < 0.0005:
 			continue
-		_reach(skel, arm, target)
+		solve_arm(skel, arm["upper"], arm["lower"], arm["hand"], target)
 
 
 func _find_bones(skel: Skeleton3D) -> void:
@@ -90,12 +90,12 @@ func _find_bones(skel: Skeleton3D) -> void:
 		_arms.append({"upper": upper, "lower": lower, "hand": hand, "hand_bones": hand_bones})
 
 
-## Two-bone IK in skeleton space: bend shoulder and elbow so the wrist lands on `target`.
-## The hand keeps its orientation.
-func _reach(skel: Skeleton3D, arm: Dictionary, target: Vector3) -> void:
-	var upper: Transform3D = skel.get_bone_global_pose(arm["upper"])
-	var lower: Transform3D = skel.get_bone_global_pose(arm["lower"])
-	var hand: Transform3D = skel.get_bone_global_pose(arm["hand"])
+## Two-bone IK in skeleton space: bend shoulder and elbow so the wrist lands on `target` (or as near
+## as the arm reaches). The hand keeps its orientation. For use inside a skeleton modifier.
+static func solve_arm(skel: Skeleton3D, upper_bone: int, lower_bone: int, hand_bone: int, target: Vector3) -> void:
+	var upper: Transform3D = skel.get_bone_global_pose(upper_bone)
+	var lower: Transform3D = skel.get_bone_global_pose(lower_bone)
+	var hand: Transform3D = skel.get_bone_global_pose(hand_bone)
 	var a: Vector3 = upper.origin
 	var b: Vector3 = lower.origin
 	var c: Vector3 = hand.origin
@@ -123,6 +123,6 @@ func _reach(skel: Skeleton3D, arm: Dictionary, target: Vector3) -> void:
 	var lower_turn: Basis = swing * bend_elbow * bend_shoulder
 	var elbow: Vector3 = a + upper_turn * (b - a)
 	var wrist: Vector3 = elbow + lower_turn * (c - b)
-	skel.set_bone_global_pose(arm["upper"], Transform3D(upper_turn * upper.basis, a))
-	skel.set_bone_global_pose(arm["lower"], Transform3D(lower_turn * lower.basis, elbow))
-	skel.set_bone_global_pose(arm["hand"], Transform3D(hand.basis, wrist))
+	skel.set_bone_global_pose(upper_bone, Transform3D(upper_turn * upper.basis, a))
+	skel.set_bone_global_pose(lower_bone, Transform3D(lower_turn * lower.basis, elbow))
+	skel.set_bone_global_pose(hand_bone, Transform3D(hand.basis, wrist))

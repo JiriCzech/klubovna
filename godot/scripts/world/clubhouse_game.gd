@@ -1022,11 +1022,11 @@ func _test_power(rules: CardGameRules, me: int, rank: int) -> String:
 			return "power test %d: the two cards were not swapped (%s)" % [rank, rules.last_error]
 		await _seconds(0.75)
 	else:
-		var owner: int = me if power == CardDeck.Power.PEEK_OWN else other
-		if not _table_do({"cmd": "power_peek", "target": owner, "slot": 0}):
+		var peeked_seat: int = me if power == CardDeck.Power.PEEK_OWN else other
+		if not _table_do({"cmd": "power_peek", "target": peeked_seat, "slot": 0}):
 			return "power test %d: the card could not be looked at (%s)" % [rank, rules.last_error]
 		await _seconds(0.75)
-		if (_card_table._cards[owner][0] as MeshInstance3D).mesh != CardArt.card_mesh(rules._slots[owner][0]):
+		if (_card_table._cards[peeked_seat][0] as MeshInstance3D).mesh != CardArt.card_mesh(rules._slots[peeked_seat][0]):
 			return "power test %d: the card looked at does not show its face" % rank
 	await _shot("k_power_%d_used" % rank, true)
 	if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me and rules.step == CardGameRules.Step.POWER:
@@ -1065,6 +1065,41 @@ func _rect_reach(rect: Dictionary, axis: Vector2) -> float:
 	var along: Vector2 = rect["along"]
 	var half: Vector2 = rect["half"]
 	return half.x * absf(along.orthogonal().dot(axis)) + half.y * absf(along.dot(axis))
+
+
+## Test helper: what is wrong with the card that `seat` holds. Everybody holds it in the hand. A
+## friend's card from the deck shows no face. The local card is whole in the view and off the score pad.
+func _held_card_problems(seat: int) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var held: MeshInstance3D = _card_table._held
+	var hold: CharacterCardHold = _card_table._hand(seat)
+	if held == null or hold == null or hold.card != held or hold.weight < 0.99 or hold.attach < 0.99:
+		problems.append("seat %d does not hold its card in the hand" % seat)
+		return problems
+	if seat != _card_table.local_seat:
+		if _card_table.rules.step == CardGameRules.Step.HOLD_DECK and held.mesh != CardArt.card_mesh(CardArt.BLANK):
+			problems.append("the card a friend drew from the deck carries its face")
+		return problems
+	var camera: Camera3D = _player.active_camera()
+	var screen: Rect2 = Rect2(Vector2.ZERO, Vector2(TEST_SIZE))
+	var card_quad: PackedVector2Array = _screen_quad(camera, held.global_transform, CardArt.CARD_SIZE * 0.5)
+	for corner: Vector2 in card_quad:
+		if not screen.has_point(corner):
+			problems.append("the card in the hand is not whole in the table view (corner at %s)" % corner)
+			break
+	# The pad with a margin of 1 cm around it.
+	var pad_quad: PackedVector2Array = _screen_quad(camera, _card_table._pad.global_transform, Vector2(0.110, 0.135))
+	if not Geometry2D.intersect_polygons(card_quad, pad_quad).is_empty():
+		problems.append("the card in the hand covers the score pad")
+	return problems
+
+
+## Test helper: the corners on the screen of a flat thing with half-size `half` along its own X and Z.
+func _screen_quad(camera: Camera3D, xform: Transform3D, half: Vector2) -> PackedVector2Array:
+	var quad: PackedVector2Array = PackedVector2Array()
+	for corner: Vector2 in [Vector2(-1.0, -1.0), Vector2(1.0, -1.0), Vector2(1.0, 1.0), Vector2(-1.0, 1.0)]:
+		quad.append(camera.unproject_position(xform * Vector3(corner.x * half.x, 0.0, corner.y * half.y)))
+	return quad
 
 
 ## Test helper: what overlaps on the table or hangs over its edge. Cards of one row may overlap.
@@ -1171,6 +1206,24 @@ func _table_matches_rules(rules: CardGameRules) -> PackedStringArray:
 			var wanted: Mesh = CardArt.card_mesh(rules._slots[seat][slot]) if rules.is_revealed(seat, slot) else blank
 			if shown == null or shown.mesh != wanted:
 				problems.append("seat %d card %d shows the wrong face (face up: %s)" % [seat, slot, rules.is_revealed(seat, slot)])
+	problems.append_array(_stray_cards())
+	return problems
+
+
+## Test helper: cards of the rows that do not lie at their places (call it when nothing is moving).
+func _stray_cards() -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	for seat: int in range(_card_table._cards.size()):
+		var row: Array = _card_table._cards[seat]
+		for slot: int in range(row.size()):
+			var card: MeshInstance3D = row[slot]
+			if card == null:
+				continue
+			var place: Transform3D = _card_table._row_xform(seat, slot)
+			var off: float = card.global_position.distance_to(place.origin)
+			var tilt: float = rad_to_deg(card.global_basis.y.angle_to(place.basis.y))
+			if off > 0.003 or tilt > 2.0:
+				problems.append("seat %d card %d does not lie at its place (%.0f mm off, tilted %.0f degrees)" % [seat, slot, off * 1000.0, tilt])
 	return problems
 
 
@@ -1341,16 +1394,26 @@ func _play_cards() -> Dictionary:
 						shots["holding"] = true
 						await _seconds(0.7)
 						await _shot("20_holding_drawn_card", true)
-						# The card in the hand must stay in view when the player zooms in on the own row.
-						await _test_zoom(_card_table._slot_pos(me, 0), 4)
-						var held_at: Vector2 = _player.active_camera().unproject_position(_card_table._held.global_position)
-						if not Rect2(Vector2.ZERO, Vector2(TEST_SIZE)).grow(-40.0).has_point(held_at):
-							problems.append("the card in the hand left the zoomed view (%s)" % held_at)
-						await _shot("c_holding_zoom_own")
-						await _test_zoom(_card_table._slot_pos(me, 0), -4)
+						problems.append_array(_held_card_problems(me))
+						problems.append_array(_stray_cards())
+						# A closer look at the card in the hand.
+						var in_hand: Vector3 = _card_table._held.global_position
+						await _test_zoom(in_hand, 2)
+						await _shot("d_holding_zoom_hand")
+						await _test_zoom(in_hand, -2)
 				elif rules.phase == CardGameRules.Phase.PLAY and rules.current_seat != me and shots.has("holding") and not shots.has("friend"):
 					shots["friend"] = true
-					await _seconds(1.3)
+					# At the normal pace, until a friend has a card in the hand (a friend may also ring at once).
+					_card_table.pace = 1.0
+					var waited: float = 0.0
+					while waited < 8.0 and rules.current_seat != me and rules.phase == CardGameRules.Phase.PLAY:
+						var friend_hold: CharacterCardHold = _card_table._hand(rules.current_seat)
+						if _card_table._held != null and friend_hold != null and friend_hold.card == _card_table._held and friend_hold.weight >= 0.99:
+							problems.append_array(_held_card_problems(rules.current_seat))
+							out["card_friend_hold_checked"] = true
+							break
+						await _seconds(0.05)
+						waited += 0.05
 					await _shot("21_friend_plays", true)
 					_card_table.pace = 8.0
 		await _seconds(0.04)

@@ -34,6 +34,12 @@ const SURFACE_GAP: float = 0.0009       # middle of a lying card above the table
 const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near of the centre, between the piles and the own row
 const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
 const BOX_SPOT: Vector2 = Vector2(-0.45, -0.45)     # where the box waits while the game is on the table
+## Where a seat holds the card it drew, measured from its right shoulder: x to its right, z towards
+## the table, y above the table top. The local seat holds it higher, so the table view shows all of it.
+const HOLD_LOCAL: Vector3 = Vector3(0.10, 0.30, 0.36)
+const HOLD_FRIEND: Vector3 = Vector3(0.06, 0.21, 0.27)
+## How far the local seat's card leans in the picture: 0 = upright on the screen, 1 = upright in the room.
+const HOLD_LEAN: float = 0.35
 ## The word for each power, the same as on the cards.
 const POWER_WORDS: Dictionary[CardDeck.Power, String] = {
 	CardDeck.Power.PEEK_OWN: "KUK", CardDeck.Power.PEEK_OTHER: "ŠPEH", CardDeck.Power.SWAP: "VÝMĚNA",
@@ -235,12 +241,27 @@ static func _angles(forward: Vector3) -> Vector2:
 	return Vector2(atan2(-forward.x, -forward.z), asin(clampf(forward.y, -1.0, 1.0)))
 
 
+## The place of the card a seated character holds: in front of its right shoulder, above the table
+## (`center`, the middle of the table top), its face to the holder. `dir` points from the table
+## centre to the seat. The card of the local seat faces the table view, not the head of the body.
+static func hold_place(hold: CharacterCardHold, center: Vector3, dir: Vector3, local: bool) -> Transform3D:
+	var offset: Vector3 = HOLD_LOCAL if local else HOLD_FRIEND
+	var pos: Vector3 = hold.shoulder_world() - dir * offset.z + Vector3.UP.cross(dir) * offset.x
+	pos.y = center.y + offset.y
+	if not local:
+		return _facing(pos, hold.eye_world())
+	# Seen from above, a card that stands upright in the room leans far over in the picture.
+	var view: Transform3D = focus_view(center, dir)
+	return _facing(pos, view.origin, view.basis.y.lerp(Vector3.UP, HOLD_LEAN))
+
+
 ## Tells the table where the local player looks from right now and with which field of view (the
-## view may be zoomed in). What the player holds up in front of the eyes stays in front of them.
+## view may be zoomed in). What is lifted up in front of the eyes stays in front of them.
 func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 	_view = view
 	_view_spread = sqrt(tan(deg_to_rad(fov) * 0.5) / tan(deg_to_rad(FOCUS_FOV) * 0.5))
-	if _held == null or rules == null or local_seat < 0 or rules.current_seat != local_seat:
+	# A card in the hand stays in the hand; only a local seat without a body holds it before the eyes.
+	if _held == null or rules == null or local_seat < 0 or rules.current_seat != local_seat or _hand(local_seat) != null:
 		return
 	var running: Tween = _held.get_meta(&"tween") if _held.has_meta(&"tween") else null
 	if running == null or not running.is_running():
@@ -291,6 +312,10 @@ func close() -> void:
 		return
 	rules.happened.disconnect(_on_event)
 	rules.secret.disconnect(_on_secret)
+	for index: int in range(_seats.size()):
+		var hold: CharacterCardHold = _hand(index)
+		if hold != null:
+			hold.drop()
 	for seat: Dictionary in _seats:
 		var rig: CharacterRig = seat["rig"]
 		if rig != null and bool(seat.get("npc", false)):
@@ -685,8 +710,7 @@ func _on_event(event: Dictionary) -> void:
 			_held = _new_card(CardArt.BLANK)
 			_held.global_transform = _deck_top.global_transform
 			_refresh_piles()
-			_fly(_held, _hold_xform(who), MOVE_SEC, 0.05)
-			_reach(who, _pile_pos(true))
+			_to_hand(who, _held, _pile_pos(true))
 			_look_at(_pile_pos(true))
 			_busy(MOVE_SEC + 0.5)
 		"take":
@@ -694,8 +718,7 @@ func _on_event(event: Dictionary) -> void:
 			_held = _new_card(int(event["card"]))
 			_held.global_transform = _discard_top.global_transform
 			_refresh_piles()
-			_fly(_held, _hold_xform(taker), MOVE_SEC, 0.05)
-			_reach(taker, _pile_pos(false))
+			_to_hand(taker, _held, _pile_pos(false))
 			_look_at(_pile_pos(false))
 			_busy(MOVE_SEC + 0.5)
 		"swap":
@@ -709,16 +732,14 @@ func _on_event(event: Dictionary) -> void:
 			# A card from the discard pile lies face up for everybody.
 			placed.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
 			_cards[owner_seat][owner_slot] = placed
-			_fly(placed, _row_xform(owner_seat, owner_slot), MOVE_SEC, 0.03)
-			_reach(owner_seat, _slot_pos(owner_seat, owner_slot))
+			_from_hand(owner_seat, placed, _row_xform(owner_seat, owner_slot), MOVE_SEC, 0.03)
 			_look_at(_slot_pos(owner_seat, owner_slot))
 			_busy(MOVE_SEC + 0.3)
 		"discard":
 			var thrown: MeshInstance3D = _held
 			_held = null
 			thrown.mesh = CardArt.card_mesh(int(event["card"]))
-			_fly(thrown, _pile_top_xform(false), MOVE_SEC, 0.05, _landed_on_discard.bind(thrown))
-			_reach(int(event["seat"]), _pile_pos(false))
+			_from_hand(int(event["seat"]), thrown, _pile_top_xform(false), MOVE_SEC, 0.05, _landed_on_discard.bind(thrown))
 			_look_at(_pile_pos(false))
 			_busy(MOVE_SEC + 0.4)
 		"power_peek":
@@ -1003,13 +1024,90 @@ func _show_marks() -> void:
 			_place_frame(frame, _slot_target(local_seat, int(_marked[index]), "", {}))
 
 
-## Where a seat holds the card it drew: in front of its own eyes.
+## Where a seat holds the card it drew: in its right hand. A seat without a body holds it in the air.
 func _hold_xform(seat: int) -> Transform3D:
+	var dir: Vector3 = _seats[seat]["dir"]
+	var hold: CharacterCardHold = _hand(seat)
+	if hold != null:
+		return hold_place(hold, _center, dir, seat == local_seat)
 	if seat == local_seat:
 		# In a zoomed view the card is held higher, clear of the own row at the bottom of the picture.
 		return _facing(_before_eyes(0.43, 0.22, -0.075 + 0.33 * (1.0 - _view_spread)), _view.origin)
-	var dir: Vector3 = _seats[seat]["dir"]
 	return _facing(_center + dir * 0.61 + Vector3.UP * 0.19, _seats[seat]["eye"])
+
+
+## The card hold of the character on a seat, or null for a seat without a body.
+func _hand(seat: int) -> CharacterCardHold:
+	if seat < 0 or seat >= _seats.size():
+		return null
+	var rig: CharacterRig = _seats[seat]["rig"]
+	return rig.card_hold() if rig != null and is_instance_valid(rig) else null
+
+
+## A card goes from where it lies (near `from_point`) into the hand of a seat: the hand comes to
+## meet it and lifts it to where the seat holds a card.
+func _to_hand(seat: int, card: MeshInstance3D, from_point: Vector3) -> void:
+	var hold: CharacterCardHold = _hand(seat)
+	if hold == null:
+		_fly(card, _hold_xform(seat), MOVE_SEC, 0.05)
+		_reach(seat, from_point)
+		return
+	_let_go(card)
+	hold.card = card
+	hold.goal = card.global_transform
+	var tween: Tween = card.create_tween()
+	card.set_meta(&"tween", tween)
+	tween.tween_method(_step_to_hand.bind(hold, card.global_transform, _hold_xform(seat)), 0.0, 1.0, MOVE_SEC / pace)
+
+
+func _step_to_hand(amount: float, hold: CharacterCardHold, from: Transform3D, to: Transform3D) -> void:
+	hold.goal = _between(from, to, amount, 0.05)
+	hold.weight = amount
+	hold.attach = smoothstep(0.25, 1.0, amount)
+
+
+## A card leaves the hand of a seat for `to`: the hand carries it as far as the arm reaches and comes back.
+func _from_hand(seat: int, card: MeshInstance3D, to: Transform3D, seconds: float, arc: float, then: Callable = Callable()) -> void:
+	var hold: CharacterCardHold = _hand(seat)
+	if hold == null or hold.card != card:
+		_fly(card, to, seconds, arc, then)
+		_reach(seat, to.origin)
+		return
+	if card.has_meta(&"tween"):
+		var running: Tween = card.get_meta(&"tween")
+		if running != null and running.is_valid():
+			running.kill()
+	var tween: Tween = card.create_tween()
+	card.set_meta(&"tween", tween)
+	tween.tween_method(_step_from_hand.bind(hold, hold.goal, to, arc), 0.0, 1.0, seconds / pace)
+	tween.tween_callback(_arrive.bind(card, to))
+	if then.is_valid():
+		tween.tween_callback(then)
+
+
+func _step_from_hand(amount: float, hold: CharacterCardHold, from: Transform3D, to: Transform3D, arc: float) -> void:
+	hold.goal = _between(from, to, amount, arc)
+	hold.attach = 1.0 - smoothstep(0.15, 0.7, amount)
+	hold.weight = 1.0 - smoothstep(0.5, 1.0, amount)
+
+
+## The end of the way out of a hand. The hold places the card only once a frame, after the tweens,
+## so the last step is made here: the card lies exactly at `to` before the hand lets go.
+func _arrive(card: Node3D, to: Transform3D) -> void:
+	card.global_transform = to
+	_let_go(card)
+
+
+## Whoever holds `card` lets it go: the card stays where it is, the hand goes back to rest.
+func _let_go(card: Node3D) -> void:
+	for seat: int in range(_seats.size()):
+		var hold: CharacterCardHold = _hand(seat)
+		if hold == null or hold.card != card:
+			continue
+		hold.card = null
+		hold.attach = 0.0
+		if hold.weight > 0.0:
+			hold.create_tween().tween_property(hold, "weight", 0.0, 0.3 / pace)
 
 
 ## A place in front of the local player's eyes: `depth` ahead, `side` to the right and `up`, measured
@@ -1028,10 +1126,10 @@ static func _flat(pos: Vector3, toward: Vector3, face_up: bool) -> Transform3D:
 	return Transform3D(turned, pos)
 
 
-## Held up at `pos` so that somebody at `eye` sees the face, top edge up.
-static func _facing(pos: Vector3, eye: Vector3) -> Transform3D:
+## Held up at `pos` so that somebody at `eye` sees the face, top edge up (towards `up_side`).
+static func _facing(pos: Vector3, eye: Vector3, up_side: Vector3 = Vector3.UP) -> Transform3D:
 	var y: Vector3 = (eye - pos).normalized()
-	var up: Vector3 = Vector3.UP - y * Vector3.UP.dot(y)
+	var up: Vector3 = up_side - y * up_side.dot(y)
 	up = up.normalized() if up.length() > 0.001 else Vector3.FORWARD
 	var z: Vector3 = -up
 	return Transform3D(Basis(y.cross(z), y, z), pos)
@@ -1048,6 +1146,7 @@ func _fly(node: Node3D, to: Transform3D, seconds: float, arc: float, then: Calla
 		var running: Tween = node.get_meta(&"tween")
 		if running != null and running.is_valid():
 			running.kill()
+	_let_go(node)
 	var tween: Tween = node.create_tween()
 	node.set_meta(&"tween", tween)
 	var from: Transform3D = node.global_transform
@@ -1071,10 +1170,15 @@ func _fly_later(node: Node3D, delay: float, to: Transform3D, seconds: float, arc
 
 
 func _step_fly(amount: float, node: Node3D, from: Transform3D, to: Transform3D, arc: float) -> void:
+	node.global_transform = _between(from, to, amount, arc)
+
+
+## The place `amount` (0..1) of the way from `from` to `to`, eased, along a small arc.
+static func _between(from: Transform3D, to: Transform3D, amount: float, arc: float) -> Transform3D:
 	var eased: float = smoothstep(0.0, 1.0, amount)
 	var turn: Quaternion = from.basis.orthonormalized().get_rotation_quaternion().slerp(to.basis.orthonormalized().get_rotation_quaternion(), eased)
 	var scale_now: Vector3 = from.basis.get_scale().lerp(to.basis.get_scale(), eased)
-	node.global_transform = Transform3D(Basis(turn).scaled(scale_now), from.origin.lerp(to.origin, eased) + Vector3.UP * (sin(eased * PI) * arc))
+	return Transform3D(Basis(turn).scaled(scale_now), from.origin.lerp(to.origin, eased) + Vector3.UP * (sin(eased * PI) * arc))
 
 
 func _wiggle(node: Node3D) -> void:

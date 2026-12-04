@@ -54,6 +54,7 @@ var _glasses_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
 var _hand_rest: CharacterHandRest = null
 var _hand_rest_height: float = NAN
+var _card_hold: CharacterCardHold = null
 var _head_hidden: bool = false
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
@@ -327,8 +328,20 @@ func _apply_hand_rest() -> void:
 		_hand_rest = CharacterHandRest.new()
 		_hand_rest.name = "CharacterHandRest"
 		_skeleton.add_child(_hand_rest)
+		if _card_hold != null:
+			_skeleton.move_child(_card_hold, -1)     # the card hold works on top of the rested hands
 	_hand_rest.surface_height = _hand_rest_height
 	_hand_rest.active = true
+
+
+## The modifier that holds a playing card in the right hand (made on first use; it does nothing
+## until it is given a card), or null while the rig has no skeleton.
+func card_hold() -> CharacterCardHold:
+	if _card_hold == null and _skeleton != null:
+		_card_hold = CharacterCardHold.new()
+		_card_hold.name = "CharacterCardHold"
+		_skeleton.add_child(_card_hold)
+	return _card_hold
 
 
 func get_spring_simulator() -> SpringBoneSimulator3D:
