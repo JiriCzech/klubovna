@@ -14,13 +14,15 @@ signal open_requested
 signal pack_requested
 signal rules_sheet_requested
 
-## How the local player looks at the table while playing.
-enum FocusStyle {
-	WIDE,       ## from above the own seat: the whole table and the friends' faces, small cards
-	CLOSE,      ## closer and steeper: big cards, the friends' faces are out of view
-	LEAN,       ## in between; the view leans towards whatever the pointer is on
-}
-static var focus_style: FocusStyle = FocusStyle.WIDE
+## The local player's view of the table. At rest: the whole table and the friends' faces. Zoomed in
+## (mouse wheel): a narrow view from a little further over the table, to read cards and faces.
+const FOCUS_FOV: float = 64.0
+const ZOOM_FOV: float = 22.0
+const ZOOM_LEAN_IN: float = 0.25        # fully zoomed in: how far the eye has moved towards the table centre
+const ZOOM_LEAN_UP: float = 0.08        # ... and up
+const ZOOM_CENTER: float = 0.6          # fully zoomed in: how far the thing under the pointer has moved to the middle of the screen (0..1)
+const ZOOM_REACH: float = 0.80          # the pointer is "on the table" within this distance from its centre
+const ZOOM_FAR: float = 1.7             # how far away the thing under the pointer is taken to be otherwise
 
 const ROW_RADIUS: float = 0.43          # own cards: distance of the row from the table centre
 const SLOT_STEP: float = 0.074
@@ -29,7 +31,6 @@ const OVERLAP_LIFT: float = 0.0009      # cards of a squeezed row overlap; each 
 const PILE_OFFSET: float = 0.052        # deck and discard pile: left and right of the centre
 const CARD_STEP: float = 0.0003         # height one card adds to a pile
 const SURFACE_GAP: float = 0.0008       # middle of a lying card above the table (half its thickness, its bow, a little air)
-const LEAN_DEPTH: float = 0.26          # FocusStyle.LEAN: how far the view moves towards what the pointer is on
 const DEAL_SEC: float = 0.24
 const MOVE_SEC: float = 0.42
 const SHOW_SEC: float = 1.7
@@ -81,6 +82,7 @@ var npc_refusals: int = 0
 var _center: Vector3 = Vector3.ZERO
 var _local_dir: Vector3 = Vector3.BACK
 var _view: Transform3D = Transform3D.IDENTITY
+var _view_spread: float = 1.0            # 1 at rest, smaller when the view is zoomed in (see `_before_eyes`)
 var _seats: Array[Dictionary] = []          # rules seat -> {name, dir, eye, rig, brain}
 var _ready_to_play: bool = false
 ## The edition whose cards lie on the table.
@@ -158,34 +160,79 @@ func box_on_table() -> bool:
 
 
 ## Where a seat looks from when it concentrates on the table (the focus view of the local player),
-## in the current `focus_style`.
+## at rest. `dir` points from the table centre to the seat.
 static func focus_view(center: Vector3, dir: Vector3) -> Transform3D:
 	var eye: Vector3 = center + dir * 0.88 + Vector3.UP * 0.74
-	var aim: Vector3 = center - dir * 0.06
-	match focus_style:
-		FocusStyle.CLOSE:
-			eye = center + dir * 0.70 + Vector3.UP * 0.58
-			aim = center + dir * 0.12
-		FocusStyle.LEAN:
-			eye = center + dir * 0.80 + Vector3.UP * 0.66
-			aim = center + dir * 0.02
-	return Transform3D(Basis.IDENTITY, eye).looking_at(aim, Vector3.UP)
+	return Transform3D(Basis.IDENTITY, eye).looking_at(center - dir * 0.06, Vector3.UP)
 
 
-## Field of view that goes with `focus_view()`.
-static func focus_fov() -> float:
-	match focus_style:
-		FocusStyle.CLOSE:
-			return 56.0
-		FocusStyle.LEAN:
-			return 60.0
-	return 64.0
+## Field of view when zoomed in by `amount` (0 = at rest, 1 = fully). Each step magnifies by the same factor.
+static func zoom_fov(amount: float) -> float:
+	var rest: float = tan(deg_to_rad(FOCUS_FOV) * 0.5)
+	var full: float = tan(deg_to_rad(ZOOM_FOV) * 0.5)
+	return rad_to_deg(atan(rest * pow(full / rest, clampf(amount, 0.0, 1.0))) * 2.0)
 
 
-## Tells the table where the local player looks from right now (the view may lean). What the player
-## holds up in front of the eyes stays in front of them.
-func set_view(view: Transform3D) -> void:
+## The focus view zoomed in by `amount`, aimed by `aim`: x = turned to the left and y = turned up
+## from the view at rest (radians), z = how far the eye leans over the table (0..1).
+static func zoom_view(center: Vector3, dir: Vector3, amount: float, aim: Vector3) -> Transform3D:
+	var rest: Vector2 = _angles(-focus_view(center, dir).basis.z)
+	var forward: Vector3 = Basis.from_euler(Vector3(rest.y + aim.y, rest.x + aim.x, 0.0)) * Vector3.FORWARD
+	return Transform3D(_zoom_basis(dir, forward), _zoom_eye(center, dir, amount, aim.z))
+
+
+## The aim for `zoom_view()` when the wheel is turned with the pointer at the screen place `screen`
+## (x to the right, y up, both -1..1) over the world point `point`. The point stays near the pointer
+## while it grows, and moves towards the middle of the screen (`ZOOM_CENTER`), so a face or a row at
+## the edge of the view at rest is not cut off. `aspect` = width of the view divided by its height.
+static func zoom_aim(center: Vector3, dir: Vector3, amount: float, point: Vector3, screen: Vector2, aspect: float) -> Vector3:
+	# Cards on the far side are seen at a flat angle: the further away the point, the more the eye leans in.
+	var lean: float = clampf(0.5 - (point - center).dot(dir) / ROW_RADIUS * 0.5, 0.0, 1.0)
+	var half: float = tan(deg_to_rad(zoom_fov(amount)) * 0.5)
+	# The pointer's ray as the camera sees it, and the direction it has to have in the room.
+	var place: Vector2 = screen * (1.0 - ZOOM_CENTER * amount)
+	var ray: Vector3 = Vector3(place.x * aspect * half, place.y * half, -1.0).normalized()
+	var wanted: Vector3 = (point - _zoom_eye(center, dir, amount, lean)).normalized()
+	# Turn the view until its pointer ray is the wanted direction. A few rounds are enough.
+	var forward: Vector3 = wanted
+	for round: int in range(8):
+		forward = (Quaternion(_zoom_basis(dir, forward) * ray, wanted) * forward).normalized()
+	var rest: Vector2 = _angles(-focus_view(center, dir).basis.z)
+	var angles: Vector2 = _angles(forward)
+	return Vector3(wrapf(angles.x - rest.x, -PI, PI), clampf(angles.y, deg_to_rad(-88.0), deg_to_rad(30.0)) - rest.y, lean)
+
+
+## What the pointer's ray points at, for the zoom: the place on the table, or a place at about the
+## friends' distance when the ray misses the table.
+static func zoom_point(center: Vector3, origin: Vector3, normal: Vector3) -> Vector3:
+	var hit: Variant = Plane(Vector3.UP, center.y).intersects_ray(origin, normal)
+	if hit != null:
+		var spot: Vector3 = hit
+		if Vector2(spot.x - center.x, spot.z - center.z).length() < ZOOM_REACH:
+			return spot
+	return origin + normal * ZOOM_FAR
+
+
+static func _zoom_eye(center: Vector3, dir: Vector3, amount: float, lean: float) -> Vector3:
+	return center + dir * (0.88 - ZOOM_LEAN_IN * amount * lean) + Vector3.UP * (0.74 + ZOOM_LEAN_UP * amount * lean)
+
+
+## A view that looks along `forward`. Looking down on the table, its far side stays at the top of
+## the picture (the table does not turn on the screen); looking level, the view stays upright.
+static func _zoom_basis(dir: Vector3, forward: Vector3) -> Basis:
+	return Basis.looking_at(forward, Vector3.UP.lerp(-dir, smoothstep(0.5, 0.95, -forward.y)))
+
+
+## A direction as angles: x = turned to the left of -Z, y = raised above level (radians).
+static func _angles(forward: Vector3) -> Vector2:
+	return Vector2(atan2(-forward.x, -forward.z), asin(clampf(forward.y, -1.0, 1.0)))
+
+
+## Tells the table where the local player looks from right now and with which field of view (the
+## view may be zoomed in). What the player holds up in front of the eyes stays in front of them.
+func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 	_view = view
+	_view_spread = sqrt(tan(deg_to_rad(fov) * 0.5) / tan(deg_to_rad(FOCUS_FOV) * 0.5))
 	if _held == null or rules == null or local_seat < 0 or rules.current_seat != local_seat:
 		return
 	var running: Tween = _held.get_meta(&"tween") if _held.has_meta(&"tween") else null
@@ -201,6 +248,7 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 	_seats = seats
 	_local_dir = (seats[maxi(local, 0)]["dir"] as Vector3)
 	_view = focus_view(_center, _local_dir)
+	_view_spread = 1.0
 	_cards.clear()
 	for index: int in range(seats.size()):
 		var row: Array = []
@@ -814,8 +862,7 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var home: Transform3D = _row_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
-		var spot: Vector3 = _view.origin - _view.basis.z * 0.30 - _view.basis.x * 0.03 - _view.basis.y * 0.01
-		shown = _facing(spot, _view.origin)
+		shown = _facing(_before_eyes(0.30, -0.03, -0.01), _view.origin)
 	else:
 		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.10, _seats[viewer]["eye"])
 	_look_at(_slot_pos(seat, slot))
@@ -936,10 +983,17 @@ func _show_marks() -> void:
 ## Where a seat holds the card it drew: in front of its own eyes.
 func _hold_xform(seat: int) -> Transform3D:
 	if seat == local_seat:
-		var spot: Vector3 = _view.origin - _view.basis.z * 0.36 + _view.basis.x * 0.19 - _view.basis.y * 0.07
-		return _facing(spot, _view.origin)
+		# In a zoomed view the card is held higher, clear of the own row at the bottom of the picture.
+		return _facing(_before_eyes(0.36, 0.19, -0.07 + 0.30 * (1.0 - _view_spread)), _view.origin)
 	var dir: Vector3 = _seats[seat]["dir"]
 	return _facing(_center + dir * 0.60 + Vector3.UP * 0.17, _seats[seat]["eye"])
+
+
+## A place in front of the local player's eyes: `depth` ahead, `side` to the right and `up`, measured
+## in the view at rest. In a zoomed view the place keeps its spot on the screen; it moves away from
+## the eyes, so what is held there grows less than the table does.
+func _before_eyes(depth: float, side: float, up: float) -> Vector3:
+	return _view.origin - _view.basis.z * (depth / _view_spread) + (_view.basis.x * side + _view.basis.y * up) * _view_spread
 
 
 ## Lying on the table at `pos`, top edge pointing along `toward`.

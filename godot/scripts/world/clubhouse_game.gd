@@ -33,6 +33,8 @@ const CARD_BOX_ID: String = "card_game"
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
 const FRIEND_OUTFIT_SEED: int = 7
 const DEAL_REPEAT_SEC: float = 0.11
+const ZOOM_STEP: float = 0.25           # focus mode: one notch of the mouse wheel (the whole zoom is 0..1)
+const ZOOM_SPEED: float = 10.0          # how fast the view follows the wheel
 const PROMPT_BOTTOM: float = -150.0
 const PROMPT_BOTTOM_FOCUS: float = -34.0
 ## The card game ends sooner in the autotest.
@@ -56,8 +58,11 @@ var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
 var _rules_panel: Control = null
 var _repeat_left: float = 0.0
-var _focus_base: Transform3D = Transform3D.IDENTITY     # the focus view at rest (before any lean)
-var _lean: float = 0.0                                  # 0..1, how far the view leans towards the pointer
+var _focus_dir: Vector3 = Vector3.BACK                  # focus mode: from the table centre to the own seat
+var _zoom: float = 0.0                                  # focus mode: how far the view is zoomed in right now (0..1)
+var _zoom_aim: Vector3 = Vector3.ZERO                   # ... and where it is aimed (see `CardTable.zoom_view`)
+var _zoom_goal: float = 0.0                             # where the mouse wheel has set the zoom
+var _zoom_aim_goal: Vector3 = Vector3.ZERO
 var _pick_misses: int = 0
 ## Autotest only: lets real input events through and counts the mouse events that arrive.
 var _probe_input: bool = false
@@ -387,7 +392,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if _player.is_focused():
 		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
-			_focus_click((event as InputEventMouseButton).button_index)
+			var button: MouseButton = (event as InputEventMouseButton).button_index
+			if (button == MOUSE_BUTTON_WHEEL_UP or button == MOUSE_BUTTON_WHEEL_DOWN) and not _rules_panel.visible:
+				_zoom_at(_container.get_local_mouse_position(), 1 if button == MOUSE_BUTTON_WHEEL_UP else -1)
+			else:
+				_focus_click(button)
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion: InputEventMouseMotion = event
@@ -432,8 +441,8 @@ func _process(delta: float) -> void:
 	if _card_table != null and _card_table.is_prepared():
 		_card_table.tick(delta)
 		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible:
+			_update_zoom(delta)
 			_update_table_hover()
-			_update_lean(delta)
 			if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and bool(_card_table.hovered().get("repeat", false)):
 				_repeat_left -= delta
 				if _repeat_left <= 0.0:
@@ -475,9 +484,14 @@ func _enter_focus() -> void:
 	var seat_id: String = _state.seat_of(_player.participant_id)
 	if seat_id.is_empty():
 		return
-	_focus_base = CardTable.focus_view(_room.table_center(), _seat_dir(seat_id))
-	_lean = 0.0
-	_player.enter_focus(_focus_base, CardTable.focus_fov())
+	_focus_dir = _seat_dir(seat_id)
+	_zoom = 0.0
+	_zoom_goal = 0.0
+	_zoom_aim = Vector3.ZERO
+	_zoom_aim_goal = Vector3.ZERO
+	var rest: Transform3D = CardTable.focus_view(_room.table_center(), _focus_dir)
+	_player.enter_focus(rest, CardTable.FOCUS_FOV)
+	_card_table.set_view(rest)
 	_crosshair.visible = false
 	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
 	if _autotest_dir.is_empty():
@@ -501,21 +515,39 @@ func _update_table_hover() -> void:
 	_card_table.hover_ray(camera.project_ray_origin(point), camera.project_ray_normal(point))
 
 
-## FocusStyle.LEAN: the view moves along the pointer's ray towards what the pointer is on, so that
-## thing stays under the pointer while it grows.
-func _update_lean(delta: float) -> void:
-	if CardTable.focus_style != CardTable.FocusStyle.LEAN:
+## The mouse wheel in focus mode: `steps` notches in (positive) or out, with the pointer at `pixel`.
+## Zooming in keeps what is under the pointer under the pointer; zooming out leads back to the view at rest.
+func _zoom_at(pixel: Vector2, steps: int) -> void:
+	var amount: float = clampf(_zoom_goal + ZOOM_STEP * float(steps), 0.0, 1.0)
+	if _player.focus_blending() or is_equal_approx(amount, _zoom_goal):
 		return
-	_lean = move_toward(_lean, 0.0 if _card_table.hovered().is_empty() else 1.0, delta * 3.5)
-	_apply_lean(_container.get_local_mouse_position())
+	if steps > 0:
+		var camera: Camera3D = _player.active_camera()
+		var size: Vector2 = camera.get_viewport().get_visible_rect().size
+		var screen: Vector2 = Vector2(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0)
+		var center: Vector3 = _room.table_center()
+		var point: Vector3 = CardTable.zoom_point(center, camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+		_zoom_aim_goal = CardTable.zoom_aim(center, _focus_dir, amount, point, screen, size.x / size.y)
+	else:
+		# Back towards the view at rest; the lean over the table fades with the zoom by itself.
+		_zoom_aim_goal = Vector3(_zoom_aim_goal.x * amount / _zoom_goal, _zoom_aim_goal.y * amount / _zoom_goal, _zoom_aim_goal.z)
+	_zoom_goal = amount
 
 
-func _apply_lean(point: Vector2) -> void:
-	var camera: Camera3D = _player.active_camera()
-	var view: Transform3D = _focus_base
-	view.origin += camera.project_ray_normal(point) * (CardTable.LEAN_DEPTH * smoothstep(0.0, 1.0, _lean))
-	_player.nudge_focus(view)
-	_card_table.set_view(view)
+## Moves the view towards the zoom the wheel has set. With `delta` below zero it arrives at once.
+func _update_zoom(delta: float) -> void:
+	if _zoom == _zoom_goal and _zoom_aim == _zoom_aim_goal:
+		return
+	var weight: float = 1.0 if delta < 0.0 else 1.0 - exp(-ZOOM_SPEED * delta)
+	_zoom = lerpf(_zoom, _zoom_goal, weight)
+	_zoom_aim = _zoom_aim.lerp(_zoom_aim_goal, weight)
+	if absf(_zoom - _zoom_goal) < 0.002 and _zoom_aim.distance_to(_zoom_aim_goal) < 0.0005:
+		_zoom = _zoom_goal
+		_zoom_aim = _zoom_aim_goal
+	var view: Transform3D = CardTable.zoom_view(_room.table_center(), _focus_dir, _zoom, _zoom_aim)
+	var fov: float = CardTable.zoom_fov(_zoom)
+	_player.nudge_focus(view, fov)
+	_card_table.set_view(view, fov)
 
 
 func _focus_click(button: MouseButton) -> void:
@@ -539,6 +571,7 @@ func _focus_prompt() -> String:
 			parts.append("[PTM] %s" % hovered["alt_text"])
 	if _card_table.can_skip():
 		parts.append("[PTM] Nevyužít sílu")
+	parts.append("[Kolečko] Přiblížit")
 	parts.append("[F] Zpět")
 	return "    ".join(parts)
 
@@ -946,38 +979,63 @@ func _set_friends_calling(allowed: bool) -> void:
 			seat.erase("saved_call_at")
 
 
-## Test helper: the same moment of the game through every candidate focus view (`c_<tag>_view_<n>.png`).
-## Returns how wide an own card is on the screen in each of them, in pixels.
-func _shoot_focus_styles(tag: String) -> Dictionary:
-	var widths: Dictionary = {}
-	var keep: CardTable.FocusStyle = CardTable.focus_style
-	var me: int = _card_table.local_seat
-	var seat_dir: Vector3 = _seat_dir(_state.seat_of(_player.participant_id))
-	var own: Vector3 = _card_table._slot_pos(me, 0)
-	var half: Vector3 = Vector3.UP.cross(seat_dir) * (CardArt.CARD_SIZE.x * 0.5)
-	for style: CardTable.FocusStyle in [CardTable.FocusStyle.WIDE, CardTable.FocusStyle.CLOSE, CardTable.FocusStyle.LEAN]:
-		CardTable.focus_style = style
-		_focus_base = CardTable.focus_view(_room.table_center(), seat_dir)
-		_lean = 0.0
-		_player.refocus(_focus_base, CardTable.focus_fov(), 0.0)
-		_card_table.set_view(_focus_base)
-		await _frames(2)
-		var camera: Camera3D = _player.active_camera()
-		if style == CardTable.FocusStyle.LEAN:
-			widths["%d_rest" % style] = snappedf(camera.unproject_position(own + half).distance_to(camera.unproject_position(own - half)), 0.1)
-			await _shot("c_%s_view_%d_rest" % [tag, style])
-			_lean = 1.0
-			_apply_lean(camera.unproject_position(own))
-			await _frames(2)
-		widths[str(style)] = snappedf(camera.unproject_position(own + half).distance_to(camera.unproject_position(own - half)), 0.1)
-		await _shot("c_%s_view_%d" % [tag, style])
-	CardTable.focus_style = keep
-	_focus_base = CardTable.focus_view(_room.table_center(), seat_dir)
-	_lean = 0.0
-	_player.refocus(_focus_base, CardTable.focus_fov(), 0.0)
-	_card_table.set_view(_focus_base)
+## Test helper: turns the wheel `steps` notches (in or out) with the pointer over the world point
+## `point` and lets the view arrive. Returns how far the point then is from the screen place the
+## zoom promises for it, in pixels.
+func _test_zoom(point: Vector3, steps: int) -> float:
+	var camera: Camera3D = _player.active_camera()
+	var pixel: Vector2 = camera.unproject_position(point)
+	for step: int in range(absi(steps)):
+		_zoom_at(pixel, signi(steps))
+	_update_zoom(-1.0)
 	await _frames(2)
-	return widths
+	var middle: Vector2 = Vector2(TEST_SIZE) * 0.5
+	var promised: Vector2 = middle + (pixel - middle) * (1.0 - CardTable.ZOOM_CENTER * _zoom_goal)
+	return snappedf(camera.unproject_position(point).distance_to(promised), 0.1)
+
+
+## Test helper: how wide the first card of a seat's row is on the screen, in pixels.
+func _test_card_px(seat: int) -> float:
+	var camera: Camera3D = _player.active_camera()
+	var middle: Vector3 = _card_table._slot_pos(seat, 0)
+	var half: Vector3 = Vector3.UP.cross(_card_table._seats[seat]["dir"] as Vector3) * (CardArt.CARD_SIZE.x * 0.5)
+	return snappedf(camera.unproject_position(middle + half).distance_to(camera.unproject_position(middle - half)), 0.1)
+
+
+## Test helper: the same moment of the game at rest and zoomed in on the own row, on the row of the
+## friend across the table and on that friend's face (`c_<tag>_zoom_<what>.png`). Returns card
+## widths on the screen and how well the zoom kept the pointer's place.
+func _shoot_zoom(tag: String, problems: PackedStringArray) -> Dictionary:
+	var out: Dictionary = {}
+	var me: int = _card_table.local_seat
+	var across: int = me
+	for seat: int in range(_card_table._seats.size()):
+		if (_card_table._seats[seat]["dir"] as Vector3).dot(_focus_dir) < (_card_table._seats[across]["dir"] as Vector3).dot(_focus_dir):
+			across = seat
+	var rest: Transform3D = _player.active_camera().global_transform
+	out["rest_own_px"] = _test_card_px(me)
+	out["rest_across_px"] = _test_card_px(across)
+	await _shot("c_%s_zoom_rest" % tag)
+	var looks: Array[Array] = [
+		["own", _card_table._slot_pos(me, 0), 4, me],
+		["across", _card_table._slot_pos(across, 0), 4, across],
+		["face", _card_table._seats[across]["eye"], 2, across],
+	]
+	for look: Array in looks:
+		var what: String = look[0]
+		out["%s_drift_px" % what] = await _test_zoom(look[1], int(look[2]))
+		out["%s_px" % what] = _test_card_px(int(look[3]))
+		out["%s_fov" % what] = snappedf(_player.active_camera().fov, 0.1)
+		await _shot("c_%s_zoom_%s" % [tag, what])
+		await _test_zoom(look[1], -4)
+		var back: Transform3D = _player.active_camera().global_transform
+		if not back.is_equal_approx(rest) or not is_equal_approx(_player.active_camera().fov, CardTable.FOCUS_FOV):
+			problems.append("zooming out after '%s' did not lead back to the view at rest" % what)
+	if float(out["own_drift_px"]) > 3.0 or float(out["across_drift_px"]) > 3.0:
+		problems.append("the zoom did not keep the card where it promised (%s)" % [out])
+	if float(out["across_px"]) < 90.0:
+		problems.append("a card across the table is too small to read when zoomed in (%.1f px)" % float(out["across_px"]))
+	return out
 
 
 ## Every card shown on the table matches the rules: rows as long as the rules' rows, a face-up card
@@ -1048,7 +1106,6 @@ func _play_cards() -> Dictionary:
 		_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	await _shot("18_cards_dealt", true)
 	_card_table.clear_hover()
-	out["card_px_dealt"] = await _shoot_focus_styles("dealt")
 
 	# The first look at an own card: the face the rules told this seat, and nobody else's.
 	var look: Dictionary = brain.next_command(rules.view_for(me))
@@ -1081,7 +1138,7 @@ func _play_cards() -> Dictionary:
 					shots["revealed"] = true
 					await _seconds(0.6)
 					await _shot("22_round_revealed", true)
-					out["card_px_revealed"] = await _shoot_focus_styles("revealed")
+					out["zoom"] = await _shoot_zoom("revealed", problems)
 				turns += rules.turns_taken()
 				if not _table_do({"cmd": "write_score"}):
 					problems.append("the score could not be written")
@@ -1152,6 +1209,13 @@ func _play_cards() -> Dictionary:
 						shots["holding"] = true
 						await _seconds(0.7)
 						await _shot("20_holding_drawn_card", true)
+						# The card in the hand must stay in view when the player zooms in on the own row.
+						await _test_zoom(_card_table._slot_pos(me, 0), 4)
+						var held_at: Vector2 = _player.active_camera().unproject_position(_card_table._held.global_position)
+						if not Rect2(Vector2.ZERO, Vector2(TEST_SIZE)).grow(-40.0).has_point(held_at):
+							problems.append("the card in the hand left the zoomed view (%s)" % held_at)
+						await _shot("c_holding_zoom_own")
+						await _test_zoom(_card_table._slot_pos(me, 0), -4)
 				elif rules.phase == CardGameRules.Phase.PLAY and rules.current_seat != me and shots.has("holding") and not shots.has("friend"):
 					shots["friend"] = true
 					await _seconds(1.3)
