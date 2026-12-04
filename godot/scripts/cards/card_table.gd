@@ -33,6 +33,12 @@ const CARD_STEP: float = 0.0003         # height one card adds to a pile
 const SURFACE_GAP: float = 0.0009       # middle of a lying card above the table (half its thickness, its bow, a little air)
 const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near of the centre, between the piles and the own row
 const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
+const PENCIL_SPOT: Vector2 = Vector2(PAD_SPOT.x + 0.125, PAD_SPOT.y)   # pencil: right of the pad
+const PENCIL_RADIUS: float = 0.0045
+const PENCIL_HALF: float = 0.072        # half its length: body 0.130 and the sharpened end 0.014
+const PENCIL_TURN: float = 0.2          # at home the tip points away from the local seat, this far off straight
+const PENCIL_WRITE_TILT: float = 0.61   # over the pad the tip points down by about 35 degrees ...
+const PENCIL_WRITE_LIFT: float = 0.02   # ... and is this high above the pad's middle
 const BOX_PARK: Vector2 = Vector2(-0.42, -0.42)     # where the open box waits, its base in the upturned lid, while the game is on the table
 const BOX_FLAT_REACH: float = 0.50      # for the game the box lies down at most this far from the centre
 const LID_STICK: float = 0.05           # lid drag: over the first 5 cm of the pointer the lid sticks ...
@@ -121,6 +127,7 @@ var _discard_top: MeshInstance3D = null
 var _bell: Node3D = null
 var _pad: Node3D = null
 var _pad_labels: Node3D = null
+var _pencil: Node3D = null
 var _sheet: Node3D = null
 var _frame: MeshInstance3D = null
 var _select_frame: MeshInstance3D = null
@@ -168,6 +175,7 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	add_child(_gaze)
 	_build_bell()
 	_build_pad()
+	_build_pencil()
 	_build_sheet()
 	_build_box_look()
 	_show_pieces(false)
@@ -550,6 +558,7 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 	_gaze.global_position = _center
 	_bell.global_transform = _flat(_bell_home(), -_local_dir, true)
 	_pad.global_transform = _flat(_spot(PAD_SPOT.x, PAD_SPOT.y), -_local_dir, true)
+	_pencil.global_transform = _pencil_home()
 	_sheet.global_transform = _flat(_spot(SHEET_SPOT.x, SHEET_SPOT.y), -_local_dir, true)
 	var has_box: bool = _box != null and is_instance_valid(_box)
 	if has_box and _box_look != null and not _lid_off:
@@ -1179,6 +1188,8 @@ func _on_event(event: Dictionary) -> void:
 			_update_pad()
 			_wiggle(_pad)
 			_reach(int(event["seat"]), _pad.global_position)
+			# The pencil goes over the pad for a moment, as if it wrote the score, and comes back.
+			_fly(_pencil, _pencil_over_pad(), 0.25, 0.03, Callable(), 0.6, _pencil_home())
 		"game_over":
 			for winner: int in event["winners"]:
 				_set_face(winner, CharacterRig.ExpressionState.SMILE, 8.0)
@@ -1292,6 +1303,19 @@ func _on_top(point: Vector3) -> Vector3:
 
 func _bell_home() -> Vector3:
 	return _spot(0.0, -0.17)
+
+
+## The pencil at rest right of the pad: lying on the table, the tip away from the local seat.
+func _pencil_home() -> Transform3D:
+	return _flat(_spot(PENCIL_SPOT.x, PENCIL_SPOT.y) + Vector3.UP * PENCIL_RADIUS, (-_local_dir).rotated(Vector3.UP, PENCIL_TURN), true)
+
+
+## The pencil writing: turned as at home, the tip down by `PENCIL_WRITE_TILT` and `PENCIL_WRITE_LIFT`
+## above the pad's middle. (With the middle of the pencil there, the tip would go through the pad.)
+func _pencil_over_pad() -> Transform3D:
+	var tilted: Basis = _pencil_home().basis * Basis(Vector3.RIGHT, -PENCIL_WRITE_TILT)
+	var tip: Vector3 = _pad.global_position + Vector3.UP * PENCIL_WRITE_LIFT
+	return Transform3D(tilted, tip - tilted * Vector3(0.0, 0.0, -PENCIL_HALF))
 
 
 ## Bottom middle of a pile. The deck lies in the box until it is taken out (`_deck_travel`) and
@@ -1563,7 +1587,7 @@ func _clear_cards() -> void:
 # --------------------------------------------------------------------------------------------
 
 func _show_pieces(shown: bool) -> void:
-	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _sheet]:
+	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _pencil, _sheet]:
 		piece.visible = shown
 	_frame.visible = false
 	_select_frame.visible = false
@@ -1571,7 +1595,7 @@ func _show_pieces(shown: bool) -> void:
 
 ## The pieces that do not come out of the box: they wait while the deck is still in it.
 func _show_table_pieces(shown: bool) -> void:
-	for piece: Node3D in [_bell, _pad, _sheet]:
+	for piece: Node3D in [_bell, _pad, _pencil, _sheet]:
 		piece.visible = shown
 
 
@@ -1697,6 +1721,42 @@ func _build_pad() -> void:
 	_make_box(Vector3(0.200, 0.007, 0.018), edition.card_color, 0.7, _pad, Vector3(0.0, 0.0035, -0.116))
 	_pad_labels = Node3D.new()
 	_pad.add_child(_pad_labels)
+
+
+## A short yellow pencil. It lies along the node's -Z with the tip at the far end; the node's origin
+## is the middle of the pencil, on its axis.
+func _build_pencil() -> void:
+	_pencil = Node3D.new()
+	_pencil.name = "Pencil"
+	add_child(_pencil)
+	var body: CylinderMesh = CylinderMesh.new()
+	body.top_radius = PENCIL_RADIUS
+	body.bottom_radius = PENCIL_RADIUS
+	body.height = 0.130
+	body.radial_segments = 6
+	body.rings = 1
+	var wood: CylinderMesh = CylinderMesh.new()
+	wood.top_radius = 0.0
+	wood.bottom_radius = PENCIL_RADIUS
+	wood.height = 0.014
+	wood.radial_segments = 6
+	wood.rings = 1
+	var lead: CylinderMesh = CylinderMesh.new()
+	lead.top_radius = 0.0
+	lead.bottom_radius = 0.0015
+	lead.height = 0.004
+	lead.radial_segments = 6
+	lead.rings = 1
+	# From the back end at +PENCIL_HALF along -Z: the body, the sharpened wood, the lead over the
+	# wood's last 4 mm (both end in the same tip).
+	var pieces: Array[Array] = [
+		[body, Color(0.80, 0.60, 0.16), PENCIL_HALF - 0.065],
+		[wood, Color(0.74, 0.60, 0.42), PENCIL_HALF - 0.130 - 0.007],
+		[lead, INK, -PENCIL_HALF + 0.002],
+	]
+	for piece: Array in pieces:
+		var made: MeshInstance3D = _make_piece(piece[0], piece[1], 0.6, _pencil, Vector3(0.0, 0.0, float(piece[2])))
+		made.rotation = Vector3(-PI * 0.5, 0.0, 0.0)     # the mesh's +Y (the cone's point) to -Z
 
 
 func _text(parent: Node3D, text: String, at: Vector3, font_size: int, color: Color) -> Label3D:

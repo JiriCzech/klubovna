@@ -1237,6 +1237,11 @@ func _table_things() -> Array[Dictionary]:
 	var parked: Dictionary = _parked_box()
 	if not parked.is_empty():
 		things.append(parked)
+	var pencil: Node3D = _card_table._pencil
+	if pencil != null and pencil.visible:
+		var tip_dir: Vector3 = -pencil.global_basis.z
+		things.append({"name": "pencil", "group": "pencil", "at": Vector2(pencil.global_position.x, pencil.global_position.z),
+				"along": Vector2(tip_dir.x, tip_dir.z).normalized(), "half": Vector2(CardTable.PENCIL_RADIUS, CardTable.PENCIL_HALF)})
 	return things
 
 
@@ -1568,6 +1573,7 @@ func _play_cards() -> Dictionary:
 					problems.append("the score could not be written")
 				if not shots.has("score"):
 					shots["score"] = true
+					problems.append_array(await _check_pencil(out))
 					await _seconds(0.5)
 					await _shot("23_score_written", true)
 			CardGameRules.Phase.ROUND_DONE:
@@ -1762,6 +1768,27 @@ func _pull_lid(steps: int, share: float, stop_when_open: bool) -> int:
 		if stop_when_open and _card_table.is_open():
 			return step
 	return steps
+
+
+## Test helper, right after a score was written: the pencil goes over the pad (shot
+## `e_pencil_writing`) and comes back home. The times hold at `pace` 1 and faster: the flight takes
+## 0.25 s / pace, the pencil stays 0.6 s, the way back takes 0.3 s / pace.
+func _check_pencil(out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var pencil: Node3D = _card_table._pencil
+	await _seconds(0.35)
+	var off: Vector3 = pencil.global_position - _card_table._pad.global_position
+	var flat: float = Vector2(off.x, off.z).length()
+	out["pencil_pad_m"] = snappedf(flat, 0.001)
+	if flat >= 0.08:
+		problems.append("the pencil did not go to the pad (%.3f m from its middle)" % flat)
+	await _shot("e_pencil_writing", true)
+	await _seconds(1.6)
+	var home: float = pencil.global_position.distance_to(_card_table._pencil_home().origin)
+	out["pencil_home_mm"] = snappedf(home * 1000.0, 0.1)
+	if home > 0.002:
+		problems.append("the pencil did not come back (%.1f mm from home)" % (home * 1000.0))
+	return problems
 
 
 ## Test helper: the parked open box as a flat thing on the table (see `_table_things`), or {} while
