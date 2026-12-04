@@ -2,40 +2,6 @@
   "id": "duha",
   "name": "Duhová",
   "game": "ŠLUS",
-  "suits": [
-    {
-      "name": "plamen",
-      "color": [
-        242,
-        100,
-        72
-      ]
-    },
-    {
-      "name": "hvězda",
-      "color": [
-        252,
-        206,
-        84
-      ]
-    },
-    {
-      "name": "list",
-      "color": [
-        78,
-        204,
-        146
-      ]
-    },
-    {
-      "name": "měsíc",
-      "color": [
-        156,
-        146,
-        244
-      ]
-    }
-  ],
   "ranks": {
     "1": "jasno",
     "2": "skoro jasno",
@@ -53,9 +19,9 @@
   },
   "joker": "duha",
   "card_color": [
-    18,
-    26,
-    60
+    42,
+    35,
+    33
   ],
   "foil_color": [
     226,

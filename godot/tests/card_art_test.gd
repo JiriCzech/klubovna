@@ -13,8 +13,8 @@ func _init() -> void:
 	var edition: CardEdition = CardEdition.load_edition()
 	_check(edition != null, "the default edition loads")
 	if edition != null:
-		_check(edition.suit_names.size() == CardDeck.SUIT_COUNT and edition.rank_names.size() == 14, "four suit names, fourteen rank names")
-		_check(edition.card_name(13 + 6) == "7 (%s)" % edition.suit_names[1] and edition.card_name(CardDeck.JOKER_B) == edition.rank_names[0],
+		_check(edition.rank_names.size() == 14, "fourteen rank names")
+		_check(edition.card_name(13 + 6) == "7" and edition.card_name(CardDeck.JOKER_B) == edition.rank_names[0],
 				"card names come from the edition")
 		_test_atlas(edition)
 	if _failures.is_empty():
@@ -30,8 +30,9 @@ func _check(ok: bool, what: String) -> void:
 		_failures.append(what)
 
 
-## Every face has its own picture: no cell is the blank face, the back, or a copy of another face
-## (except that a rank looks the same in all four suits apart from the suit marks, which still differ).
+## Every rank has its own picture: no face is the blank face, the back, or a copy of a face of another
+## rank. The four cards of a rank look the same (the cards carry no suit marks), the two jokers differ.
+## A face has the foil band of a power exactly when the rules give its card a power.
 func _test_atlas(edition: CardEdition) -> void:
 	var folder: String = "%s/%s" % [CardEdition.ROOT, edition.id]
 	var atlas: Image = Image.load_from_file(ProjectSettings.globalize_path(folder.path_join("atlas.png")))
@@ -54,7 +55,28 @@ func _test_atlas(edition: CardEdition) -> void:
 		_check(_difference(prints[card], prints[CardArt.BLANK]) > 2.0, "face %d is not the blank face" % card)
 		_check(_difference(prints[card], prints[CardArt.BACK]) > 2.0, "face %d is not the back" % card)
 		for other: int in range(card):
-			_check(_difference(prints[card], prints[other]) > 0.15, "faces %d and %d differ" % [card, other])
+			if CardDeck.is_joker(card) or CardDeck.rank(card) != CardDeck.rank(other):
+				_check(_difference(prints[card], prints[other]) > 0.15, "faces %d and %d differ" % [card, other])
+			else:
+				_check(_difference(prints[card], prints[other]) < 0.05, "faces %d and %d (same rank) look the same" % [card, other])
+	if foil == null:
+		return
+	# Inside the round left end of the band, before its word starts (cell of 320 x 448: x 32..42, y 394..410).
+	var spot: Rect2i = Rect2i(cell.x * 32 / 320, cell.y * 394 / 448, cell.x * 10 / 320, cell.y * 16 / 448)
+	for card: int in range(CardDeck.CARD_COUNT):
+		@warning_ignore("integer_division")
+		var corner: Vector2i = Vector2i(card % CardArt.COLUMNS, card / CardArt.COLUMNS) * cell
+		var band: Image = foil.get_region(Rect2i(corner + spot.position, spot.size))
+		band.convert(Image.FORMAT_RGB8)
+		var data: PackedByteArray = band.get_data()
+		var gold: int = 0
+		for index: int in range(0, data.size(), 3):
+			gold += int(data[index])
+		var cover: float = float(gold) / (255.0 * float(maxi(data.size() / 3, 1)))
+		if CardDeck.power(card) == CardDeck.Power.NONE:
+			_check(cover < 0.05, "face %d has no power, so no power band" % card)
+		else:
+			_check(cover > 0.9, "face %d has a power, so it carries the power band" % card)
 
 
 ## Mean difference per byte of two pictures of the same size (0..255).

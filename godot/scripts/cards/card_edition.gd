@@ -11,8 +11,6 @@ const DEFAULT_ID: String = "duha"
 var id: String = ""
 ## Name of the edition, for example "Duhová".
 var title: String = ""
-## Names of the four suits, by suit number.
-var suit_names: PackedStringArray = PackedStringArray()
 ## What the picture of a rank shows, by rank (0 = joker).
 var rank_names: PackedStringArray = PackedStringArray()
 var card_color: Color = Color.BLACK
@@ -37,8 +35,6 @@ static func load_edition(edition_id: String = DEFAULT_ID) -> CardEdition:
 	var edition: CardEdition = CardEdition.new()
 	edition.id = edition_id
 	edition.title = String(data.get("name", edition_id))
-	for suit: Variant in data.get("suits", []):
-		edition.suit_names.append(String((suit as Dictionary).get("name", "")))
 	var ranks: Dictionary = data.get("ranks", {})
 	edition.rank_names.append(String(data.get("joker", "žolík")))
 	for rank: int in range(1, 14):
@@ -49,19 +45,19 @@ static func load_edition(edition_id: String = DEFAULT_ID) -> CardEdition:
 	edition.foil = load(folder.path_join("atlas_foil.png")) as Texture2D
 	edition.linen = load(folder.path_join("linen.png")) as Texture2D
 	edition.box_cover = load(folder.path_join("box.png")) as Texture2D
-	if edition.atlas == null or edition.foil == null or edition.linen == null or edition.suit_names.size() != 4:
+	if edition.atlas == null or edition.foil == null or edition.linen == null:
 		push_error("CardEdition: edition '%s' is incomplete" % edition_id)
 		return null
 	return edition
 
 
-## Czech name of a card for prompts: "7 (hvězda)", "duha" for a joker.
+## Czech name of a card for prompts: "7", "duha" for a joker. (The cards carry no suit marks.)
 func card_name(card: int) -> String:
 	if card < 0:
 		return "karta"
 	if CardDeck.is_joker(card):
 		return rank_names[0]
-	return "%d (%s)" % [CardDeck.rank(card), suit_names[CardDeck.suit(card)]]
+	return str(CardDeck.rank(card))
 
 
 static func _color(value: Variant, fallback: Color) -> Color:

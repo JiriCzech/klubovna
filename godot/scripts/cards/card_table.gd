@@ -17,20 +17,20 @@ signal rules_sheet_requested
 ## The local player's view of the table. At rest: the whole table and the friends' faces. Zoomed in
 ## (mouse wheel): a narrow view from a little further over the table, to read cards and faces.
 const FOCUS_FOV: float = 64.0
-const ZOOM_FOV: float = 30.0
+const ZOOM_FOV: float = 26.0
 const ZOOM_LEAN_IN: float = 0.25        # fully zoomed in: how far the eye has moved towards the table centre
 const ZOOM_LEAN_UP: float = 0.08        # ... and up
 const ZOOM_CENTER: float = 0.6          # fully zoomed in: how far the thing under the pointer has moved to the middle of the screen (0..1)
 const ZOOM_REACH: float = 0.80          # the pointer is "on the table" within this distance from its centre
 const ZOOM_FAR: float = 1.7             # how far away the thing under the pointer is taken to be otherwise
 
-const ROW_RADIUS: float = 0.45          # own cards: distance of the row from the table centre
-const SLOT_STEP: float = 0.134
-const ROW_SPAN: float = 0.58            # longest distance between the first and the last card centre of a row
+const ROW_RADIUS: float = 0.44          # own cards: distance of the row from the table centre
+const SLOT_STEP: float = 0.101
+const ROW_SPAN: float = 0.50            # longest distance between the first and the last card centre of a row
 const OVERLAP_LIFT: float = 0.0009      # cards of a squeezed row overlap; each one lies a little higher
-const PILE_OFFSET: float = 0.075        # deck and discard pile: left and right of the centre
+const PILE_OFFSET: float = 0.062        # deck and discard pile: left and right of the centre
 const CARD_STEP: float = 0.0003         # height one card adds to a pile
-const SURFACE_GAP: float = 0.0010       # middle of a lying card above the table (half its thickness, its bow, a little air)
+const SURFACE_GAP: float = 0.0009       # middle of a lying card above the table (half its thickness, its bow, a little air)
 const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near of the centre, between the piles and the own row
 const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
 const BOX_SPOT: Vector2 = Vector2(-0.45, -0.45)     # where the box waits while the game is on the table
@@ -885,9 +885,9 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var home: Transform3D = _row_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
-		shown = _facing(_before_eyes(0.44, -0.03, -0.01), _view.origin)
+		shown = _facing(_before_eyes(0.37, -0.03, -0.01), _view.origin)
 	else:
-		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.14, _seats[viewer]["eye"])
+		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.12, _seats[viewer]["eye"])
 	_look_at(_slot_pos(seat, slot))
 	var turn_back: Callable = func() -> void: card.mesh = CardArt.card_mesh(_resting_face(card))
 	_fly(card, shown, 0.3, 0.0, Callable(), SHOW_SEC / pace, home, turn_back)
@@ -1007,9 +1007,9 @@ func _show_marks() -> void:
 func _hold_xform(seat: int) -> Transform3D:
 	if seat == local_seat:
 		# In a zoomed view the card is held higher, clear of the own row at the bottom of the picture.
-		return _facing(_before_eyes(0.50, 0.25, -0.08 + 0.36 * (1.0 - _view_spread)), _view.origin)
+		return _facing(_before_eyes(0.43, 0.22, -0.075 + 0.33 * (1.0 - _view_spread)), _view.origin)
 	var dir: Vector3 = _seats[seat]["dir"]
-	return _facing(_center + dir * 0.62 + Vector3.UP * 0.21, _seats[seat]["eye"])
+	return _facing(_center + dir * 0.61 + Vector3.UP * 0.19, _seats[seat]["eye"])
 
 
 ## A place in front of the local player's eyes: `depth` ahead, `side` to the right and `up`, measured

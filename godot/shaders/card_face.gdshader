@@ -8,7 +8,7 @@ uniform sampler2D atlas : source_color, filter_linear_mipmap_anisotropic, repeat
 // Same layout as the atlas: red = gold foil, green = rainbow foil.
 uniform sampler2D foil : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D linen : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform float linen_tiles = 18.0;
+uniform float linen_tiles = 13.5;
 uniform float linen_depth : hint_range(0.0, 1.0) = 0.3;
 uniform float paper_roughness : hint_range(0.0, 1.0) = 0.68;
 uniform float foil_roughness : hint_range(0.0, 1.0) = 0.26;

@@ -1,6 +1,5 @@
 """Pictures for the cards, all built from plain shapes.
 
-Suit symbols and power icons are solid shapes drawn on one canvas (a colour layer or a foil mask).
 The rank pictures are line art on a Plate: gold outlines, rainbow-foil accents. Every function
 draws around (cx, cy); `s` is half the picture's size.
 """
@@ -8,12 +7,11 @@ draws around (cx, cy); `s` is half the picture's size.
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, List, Sequence
+from typing import Callable, Dict, List, Sequence
 
-from .draw import Canvas, Color, Point, arc, lerp_color, polar, quad, spiral
+from .draw import Color, Point, arc, polar, quad, spiral
 from .plate import Plate
 
-WHITE: Color = (250, 248, 240)
 LW = 0.027          # width of a main outline as a part of `s`
 
 
@@ -22,39 +20,12 @@ def _at(cx: float, cy: float, s: float, points: Sequence[Point]) -> List[Point]:
 
 
 # ------------------------------------------------------------------------------------------------
-# Suit symbols (solid, in the suit's colour)
+# Line-art building blocks
 # ------------------------------------------------------------------------------------------------
 
-def suit_flame(c: Canvas, cx: float, cy: float, s: float, color: Color) -> None:
-    outer = (quad((0.08, -1.0), (-0.85, -0.05), (-0.58, 0.45), 12) + arc(0.0, 0.42, 0.58, 0.58, 177, 3)
-             + quad((0.58, 0.45), (0.72, -0.25), (0.08, -1.0), 12))
-    c.poly(_at(cx, cy, s, outer), color)
-    # A second, smaller tongue on the left so it reads as a flame, not as a drop.
-    side = (quad((-0.46, -0.66), (-0.92, -0.05), (-0.62, 0.40), 10) + [(0.0, 0.40)]
-            + quad((0.0, 0.40), (-0.30, -0.15), (-0.46, -0.66), 10))
-    c.poly(_at(cx, cy, s, side), color)
-    inner = (quad((0.02, -0.25), (-0.42, 0.25), (-0.28, 0.55), 10) + arc(0.0, 0.55, 0.28, 0.30, 177, 3)
-             + quad((0.28, 0.55), (0.36, 0.15), (0.02, -0.25), 10))
-    c.poly(_at(cx, cy, s, inner), lerp_color(color, WHITE, 0.55))
-
-
-def suit_star(c: Canvas, cx: float, cy: float, s: float, color: Color) -> None:
-    points: List[Point] = []
-    for k in range(10):
-        r = 1.0 if k % 2 == 0 else 0.46
-        a = math.radians(-90.0 + k * 36.0)
-        points.append((math.cos(a) * r, math.sin(a) * r))
-    scaled = _at(cx, cy + 0.06 * s, s * 0.92, points)
-    c.poly(scaled, color)
-    c.line(scaled + [scaled[0]], 0.14 * s, color, round_caps=False)
-
-
-def suit_leaf(c: Canvas, cx: float, cy: float, s: float, color: Color) -> None:
-    a: Point = (-0.62, 0.72)
-    b: Point = (0.74, -0.86)
-    body = quad(a, (-0.86, -0.70), b, 14) + quad(b, (0.86, 0.66), a, 14)
-    c.poly(_at(cx, cy, s, body), color)
-    c.line(_at(cx, cy, s, [(-0.92, 1.0), a, (0.36, -0.42)]), 0.11 * s, lerp_color(color, (20, 40, 40), 0.35))
+def sparkle(p: Plate, cx: float, cy: float, r: float, layer: str = "gold", waist: float = 0.24) -> None:
+    """A four-pointed star."""
+    p.poly([polar(cx, cy, r if k % 2 == 0 else r * waist, k * 45.0 - 90.0) for k in range(8)], layer)
 
 
 def _crescent(cx: float, cy: float, s: float, turn_degrees: float = -28.0) -> List[Point]:
@@ -66,51 +37,6 @@ def _crescent(cx: float, cy: float, s: float, turn_degrees: float = -28.0) -> Li
     turn = math.radians(turn_degrees)
     turned = [(x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn)) for x, y in points]
     return _at(cx + 0.1 * s, cy, s, turned)
-
-
-def suit_moon(c: Canvas, cx: float, cy: float, s: float, color: Color) -> None:
-    c.poly(_crescent(cx, cy, s), color)
-
-
-SUIT_SYMBOLS: Dict[str, Callable[[Canvas, float, float, float, Color], None]] = {
-    "flame": suit_flame, "star": suit_star, "leaf": suit_leaf, "moon": suit_moon,
-}
-
-
-# ------------------------------------------------------------------------------------------------
-# Power icons (solid, drawn in `color` on a badge of colour `badge`)
-# ------------------------------------------------------------------------------------------------
-
-def icon_eye(c: Canvas, cx: float, cy: float, s: float, color: Any, badge: Any) -> None:
-    lid = arc(cx, cy + 0.62 * s, 1.0 * s, 1.0 * s, 218, 322, 20) + arc(cx, cy - 0.62 * s, 1.0 * s, 1.0 * s, 38, 142, 20)
-    c.poly(lid, color)
-    c.circle(cx, cy, 0.30 * s, badge)
-
-
-def icon_keyhole(c: Canvas, cx: float, cy: float, s: float, color: Any, badge: Any) -> None:
-    c.circle(cx, cy - 0.28 * s, 0.42 * s, color)
-    c.poly(_at(cx, cy, s, [(-0.20, -0.1), (0.20, -0.1), (0.36, 0.78), (-0.36, 0.78)]), color)
-
-
-def icon_swap(c: Canvas, cx: float, cy: float, s: float, color: Any, badge: Any) -> None:
-    for sign in (-1.0, 1.0):
-        y = cy + sign * 0.36 * s
-        c.line([(cx - sign * 0.62 * s, y), (cx + sign * 0.30 * s, y)], 0.20 * s, color)
-        c.poly([(cx + sign * 0.78 * s, y), (cx + sign * 0.22 * s, y - 0.36 * s), (cx + sign * 0.22 * s, y + 0.36 * s)], color)
-
-
-POWER_ICONS: Dict[str, Callable[[Canvas, float, float, float, Any, Any], None]] = {
-    "eye": icon_eye, "keyhole": icon_keyhole, "swap": icon_swap,
-}
-
-
-# ------------------------------------------------------------------------------------------------
-# Line-art building blocks
-# ------------------------------------------------------------------------------------------------
-
-def sparkle(p: Plate, cx: float, cy: float, r: float, layer: str = "gold", waist: float = 0.24) -> None:
-    """A four-pointed star."""
-    p.poly([polar(cx, cy, r if k % 2 == 0 else r * waist, k * 45.0 - 90.0) for k in range(8)], layer)
 
 
 def crescent(p: Plate, cx: float, cy: float, s: float, layer: str = "gold") -> None:
