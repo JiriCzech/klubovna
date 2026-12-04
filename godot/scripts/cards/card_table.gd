@@ -121,6 +121,7 @@ var _frame: MeshInstance3D = null
 var _select_frame: MeshInstance3D = null
 var _gaze: Node3D = null
 var _box: PropBody = null
+var _box_look: CardBox = null               # the box's look from the edition, a child of `_box`
 var _hover: Dictionary = {}
 var _selected_slot: int = -1
 var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
@@ -155,6 +156,7 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	_build_bell()
 	_build_pad()
 	_build_sheet()
+	_build_box_look()
 	_show_pieces(false)
 	_ready_to_play = true
 
@@ -170,6 +172,7 @@ func is_open() -> bool:
 ## The closed box of the game; it must lie on the table before the game can be opened.
 func set_box(box: PropBody) -> void:
 	_box = box
+	_build_box_look()
 
 
 func box_on_table() -> bool:
@@ -178,6 +181,28 @@ func box_on_table() -> bool:
 	var offset: Vector3 = _box.global_position - _center
 	return Vector2(offset.x, offset.z).length() < BOX_REACH and offset.y > -0.02 and offset.y < 0.20 \
 			and _box.linear_velocity.length() < 0.15
+
+
+## Gives the box the look of the edition (`CardBox`) in place of the room's block, once both the box
+## and the edition are known. A body without a box shape keeps the room's look.
+func _build_box_look() -> void:
+	if _box_look != null or _box == null or not is_instance_valid(_box) or edition == null:
+		return
+	var shape: CollisionShape3D = null
+	for child: Node in _box.get_children():
+		if child is CollisionShape3D and (child as CollisionShape3D).shape is BoxShape3D:
+			shape = child
+			break
+	if shape == null:
+		push_warning("CardTable: the card box has no box shape; it keeps the room's look.")
+		return
+	for child: Node in _box.get_children():
+		if child is MeshInstance3D:
+			_box.remove_child(child)
+			child.queue_free()
+	_box_look = CardBox.create(edition, (shape.shape as BoxShape3D).size)
+	_box.add_child(_box_look)
+	_box_look.transform = shape.transform
 
 
 ## Where a seat looks from when it concentrates on the table (the focus view of the local player),

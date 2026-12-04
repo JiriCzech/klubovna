@@ -1906,6 +1906,14 @@ func _run_autotest() -> void:
 	else:
 		await _seconds(0.8)
 		await _shot("16_focus_on_table", true)
+		if cards != null:
+			# The closed box up close: its look comes from the card edition (`CardBox`).
+			var rest_view: Transform3D = _player.active_camera().global_transform
+			await _test_zoom(cards.global_position, 4)
+			await _shot("e_box_closed")
+			await _test_zoom(cards.global_position, -4)
+			if not _player.active_camera().global_transform.is_equal_approx(rest_view):
+				problems.append("zooming out after the box did not lead back to the view at rest")
 		var played: Dictionary = await _play_cards()
 		problems.append_array(played["problems"])
 		played.erase("problems")
