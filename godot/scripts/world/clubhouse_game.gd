@@ -1631,6 +1631,14 @@ func _play_cards() -> Dictionary:
 						for slot_value: Variant in command["slots"]:
 							if not _table_mark(_markable(me, int(slot_value))):
 								problems.append("own card %d could not be marked" % int(slot_value))
+						# The marked card the player clicks to confirm takes the new card (rule sheet: the
+						# new card goes in place of one of the given-away cards, the player's choice).
+						for slot_value: Variant in command["slots"]:
+							var confirm: Dictionary = _markable(me, int(slot_value))
+							var named: Array = (confirm.get("cmd", {}) as Dictionary).get("slots", [])
+							if named.is_empty() or int(named[0]) != int(slot_value):
+								problems.append("a click on marked own card %d puts the new card on card %s" \
+										% [int(slot_value), str(named[0]) if not named.is_empty() else "none"])
 						if first_set:
 							await _seconds(0.3)
 							await _shot("25_cards_marked", true)

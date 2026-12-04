@@ -702,7 +702,12 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 				var marked: bool = _marked.has(slot)
 				var target: Dictionary
 				if marked and _marked.size() >= 2:
-					target = _slot_target(me, slot, "Vyměnit označené karty", {"cmd": "swap_many", "slots": _marked.duplicate()})
+					# The clicked card is named first, so the held card takes its place (the rules put it
+					# in the first named slot); the other marked cards follow in the order they were marked.
+					var named: Array = _marked.duplicate()
+					named.erase(slot)
+					named.push_front(slot)
+					target = _slot_target(me, slot, "Vyměnit označené karty", {"cmd": "swap_many", "slots": named})
 				else:
 					target = _slot_target(me, slot, "Vyměnit za tuhle kartu", {"cmd": "swap", "slot": slot})
 				target["alt"] = "mark"
