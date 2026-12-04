@@ -13,9 +13,13 @@ extends RefCounted
 ## the cards over at the end, writing the score and collecting the cards are all commands.
 ##
 ## Commands (`{"cmd": ...}`):
-##   shuffle, deal, peek {slot}, draw, take_discard, swap {slot}, discard,
+##   shuffle, deal, peek {slot}, draw, take_discard, swap {slot}, swap_many {slots}, discard,
 ##   power_peek {target, slot}, power_swap {slot, target, target_slot}, skip_power,
 ##   call, reveal {slot}, write_score, collect
+##
+## Rows: every seat is dealt `cards_per_seat` cards, but a row changes length during play
+## (`swap_many`), so everything after the deal uses `row_size(seat)`. A card that came from the
+## discard pile lies face up (`is_revealed`) until it leaves the row, and every view shows it.
 
 signal happened(event: Dictionary)
 signal secret(seat: int, event: Dictionary)
@@ -75,8 +79,8 @@ var winners: PackedInt32Array = PackedInt32Array()
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _deck: PackedInt32Array = PackedInt32Array()       # top card is the last element
 var _discard: PackedInt32Array = PackedInt32Array()    # top card is the last element
-var _slots: Array[PackedInt32Array] = []               # [seat][slot] -> card
-var _revealed: Array[PackedByteArray] = []             # [seat][slot] -> 1 when face up
+var _slots: Array[PackedInt32Array] = []               # [seat][slot] -> card; rows change length in play
+var _revealed: Array[PackedByteArray] = []             # [seat][slot] -> 1 when face up (taken from the discard pile, or turned over at the end)
 var _peeked: Array[PackedByteArray] = []               # [seat][slot] -> 1 when looked at in PEEK
 var _held: int = CardDeck.NO_CARD
 var _dealt: int = 0
@@ -114,6 +118,8 @@ func request(seat: int, command: Dictionary) -> bool:
 			return _take_discard(seat)
 		"swap":
 			return _swap(seat, int(command.get("slot", -1)))
+		"swap_many":
+			return _swap_many(seat, command.get("slots", []))
 		"discard":
 			return _discard_held(seat)
 		"power_peek":
@@ -165,7 +171,7 @@ func _deal(seat: int) -> bool:
 func _peek(seat: int, slot: int) -> bool:
 	if phase != Phase.PEEK:
 		return _refuse("not the time to look at cards")
-	if not _slot_ok(slot):
+	if not _slot_ok(seat, slot):
 		return _refuse("no such card")
 	if _peeked[seat][slot] == 1:
 		return _refuse("already looked at this card")
@@ -222,18 +228,76 @@ func _take_discard(seat: int) -> bool:
 func _swap(seat: int, slot: int) -> bool:
 	if phase != Phase.PLAY or seat != current_seat or (step != Step.HOLD_DECK and step != Step.HOLD_DISCARD):
 		return _refuse("no card in hand to swap in")
-	if not _slot_ok(slot):
+	if not _slot_ok(seat, slot):
 		return _refuse("no such card")
 	var from_discard: bool = step == Step.HOLD_DISCARD
 	var old: int = _slots[seat][slot]
 	var placed: int = _held
 	_slots[seat][slot] = placed
+	# A card from the discard pile lies face up; a card from the deck face down.
+	_revealed[seat][slot] = 1 if from_discard else 0
 	_held = CardDeck.NO_CARD
 	_discard.append(old)
 	# Everybody sees the card that was thrown out; the new card is known only if it came from the discard pile.
 	happened.emit({"type": "swap", "seat": seat, "slot": slot, "discarded": old, "from_discard": from_discard,
 			"card": placed if from_discard else CardDeck.NO_CARD})
 	secret.emit(seat, {"type": "placed", "seat": seat, "slot": slot, "card": placed})
+	_end_turn()
+	return true
+
+
+## The held card for two or more own cards. All named cards are shown to everybody. When they all
+## have the same rank they go to the discard pile, the held card takes the first named slot and the
+## other named slots disappear. Otherwise they stay and the held card is added at the end of the row.
+func _swap_many(seat: int, named: Variant) -> bool:
+	if phase != Phase.PLAY or seat != current_seat or (step != Step.HOLD_DECK and step != Step.HOLD_DISCARD):
+		return _refuse("no card in hand to swap in")
+	if not (named is Array or named is PackedInt32Array):
+		return _refuse("no cards named")
+	var slots: Array = []
+	for value: Variant in named:
+		var slot: int = int(value)
+		if not _slot_ok(seat, slot):
+			return _refuse("no such card")
+		if slots.has(slot):
+			return _refuse("a card is named twice")
+		slots.append(slot)
+	if slots.size() < 2:
+		return _refuse("name at least two cards")
+	var from_discard: bool = step == Step.HOLD_DISCARD
+	var placed: int = _held
+	var cards: Array = []
+	for slot: int in slots:
+		cards.append(_slots[seat][slot])
+	happened.emit({"type": "set_shown", "seat": seat, "slots": slots.duplicate(), "cards": cards.duplicate()})
+	var matched: bool = true
+	for card: int in cards:
+		matched = matched and CardDeck.rank(card) == CardDeck.rank(cards[0])
+	_held = CardDeck.NO_CARD
+	var final_slot: int
+	if matched:
+		for card: int in cards:
+			_discard.append(card)
+		_slots[seat][slots[0]] = placed
+		_revealed[seat][slots[0]] = 1 if from_discard else 0
+		var removed: Array = slots.slice(1)
+		removed.sort()
+		removed.reverse()
+		for slot: int in removed:
+			_slots[seat].remove_at(slot)
+			_revealed[seat].remove_at(slot)
+			_peeked[seat].remove_at(slot)
+		final_slot = int(slots[0]) - removed.filter(func(slot: int) -> bool: return slot < int(slots[0])).size()
+		happened.emit({"type": "set_matched", "seat": seat, "slots": slots.duplicate(), "slot": final_slot, "discarded": cards.duplicate(),
+				"from_discard": from_discard, "card": placed if from_discard else CardDeck.NO_CARD})
+	else:
+		_slots[seat].append(placed)
+		_revealed[seat].append(1 if from_discard else 0)
+		_peeked[seat].append(0)
+		final_slot = _slots[seat].size() - 1
+		happened.emit({"type": "set_failed", "seat": seat, "slots": slots.duplicate(), "slot": final_slot,
+				"from_discard": from_discard, "card": placed if from_discard else CardDeck.NO_CARD})
+	secret.emit(seat, {"type": "placed", "seat": seat, "slot": final_slot, "card": placed})
 	_end_turn()
 	return true
 
@@ -257,7 +321,7 @@ func _discard_held(seat: int) -> bool:
 func _power_peek(seat: int, target: int, slot: int) -> bool:
 	if not _on_turn(seat, Step.POWER):
 		return false
-	if target < 0 or target >= seat_count or not _slot_ok(slot):
+	if target < 0 or target >= seat_count or not _slot_ok(target, slot):
 		return _refuse("no such card")
 	if pending_power == CardDeck.Power.PEEK_OWN and target != seat:
 		return _refuse("this power looks at an own card")
@@ -276,11 +340,15 @@ func _power_swap(seat: int, slot: int, target: int, target_slot: int) -> bool:
 		return false
 	if pending_power != CardDeck.Power.SWAP:
 		return _refuse("this power does not swap cards")
-	if target < 0 or target >= seat_count or target == seat or not _slot_ok(slot) or not _slot_ok(target_slot):
+	if target < 0 or target >= seat_count or target == seat or not _slot_ok(seat, slot) or not _slot_ok(target, target_slot):
 		return _refuse("no such card")
 	var own: int = _slots[seat][slot]
 	_slots[seat][slot] = _slots[target][target_slot]
 	_slots[target][target_slot] = own
+	# A face-up card stays face up wherever it goes.
+	var own_face_up: int = _revealed[seat][slot]
+	_revealed[seat][slot] = _revealed[target][target_slot]
+	_revealed[target][target_slot] = own_face_up
 	happened.emit({"type": "power_swap", "seat": seat, "slot": slot, "target": target, "target_slot": target_slot})
 	_end_turn()
 	return true
@@ -308,16 +376,14 @@ func _call(seat: int) -> bool:
 func _reveal(seat: int, slot: int) -> bool:
 	if phase != Phase.REVEAL:
 		return _refuse("not the time to turn cards over")
-	if not _slot_ok(slot):
+	if not _slot_ok(seat, slot):
 		return _refuse("no such card")
 	if _revealed[seat][slot] == 1:
 		return _refuse("already face up")
 	_revealed[seat][slot] = 1
 	happened.emit({"type": "reveal", "seat": seat, "slot": slot, "card": _slots[seat][slot]})
-	for other: int in range(seat_count):
-		if _revealed[other].count(0) > 0:
-			return true
-	_score_round()
+	if _all_face_up():
+		_score_round()
 	return true
 
 
@@ -366,8 +432,14 @@ func _collect(seat: int) -> bool:
 # What everybody may know
 # --------------------------------------------------------------------------------------------
 
+## Cards dealt to every seat. After the deal a row may be shorter or longer: see `row_size`.
 func cards_per_seat() -> int:
 	return int(config["cards_per_seat"])
+
+
+## Cards lying in a seat's row right now.
+func row_size(seat: int) -> int:
+	return _slots[seat].size()
 
 
 func deck_count() -> int:
@@ -425,7 +497,7 @@ func view_for(seat: int) -> Dictionary:
 	var table: Array = []
 	for other: int in range(seat_count):
 		var row: Array = []
-		for slot: int in range(cards_per_seat()):
+		for slot: int in range(row_size(other)):
 			row.append(revealed_card(other, slot))
 		table.append(row)
 	var held: int = CardDeck.NO_CARD
@@ -460,8 +532,15 @@ func _on_turn(seat: int, wanted: Step) -> bool:
 	return true
 
 
-func _slot_ok(slot: int) -> bool:
-	return slot >= 0 and slot < cards_per_seat()
+func _slot_ok(seat: int, slot: int) -> bool:
+	return slot >= 0 and slot < _slots[seat].size()
+
+
+func _all_face_up() -> bool:
+	for other: int in range(seat_count):
+		if _revealed[other].count(0) > 0:
+			return false
+	return true
 
 
 func _pop(pile: PackedInt32Array) -> int:
@@ -508,6 +587,9 @@ func _end_turn() -> void:
 		current_seat = -1
 		phase = Phase.REVEAL
 		happened.emit({"type": "reveal_start"})
+		# Cards taken from the discard pile already lie face up; with nothing left to turn over, score now.
+		if _all_face_up():
+			_score_round()
 		return
 	current_seat = next
 	happened.emit({"type": "turn", "seat": current_seat})

@@ -21,6 +21,9 @@ func _init() -> void:
 	_test_score_and_game_end()
 	_test_views_hide_cards()
 	_test_reshuffle()
+	_test_swap_many()
+	_test_all_face_up_at_reveal()
+	_test_ai_sets()
 	var stats: Dictionary = _test_ai_games()
 	print("CARD_STATS %s" % JSON.stringify(stats))
 	if _failures.is_empty():
@@ -241,9 +244,15 @@ func _play_round_with_call(rules: CardGameRules, caller: int) -> void:
 	rules.request(caller, {"cmd": "call"})
 	while rules.phase == CardGameRules.Phase.PLAY:
 		_draw_and_discard_plain(rules, rules.current_seat)
+	_reveal_all(rules)
+
+
+## Turns over every card that still lies face down.
+func _reveal_all(rules: CardGameRules) -> void:
 	for seat: int in range(rules.seat_count):
-		for slot: int in range(4):
-			rules.request(seat, {"cmd": "reveal", "slot": slot})
+		for slot: int in range(rules.row_size(seat)):
+			if not rules.is_revealed(seat, slot):
+				rules.request(seat, {"cmd": "reveal", "slot": slot})
 
 
 ## A turn that changes nothing on the table: draw, discard, leave any power unused.
@@ -371,6 +380,175 @@ func _test_reshuffle() -> void:
 	_check(_all_cards_once(rules), "all cards exist once after the reshuffle")
 
 
+func _events_of(kind: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for event: Dictionary in _public:
+		if String(event["type"]) == kind:
+			out.append(event)
+	return out
+
+
+func _row(rules: CardGameRules, seat: int) -> Array:
+	return Array(rules._slots[seat])
+
+
+## Several cards for one, face-up cards from the discard pile, and scoring with rows of different length.
+func _test_swap_many() -> void:
+	var rules: CardGameRules = _new_game(3)
+	_play_to_turns(rules)
+	# Seat 0: two kings. Seat 1: 5 6 7 8. Seat 2: four 4s.
+	_set_hands(rules, [[12, 38, 1, 2], [4, 5, 6, 7], [3, 16, 29, 42]])
+
+	# 1. Equal set (drawn card): both kings go, the ace takes the first named place, the row is shorter.
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 0)       # ace of hearts
+	rules.request(0, {"cmd": "draw"})
+	_public.clear()
+	_secrets.clear()
+	_check(rules.request(0, {"cmd": "swap_many", "slots": [1, 0]}), "two equal cards for the held one")
+	var shown: Array[Dictionary] = _events_of("set_shown")
+	_check(shown.size() == 1 and shown[0]["cards"] == [38, 12] and shown[0]["slots"] == [1, 0], "the named cards are shown to everybody")
+	_check(_events_of("set_matched").size() == 1 and _events_of("set_failed").is_empty(), "equal cards are a match")
+	_check(rules.row_size(0) == 3 and _row(rules, 0) == [0, 1, 2], "the row is one card shorter and the held card lies in the first named place")
+	_check(rules.discard_count() == 2 and rules._discard[0] == 38 and rules.discard_top() == 12, "the named cards lie on the discard pile")
+	_check(not rules.is_revealed(0, 0) and rules.view_for(1)["table"][0] == [-1, -1, -1], "a card from the deck lies face down")
+	_check(_secrets.size() == 1 and int(_secrets[0]["to"]) == 0 and int(_secrets[0]["event"]["slot"]) == 0 and int(_secrets[0]["event"]["card"]) == 0,
+			"only the swapping seat is told where its new card lies")
+	_check(rules.current_seat == 1 and rules.step == CardGameRules.Step.CHOOSE, "a set ends the turn")
+	_check(_all_cards_once(rules), "all cards exist once after a set")
+
+	# 2. Unequal set (card from the discard pile): the cards stay, the taken king joins the row face up.
+	_check(rules.request(1, {"cmd": "take_discard"}), "take the king from the discard pile")
+	_public.clear()
+	_check(rules.request(1, {"cmd": "swap_many", "slots": [0, 1]}), "two unequal cards may be named")
+	_check(_events_of("set_failed").size() == 1 and _events_of("set_matched").is_empty() and _events_of("set_shown").size() == 1,
+			"unequal cards are no match, but they were shown")
+	_check(_row(rules, 1) == [4, 5, 6, 7, 12], "the named cards stay and the held card is added at the end")
+	_check(not rules.is_revealed(1, 0) and not rules.is_revealed(1, 1), "the named cards go back face down")
+	_check(rules.current_seat == 2 and rules.step == CardGameRules.Step.CHOOSE and rules.pending_power == CardDeck.Power.NONE,
+			"a failed set ends the turn, no power")
+	var everybody_sees: bool = true
+	for seat: int in range(3):
+		var row: Array = rules.view_for(seat)["table"][1]
+		everybody_sees = everybody_sees and row.size() == 5 and int(row[4]) == 12 and int(row[0]) == CardDeck.NO_CARD
+	_check(rules.is_revealed(1, 4) and everybody_sees, "a card from the discard pile lies face up in every seat's view")
+
+	# 3. A whole row of equal cards: the row ends with one card, never fewer.
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 13)      # ace of diamonds
+	rules.request(2, {"cmd": "draw"})
+	_check(rules.request(2, {"cmd": "swap_many", "slots": [0, 1, 2, 3]}), "four equal cards for one")
+	_check(_row(rules, 2) == [13] and rules.discard_top() == 42, "the row holds just the held card")
+
+	# 4. A jack moves the face-up king to seat 0: it stays face up there.
+	_draw_and_discard(rules, 0, 10)                                          # jack of hearts
+	_check(rules.request(0, {"cmd": "power_swap", "slot": 0, "target": 1, "target_slot": 4}), "a jack swaps with the face-up card")
+	_check(rules._slots[0][0] == 12 and rules.is_revealed(0, 0) and not rules.is_revealed(1, 4) and rules._slots[1][4] == 0,
+			"the face-up card stays face up where it went, the other card lies face down")
+	_check(int(rules.view_for(2)["table"][0][0]) == 12 and int(rules.view_for(2)["table"][1][4]) == CardDeck.NO_CARD,
+			"views follow the face-up card")
+	_draw_and_discard_plain(rules, 1)
+
+	# 5. A row of one card cannot name two; nothing that is not in the row can be named.
+	rules.request(2, {"cmd": "draw"})
+	_check(not rules.request(2, {"cmd": "swap_many", "slots": [0]}), "a set needs at least two cards")
+	_check(not rules.request(2, {"cmd": "swap_many", "slots": [0, 0]}), "a card cannot be named twice")
+	_check(not rules.request(2, {"cmd": "swap_many", "slots": [0, 1]}), "a card that is not in the row cannot be named")
+	_check(not rules.request(2, {"cmd": "swap_many", "slots": "0,1"}), "a set must be a list of cards")
+	_check(not rules.request(0, {"cmd": "swap_many", "slots": [0, 1]}), "only the seat on turn may swap")
+	rules.request(2, {"cmd": "discard"})
+	if rules.step == CardGameRules.Step.POWER:
+		rules.request(2, {"cmd": "skip_power"})
+	_check(not rules.request(0, {"cmd": "swap_many", "slots": [1, 2]}), "no set without a card in hand")
+	_check(_all_cards_once(rules), "all cards exist once after sets and powers")
+
+	# 6. Scoring with rows of 3, 5 and 1 cards. Seat 0 (king, 2, 3 = 18) calls; seat 1 has 5 6 7 8 A = 27, seat 2 an ace = 1.
+	_check(rules.row_size(0) == 3 and rules.row_size(1) == 5 and rules.row_size(2) == 1, "rows of different length")
+	_check(rules.request(0, {"cmd": "call"}), "call with a shortened row")
+	_draw_and_discard_plain(rules, 1)
+	_draw_and_discard_plain(rules, 2)
+	_check(rules.phase == CardGameRules.Phase.REVEAL, "the round ends with rows of different length")
+	_check(not rules.request(0, {"cmd": "reveal", "slot": 0}), "a face-up card needs no turning over")
+	_check(not rules.request(1, {"cmd": "reveal", "slot": 5}), "a slot past the end of a row cannot be turned over")
+	_reveal_all(rules)
+	_check(rules.phase == CardGameRules.Phase.SCORE and rules.round_sums == PackedInt32Array([18, 27, 1]),
+			"every card of every row counts, whatever the row's length (%s)" % str(rules.round_sums))
+	_check(rules.round_scores == PackedInt32Array([28, 27, 1]), "the caller's penalty works with rows of different length")
+	rules.request(0, {"cmd": "write_score"})
+	rules.request(0, {"cmd": "collect"})
+	_play_to_turns(rules)
+	_check(rules.row_size(0) == 4 and rules.row_size(1) == 4 and rules.row_size(2) == 4 and not rules.is_revealed(0, 0),
+			"the next round starts with full face-down rows")
+
+
+func _test_all_face_up_at_reveal() -> void:
+	var rules: CardGameRules = _new_game(2)
+	_play_to_turns(rules)
+	for seat: int in range(2):
+		rules._revealed[seat].fill(1)
+	rules.request(0, {"cmd": "call"})
+	_draw_and_discard_plain(rules, 1)
+	_check(rules.phase == CardGameRules.Phase.SCORE, "with every card already face up the round is scored at once")
+
+
+## The NPC brain uses a set only when it knows two or more equal own cards and the trade pays.
+func _test_ai_sets() -> void:
+	var rules: CardGameRules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[12, 38, 1, 2], [4, 5, 6, 7]])
+	var brain: CardGameAI = CardGameAI.new(0, 2, 3, {}, rules.config)
+	rules.happened.connect(brain.observe)
+	rules.secret.connect(func(to: int, event: Dictionary) -> void:
+		if to == 0:
+			brain.learn(event))
+	brain.learn({"type": "peek", "owner": 0, "slot": 0, "card": 12})
+	brain.learn({"type": "peek", "owner": 0, "slot": 1, "card": 38})
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 0)
+	rules.request(0, {"cmd": "draw"})
+	var command: Dictionary = brain.next_command(rules.view_for(0))
+	_check(String(command.get("cmd", "")) == "swap_many" and (command["slots"] as Array).size() == 2 and (command["slots"] as Array).has(0)
+			and (command["slots"] as Array).has(1), "an NPC that knows two kings trades them for an ace (%s)" % JSON.stringify(command))
+	rules.request(0, command)
+	_check(rules._slots[0] == PackedInt32Array([0, 1, 2]) and brain.known_row_size(0) == 3 and brain.believed(0, 0) == 0
+			and brain.believed(0, 1) == CardDeck.NO_CARD and brain.believed(0, 2) == CardDeck.NO_CARD,
+			"the NPC's memory follows its shorter row")
+
+	# Only one king known: no guessing.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[12, 38, 1, 2], [4, 5, 6, 7]])
+	brain = CardGameAI.new(0, 2, 3, {}, rules.config)
+	brain.learn({"type": "peek", "owner": 0, "slot": 0, "card": 12})
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 0)
+	rules.request(0, {"cmd": "draw"})
+	brain.learn({"type": "draw", "seat": 0, "card": 0})
+	command = brain.next_command(rules.view_for(0))
+	_check(String(command.get("cmd", "")) == "swap", "an NPC that knows only one king does not guess a set (%s)" % JSON.stringify(command))
+
+	# Two jokers are equal but worth nothing: trading them for an ace would not lower the total.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[52, 53, 1, 2], [4, 5, 6, 7]])
+	brain = CardGameAI.new(0, 2, 3, {}, rules.config)
+	brain.learn({"type": "peek", "owner": 0, "slot": 0, "card": 52})
+	brain.learn({"type": "peek", "owner": 0, "slot": 1, "card": 53})
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 0)
+	rules.request(0, {"cmd": "draw"})
+	brain.learn({"type": "draw", "seat": 0, "card": 0})
+	command = brain.next_command(rules.view_for(0))
+	_check(String(command.get("cmd", "")) != "swap_many", "an NPC does not make a set that raises its total (%s)" % JSON.stringify(command))
+
+	# A face-up card counts as known: an NPC sees another seat's face-up card without being told.
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_draw_and_discard(rules, 0, 1)                  # the 2 of hearts lies on the discard pile
+	rules.request(1, {"cmd": "take_discard"})
+	rules.request(1, {"cmd": "swap", "slot": 2})
+	_draw_and_discard(rules, 0, 6)                   # a 7: seat 0 looks at an own card
+	rules.request(0, {"cmd": "power_peek", "target": 0, "slot": 3})
+	var npc0: CardGameAI = CardGameAI.new(0, 2, 4, {}, rules.config)      # joins late, saw nothing
+	npc0.next_command(rules.view_for(0))
+	_check(npc0.believed(1, 2) == 1, "an NPC knows a face-up card it never saw being placed")
+
+
 ## Whole games played by NPC brains only. The test does the hands-on parts (shuffle, deal, score, collect).
 func _test_ai_games() -> Dictionary:
 	var profiles: Array[Dictionary] = [
@@ -386,7 +564,11 @@ func _test_ai_games() -> Dictionary:
 	var stuck: int = 0
 	var wrong_beliefs: int = 0
 	var lost_cards: int = 0
-	var counted: Dictionary[String, int] = {"penalties": 0}       # lambdas copy plain locals
+	var counted: Dictionary[String, int] = {"penalties": 0, "sets": 0, "failed_sets": 0, "takes": 0}       # lambdas copy plain locals
+	var short_rows: int = 0
+	var row_mismatch: int = 0
+	var longest_row: int = 0
+	var shortest_row: int = 99
 	var wins: PackedInt32Array = PackedInt32Array([0, 0, 0, 0])
 	for game: int in range(120):
 		var seats: int = 2 + game % 3
@@ -397,8 +579,15 @@ func _test_ai_games() -> Dictionary:
 		rules.happened.connect(func(event: Dictionary) -> void:
 			for brain: CardGameAI in brains:
 				brain.observe(event)
-			if String(event["type"]) == "round_result" and int(event["penalised"]) != -1:
-				counted["penalties"] += 1)
+			var kind: String = String(event["type"])
+			if kind == "round_result" and int(event["penalised"]) != -1:
+				counted["penalties"] += 1
+			if kind == "set_matched":
+				counted["sets"] += 1
+			if kind == "set_failed":
+				counted["failed_sets"] += 1
+			if kind == "swap" and bool(event["from_discard"]):
+				counted["takes"] += 1)
 		rules.secret.connect(func(to: int, event: Dictionary) -> void: brains[to].learn(event))
 		var commands: int = 0
 		var finished: bool = false
@@ -436,9 +625,17 @@ func _test_ai_games() -> Dictionary:
 						finished = true
 			if not _all_cards_once(rules):
 				lost_cards += 1
+			for seat: int in range(seats):
+				if rules.phase != CardGameRules.Phase.BOXED and rules.phase != CardGameRules.Phase.DEAL:
+					short_rows += int(rules.row_size(seat) < 1)
+					longest_row = maxi(longest_row, rules.row_size(seat))
+					shortest_row = mini(shortest_row, rules.row_size(seat))
 			for brain: CardGameAI in brains:
 				for seat: int in range(seats):
-					for slot: int in range(4):
+					if brain.known_row_size(seat) != rules.row_size(seat):
+						row_mismatch += 1
+						continue
+					for slot: int in range(rules.row_size(seat)):
 						var belief: int = brain.believed(seat, slot)
 						if belief != CardDeck.NO_CARD and belief != rules._slots[seat][slot]:
 							wrong_beliefs += 1
@@ -451,5 +648,10 @@ func _test_ai_games() -> Dictionary:
 	_check(wrong_beliefs == 0, "what an NPC remembers is never wrong (%d wrong)" % wrong_beliefs)
 	var per_round: float = float(turns) / float(maxi(rounds, 1))
 	_check(per_round > 4.0 and per_round < 40.0, "a round takes a sensible number of turns (%.1f)" % per_round)
+	_check(short_rows == 0, "no row ever has fewer than one card (%d times)" % short_rows)
+	_check(row_mismatch == 0, "every NPC knows how long every row is (%d wrong)" % row_mismatch)
+	_check(counted["sets"] > 0, "NPCs do trade several equal cards (%d sets)" % counted["sets"])
+	_check(counted["failed_sets"] == 0, "an NPC never names cards it is not sure are equal (%d failed sets)" % counted["failed_sets"])
 	return {"games": games, "rounds_per_game": snappedf(float(rounds) / 120.0, 0.1), "turns_per_round": snappedf(per_round, 0.1),
-			"caller_penalty_share": snappedf(float(counted["penalties"]) / float(maxi(rounds, 1)), 0.01), "wins_by_seat": wins}
+			"caller_penalty_share": snappedf(float(counted["penalties"]) / float(maxi(rounds, 1)), 0.01), "wins_by_seat": wins,
+			"sets": counted["sets"], "takes_from_discard": counted["takes"], "shortest_row": shortest_row, "longest_row": longest_row}

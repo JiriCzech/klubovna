@@ -22,7 +22,9 @@ var seat_count: int = 0
 var profile: Dictionary = {}
 
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
-var _known: Array[PackedInt32Array] = []      # [seat][slot] -> card this NPC believes lies there, or -1
+## [seat][slot] -> card this NPC believes lies there, or -1. Rows follow the table's rows in length:
+## they shrink and grow with the `set_matched` / `set_failed` events.
+var _known: Array[PackedInt32Array] = []
 var _held: int = CardDeck.NO_CARD
 var _red_king_value: int = 13
 var _cards_per_seat: int = 4
@@ -63,6 +65,27 @@ func observe(event: Dictionary) -> void:
 			var moved: int = _known[a_seat][a_slot]
 			_known[a_seat][a_slot] = _known[b_seat][b_slot]
 			_known[b_seat][b_slot] = moved
+		"set_shown":
+			# Everybody saw the named cards.
+			var shown_seat: int = event["seat"]
+			var shown_slots: Array = event["slots"]
+			var shown_cards: Array = event["cards"]
+			for index: int in range(shown_slots.size()):
+				_known[shown_seat][int(shown_slots[index])] = int(shown_cards[index])
+		"set_matched":
+			var row_seat: int = event["seat"]
+			var named: Array = event["slots"]
+			_known[row_seat][int(named[0])] = int(event["card"]) if bool(event["from_discard"]) else CardDeck.NO_CARD
+			var removed: Array = named.slice(1)
+			removed.sort()
+			removed.reverse()
+			for slot: int in removed:
+				_known[row_seat].remove_at(slot)
+			if row_seat == seat:
+				_held = CardDeck.NO_CARD
+		"set_failed":
+			var grown: int = event["seat"]
+			_known[grown].append(int(event["card"]) if bool(event["from_discard"]) else CardDeck.NO_CARD)
 		"turn":
 			if int(event["seat"]) == seat:
 				_forget_a_little()
@@ -85,6 +108,11 @@ func believed(of_seat: int, slot: int) -> int:
 	return _known[of_seat][slot]
 
 
+## How many cards this NPC thinks lie in a seat's row. For tests.
+func known_row_size(of_seat: int) -> int:
+	return _known[of_seat].size()
+
+
 func _forget_everything() -> void:
 	_known.clear()
 	for _seat: int in range(seat_count):
@@ -102,7 +130,7 @@ func _forget_a_little() -> void:
 	for other: int in range(seat_count):
 		if other == seat:
 			continue
-		for slot: int in range(_cards_per_seat):
+		for slot: int in range(_known[other].size()):
 			if _known[other][slot] != CardDeck.NO_CARD:
 				remembered.append(Vector2i(other, slot))
 	if not remembered.is_empty():
@@ -117,6 +145,7 @@ func _forget_a_little() -> void:
 ## The next command for this seat, or {} when it has nothing to do right now.
 ## `view` is `CardGameRules.view_for(seat)`.
 func next_command(view: Dictionary) -> Dictionary:
+	_see_table(view)
 	match int(view["phase"]):
 		CardGameRules.Phase.PEEK:
 			if int(view["peeks_left"]) > 0:
@@ -135,17 +164,39 @@ func next_command(view: Dictionary) -> Dictionary:
 	return {}
 
 
+## Face-up cards lie in front of everybody: they are known, whatever was forgotten.
+func _see_table(view: Dictionary) -> void:
+	var table: Array = view["table"]
+	for other: int in range(mini(table.size(), _known.size())):
+		var row: Array = table[other]
+		if row.size() != _known[other].size():
+			# Should not happen (rows follow the events); start the row afresh rather than act on a wrong picture.
+			_known[other].resize(row.size())
+			_known[other].fill(CardDeck.NO_CARD)
+		for slot: int in range(row.size()):
+			if int(row[slot]) != CardDeck.NO_CARD:
+				_known[other][slot] = int(row[slot])
+
+
 func _play(view: Dictionary) -> Dictionary:
 	match int(view["step"]):
 		CardGameRules.Step.CHOOSE:
 			return _choose(view)
 		CardGameRules.Step.HOLD_DECK:
 			var best: Dictionary = _best_swap(_value(_held))
+			var many: Dictionary = _best_set(_value(_held))
+			if not many.is_empty() and float(many["gain"]) > float(best["gain"]) and float(many["gain"]) >= float(profile["min_gain"]):
+				return {"cmd": "swap_many", "slots": many["slots"]}
 			if float(best["gain"]) >= float(profile["min_gain"]):
 				return {"cmd": "swap", "slot": best["slot"]}
 			return {"cmd": "discard"}
 		CardGameRules.Step.HOLD_DISCARD:
-			return {"cmd": "swap", "slot": _best_swap(_value(int(view["held"])))["slot"]}
+			var held_value: int = _value(int(view["held"]))
+			var single: Dictionary = _best_swap(held_value)
+			var set_swap: Dictionary = _best_set(held_value)
+			if not set_swap.is_empty() and float(set_swap["gain"]) > float(single["gain"]):
+				return {"cmd": "swap_many", "slots": set_swap["slots"]}
+			return {"cmd": "swap", "slot": single["slot"]}
 		CardGameRules.Step.POWER:
 			return _use_power(int(view["pending_power"]))
 	return {}
@@ -162,7 +213,11 @@ func _choose(view: Dictionary) -> Dictionary:
 		return {"cmd": "call"}
 	var top: int = view["discard_top"]
 	if top != CardDeck.NO_CARD and _value(top) <= int(profile["take_below"]):
-		if float(_best_swap(_value(top))["gain"]) >= float(profile["min_gain"]) + 1.0:
+		var gain: float = float(_best_swap(_value(top))["gain"])
+		var set_swap: Dictionary = _best_set(_value(top))
+		if not set_swap.is_empty():
+			gain = maxf(gain, float(set_swap["gain"]))
+		if gain >= float(profile["min_gain"]) + 1.0:
 			return {"cmd": "take_discard"}
 	if int(view["deck_count"]) == 0 and int(view["discard_count"]) < 2:
 		return {"cmd": "take_discard"} if top != CardDeck.NO_CARD else {"cmd": "call"}
@@ -173,12 +228,40 @@ func _choose(view: Dictionary) -> Dictionary:
 func _best_swap(new_value: int) -> Dictionary:
 	var best_slot: int = 0
 	var best_gain: float = -INF
-	for slot: int in range(_cards_per_seat):
+	for slot: int in range(_known[seat].size()):
 		var gain: float = _estimate(_known[seat][slot]) - float(new_value)
 		if gain > best_gain:
 			best_gain = gain
 			best_slot = slot
 	return {"slot": best_slot, "gain": best_gain}
+
+
+## The best trade of a card worth `new_value` for two or more own cards of one rank: {slots, gain},
+## or {} when there is none that lowers the total. Only cards this NPC knows count: it never guesses.
+func _best_set(new_value: int) -> Dictionary:
+	var by_rank: Dictionary[int, Array] = {}
+	for slot: int in range(_known[seat].size()):
+		var card: int = _known[seat][slot]
+		if card == CardDeck.NO_CARD:
+			continue
+		if not by_rank.has(CardDeck.rank(card)):
+			by_rank[CardDeck.rank(card)] = []
+		by_rank[CardDeck.rank(card)].append(slot)
+	var best: Dictionary = {}
+	for group: Array in by_rank.values():
+		if group.size() < 2:
+			continue
+		# Within one rank values can still differ (red king house rule): give away the dearest first.
+		group.sort_custom(func(a: int, b: int) -> bool: return _value(_known[seat][a]) > _value(_known[seat][b]))
+		var sum: int = 0
+		for count: int in range(group.size()):
+			sum += _value(_known[seat][int(group[count])])
+			if count < 1:
+				continue
+			var gain: float = float(sum - new_value)
+			if gain > 0.0 and (best.is_empty() or gain > float(best["gain"])):
+				best = {"slots": group.slice(0, count + 1), "gain": gain}
+	return best
 
 
 func _use_power(kind: int) -> Dictionary:
@@ -196,7 +279,7 @@ func _use_power(kind: int) -> Dictionary:
 			# Give away the worst card that is known to be bad.
 			var worst_slot: int = -1
 			var worst_value: int = 7
-			for slot: int in range(_cards_per_seat):
+			for slot: int in range(_known[seat].size()):
 				var card: int = _known[seat][slot]
 				if card != CardDeck.NO_CARD and _value(card) > worst_value:
 					worst_value = _value(card)
@@ -229,14 +312,14 @@ func _estimate(card: int) -> float:
 
 func _own_estimate() -> float:
 	var total: float = 0.0
-	for slot: int in range(_cards_per_seat):
+	for slot: int in range(_known[seat].size()):
 		total += _estimate(_known[seat][slot])
 	return total
 
 
 func _own_unknown_slots() -> PackedInt32Array:
 	var slots: PackedInt32Array = PackedInt32Array()
-	for slot: int in range(_cards_per_seat):
+	for slot: int in range(_known[seat].size()):
 		if _known[seat][slot] == CardDeck.NO_CARD:
 			slots.append(slot)
 	return slots
@@ -248,7 +331,7 @@ func _others_cards(known: bool) -> Array[Vector2i]:
 	for other: int in range(seat_count):
 		if other == seat:
 			continue
-		for slot: int in range(_cards_per_seat):
+		for slot: int in range(_known[other].size()):
 			if (_known[other][slot] != CardDeck.NO_CARD) == known:
 				out.append(Vector2i(other, slot))
 	return out

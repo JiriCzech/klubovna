@@ -37,6 +37,8 @@ const PROMPT_BOTTOM: float = -150.0
 const PROMPT_BOTTOM_FOCUS: float = -34.0
 ## The card game ends sooner in the autotest.
 const TEST_END_SCORE: int = 30
+## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
+const LONG_ROW: int = 8
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
 
@@ -502,6 +504,7 @@ func _focus_click(button: MouseButton) -> void:
 		_card_table.click()
 		_repeat_left = DEAL_REPEAT_SEC * 3.0
 	elif button == MOUSE_BUTTON_RIGHT:
+		_update_table_hover()
 		_card_table.secondary()
 
 
@@ -510,6 +513,8 @@ func _focus_prompt() -> String:
 	var hovered: Dictionary = _card_table.hovered()
 	if not hovered.is_empty():
 		parts.append("[LTM] %s" % hovered["text"])
+		if hovered.has("alt_text"):
+			parts.append("[PTM] %s" % hovered["alt_text"])
 	if _card_table.can_skip():
 		parts.append("[PTM] Nevyužít sílu")
 	parts.append("[F] Zpět")
@@ -842,6 +847,101 @@ func _table_do(command: Dictionary) -> bool:
 	return _table_use(_card_table.target_for(command))
 
 
+## Test helper: right click on a thing on the card table, with the same view-ray check as `_table_use`.
+func _table_mark(target: Dictionary) -> bool:
+	if target.is_empty():
+		return false
+	var camera: Camera3D = _player.active_camera()
+	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+	if found.is_empty() or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
+		_pick_misses += 1
+	return _card_table.secondary(target)
+
+
+## The clickable own card in `slot` that can be marked for a swap of several cards, or {}.
+func _markable(seat: int, slot: int) -> Dictionary:
+	for target: Dictionary in _card_table.targets():
+		if String(target.get("alt", "")) == "mark" and int(target["seat"]) == seat and int(target["slot"]) == slot:
+			return target
+	return {}
+
+
+## Test rig: two cards of one high rank go into two own cards the local brain knows, and a low card
+## onto the discard pile, so the local seat has a certain swap of several cards to make. Cards are
+## exchanged with cards from the deck, so every card still exists once. Returns the rank used, or 0.
+func _rig_pair(rules: CardGameRules, brain: CardGameAI, me: int) -> int:
+	var slots: Array[int] = []
+	for slot: int in range(rules.row_size(me)):
+		if brain.believed(me, slot) != CardDeck.NO_CARD and slots.size() < 2:
+			slots.append(slot)
+	for slot: int in range(rules.row_size(me)):
+		if not slots.has(slot) and slots.size() < 2:
+			slots.append(slot)
+	for wanted: int in [13, 12, 11, 10]:
+		var found: Array[int] = []
+		for index: int in range(rules._deck.size()):
+			if CardDeck.rank(rules._deck[index]) == wanted and found.size() < 2:
+				found.append(index)
+		if found.size() < 2:
+			continue
+		for pair: int in range(2):
+			var card: int = rules._deck[found[pair]]
+			rules._deck[found[pair]] = rules._slots[me][slots[pair]]
+			rules._slots[me][slots[pair]] = card
+			brain.learn({"type": "peek", "seat": me, "owner": me, "slot": slots[pair], "card": card})
+		for index: int in range(rules._deck.size()):
+			if CardDeck.value(rules._deck[index]) <= 1:
+				var low: int = rules._deck[index]
+				rules._deck[index] = rules._discard[rules._discard.size() - 1]
+				rules._discard[rules._discard.size() - 1] = low
+				break
+		_card_table._refresh_piles()
+		return wanted
+	return 0
+
+
+## Two own cards of different rank (the test reads the rules, so the set is sure to fail), or [].
+func _unequal_pair(rules: CardGameRules, me: int) -> Array:
+	for slot: int in range(1, rules.row_size(me)):
+		if CardDeck.rank(rules._slots[me][slot]) != CardDeck.rank(rules._slots[me][0]):
+			return [0, slot]
+	return []
+
+
+## Test rig: the friends stop (or start again) calling the end of the round, so a round lasts long
+## enough for the local row to grow. Their commands still go through the rules as usual.
+func _set_friends_calling(allowed: bool) -> void:
+	for seat: Dictionary in _card_table._seats:
+		var friend: CardGameAI = seat.get("brain")
+		if friend == null:
+			continue
+		if not allowed:
+			seat["saved_call_at"] = friend.profile["call_at"]
+			friend.profile["call_at"] = -1000
+		elif seat.has("saved_call_at"):
+			friend.profile["call_at"] = seat["saved_call_at"]
+			seat.erase("saved_call_at")
+
+
+## Every card shown on the table matches the rules: rows as long as the rules' rows, a face-up card
+## shows its face to everybody, a face-down card shows none.
+func _table_matches_rules(rules: CardGameRules) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var blank: Mesh = CardArt.card_mesh(CardArt.BLANK)
+	for seat: int in range(rules.seat_count):
+		var row: Array = _card_table._cards[seat]
+		if row.size() != rules.row_size(seat):
+			problems.append("seat %d shows %d cards, the rules have %d" % [seat, row.size(), rules.row_size(seat)])
+			continue
+		for slot: int in range(row.size()):
+			var shown: MeshInstance3D = row[slot]
+			var wanted: Mesh = CardArt.card_mesh(rules._slots[seat][slot]) if rules.is_revealed(seat, slot) else blank
+			if shown == null or shown.mesh != wanted:
+				problems.append("seat %d card %d shows the wrong face (face up: %s)" % [seat, slot, rules.is_revealed(seat, slot)])
+	return problems
+
+
 ## Plays a whole card game from the local seat: everything by hand through the table's targets,
 ## decisions by the same brain the friends use. Returns {problems, ...numbers for the report}.
 func _play_cards() -> Dictionary:
@@ -857,6 +957,14 @@ func _play_cards() -> Dictionary:
 	rules.secret.connect(func(to: int, event: Dictionary) -> void:
 		if to == me:
 			brain.learn(event))
+	var sets: Dictionary[String, int] = {"local_matched": 0, "local_failed": 0, "any": 0}      # lambdas copy plain locals
+	rules.happened.connect(func(event: Dictionary) -> void:
+		var kind: String = String(event["type"])
+		if kind == "set_matched" or kind == "set_failed":
+			sets["any"] += 1
+			if int(event["seat"]) == me:
+				sets["local_matched" if kind == "set_matched" else "local_failed"] += 1)
+	var rigged: int = -1
 	await _seconds(0.9)
 	await _shot("17_game_laid_out", true)
 
@@ -926,16 +1034,63 @@ func _play_cards() -> Dictionary:
 			CardGameRules.Phase.ROUND_DONE:
 				_table_do({"cmd": "collect"})
 			_:
+				if rigged == -1 and rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == me \
+						and rules.step == CardGameRules.Step.CHOOSE and rules.discard_count() > 0:
+					rigged = _rig_pair(rules, brain, me)
+					out["card_rigged_rank"] = rigged
+					_set_friends_calling(false)      # until the local row has grown to LONG_ROW cards
 				var command: Dictionary = brain.next_command(rules.view_for(me))
 				if not command.is_empty():
-					if String(command["cmd"]) == "power_swap":
+					var cmd: String = String(command["cmd"])
+					if cmd == "power_swap":
 						for target: Dictionary in _card_table.targets():
 							if String(target.get("act", "")) == "select" and int(target["slot"]) == int(command["slot"]):
 								_table_use(target)
-					var done: bool = _card_table.secondary() if String(command["cmd"]) == "skip_power" else _table_do(command)
+					# After the first set, the local seat names unequal cards on purpose until its row is
+					# LONG_ROW cards long: the failed set goes through the same targets and grows the row.
+					var forced: bool = false
+					if sets["local_matched"] > 0 and not shots.has("long") and cmd in ["swap", "swap_many", "discard"] \
+							and rules.row_size(me) < LONG_ROW:
+						var unequal: Array = _unequal_pair(rules, me)
+						if not unequal.is_empty():
+							command = {"cmd": "swap_many", "slots": unequal}
+							cmd = "swap_many"
+							forced = true
+					var long_now: bool = forced and rules.row_size(me) == LONG_ROW - 1
+					if long_now:
+						_card_table.pace = 1.0
+					var first_set: bool = cmd == "swap_many" and sets["local_matched"] + sets["local_failed"] == 0
+					if cmd == "swap_many":
+						# Right click on every card of the set, then a left click on one of them confirms.
+						if first_set:
+							_card_table.pace = 1.0
+						for slot_value: Variant in command["slots"]:
+							if not _table_mark(_markable(me, int(slot_value))):
+								problems.append("own card %d could not be marked" % int(slot_value))
+						if first_set:
+							await _seconds(0.3)
+							await _shot("25_cards_marked", true)
+					var done: bool = _card_table.secondary() if cmd == "skip_power" else _table_do(command)
 					if not done:
 						problems.append("the local seat could not play %s (%s)" % [JSON.stringify(command), rules.last_error])
-					elif String(command["cmd"]) == "draw" and not shots.has("holding"):
+					elif first_set:
+						await _seconds(0.55)
+						await _shot("26_set_turned_over", true)
+						# Settled (wait + flight) but before the next friend may move (`_busy` after a set is longer).
+						await _seconds(CardTable.SHOW_SEC * 0.7 + CardTable.MOVE_SEC + 0.12 - 0.55)
+						problems.append_array(_table_matches_rules(rules))
+						out["card_row_after_set"] = rules.row_size(me)
+						await _shot("27_row_after_set", true)
+						_card_table.pace = 8.0
+					elif long_now:
+						shots["long"] = true
+						await _seconds(CardTable.SHOW_SEC * 0.7 + CardTable.MOVE_SEC + 0.12)
+						problems.append_array(_table_matches_rules(rules))
+						out["card_long_row"] = rules.row_size(me)
+						await _shot("28_long_row", true)
+						_set_friends_calling(true)
+						_card_table.pace = 8.0
+					elif cmd == "draw" and not shots.has("holding"):
 						shots["holding"] = true
 						await _seconds(0.7)
 						await _shot("20_holding_drawn_card", true)
@@ -956,6 +1111,12 @@ func _play_cards() -> Dictionary:
 	out["card_turns"] = turns
 	out["card_totals"] = rules.totals.duplicate()
 	out["card_winners"] = rules.winners.duplicate()
+	out["card_sets_local"] = [sets["local_matched"], sets["local_failed"]]
+	out["card_sets_all"] = sets["any"]
+	if sets["local_matched"] == 0:
+		problems.append("the local seat never swapped several equal cards at once (rig rank %d)" % rigged)
+	if not shots.has("long"):
+		problems.append("the local row never grew to %d cards" % LONG_ROW)
 	if _card_table.npc_refusals > 0:
 		problems.append("%d commands of the friends were refused by the rules" % _card_table.npc_refusals)
 	if _pick_misses > 0:

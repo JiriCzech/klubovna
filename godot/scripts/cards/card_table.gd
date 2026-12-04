@@ -16,6 +16,8 @@ signal rules_sheet_requested
 
 const ROW_RADIUS: float = 0.43          # own cards: distance of the row from the table centre
 const SLOT_STEP: float = 0.074
+const ROW_SPAN: float = 0.37            # longest distance between the first and the last card centre of a row
+const OVERLAP_LIFT: float = 0.0004      # cards of a squeezed row overlap; each one lies a little higher
 const PILE_OFFSET: float = 0.052        # deck and discard pile: left and right of the centre
 const CARD_STEP: float = 0.0003         # height one card adds to a pile
 const SURFACE_GAP: float = 0.0012
@@ -28,16 +30,20 @@ const INK: Color = Color(0.13, 0.16, 0.20)
 const HILITE: Color = Color(1.0, 0.78, 0.25)
 const SELECTED: Color = Color(0.45, 0.85, 1.0)
 
-const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých čtyř karet.
+const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých karet.
 
 Hodnoty: eso 1, čísla podle čísla, kluk 11, dáma 12, král 13, žolík 0.
 
-Začátek: každý se jednou podívá na dvě své karty a zapamatuje si je.
+Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je.
 
 Tah, vyber jedno:
   •  Lízni z balíčku. Kartu vyměň za jednu svou, nebo ji odhoď.
-  •  Vezmi vrchní kartu z odhozu a vyměň ji za jednu svou.
+  •  Vezmi vrchní kartu z odhozu a vyměň ji za jednu svou. Ta pak leží lícem nahoru.
   •  Zazvoň. Ostatní odehrají ještě jeden tah a karty se otočí.
+
+Víc za jednu: kartu z ruky můžeš dát i za dvě nebo víc svých karet. Všechny se otočí.
+  •  Jsou stejné (třeba dvě sedmičky): jdou do odhozu, tvoje řada se zkrátí.
+  •  Nejsou stejné: zůstanou ležet a karta z ruky se přidá do řady navíc.
 
 Síla karty platí, jen když ji lízneš a hned odhodíš:
   •  7 a 8: podívej se na jednu svou kartu.
@@ -83,6 +89,8 @@ var _gaze: Node3D = null
 var _box: PropBody = null
 var _hover: Dictionary = {}
 var _selected_slot: int = -1
+var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
+var _mark_frames: Array[MeshInstance3D] = []    # frame 0 is `_select_frame`; more are made when needed
 var _npc_cooldown: float = 0.0
 var _moods: Dictionary[int, float] = {}     # seat -> seconds until the face relaxes
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -104,6 +112,7 @@ func prepare(center: Vector3) -> void:
 	_discard_top = _new_card(CardArt.BLANK)
 	_frame = _make_frame(HILITE)
 	_select_frame = _make_frame(SELECTED)
+	_mark_frames = [_select_frame]
 	_gaze = Node3D.new()
 	_gaze.name = "Gaze"
 	add_child(_gaze)
@@ -195,7 +204,7 @@ func close() -> void:
 	_show_pieces(false)
 	_hover = {}
 	_frame.visible = false
-	_select_frame.visible = false
+	_clear_marks()
 	if _box != null and is_instance_valid(_box):
 		_box.freeze = false
 		_box.sleeping = false
@@ -233,14 +242,14 @@ func targets() -> Array[Dictionary]:
 			out.append(deal)
 		CardGameRules.Phase.PEEK:
 			if rules.peeks_left(me) > 0:
-				for slot: int in range(rules.cards_per_seat()):
+				for slot: int in range(rules.row_size(me)):
 					if not rules.has_peeked(me, slot):
 						out.append(_slot_target(me, slot, "Podívat se", {"cmd": "peek", "slot": slot}))
 		CardGameRules.Phase.PLAY:
 			if rules.current_seat == me:
 				_add_turn_targets(out, me)
 		CardGameRules.Phase.REVEAL:
-			for slot: int in range(rules.cards_per_seat()):
+			for slot: int in range(rules.row_size(me)):
 				if not rules.is_revealed(me, slot):
 					out.append(_slot_target(me, slot, "Otočit", {"cmd": "reveal", "slot": slot}))
 		CardGameRules.Phase.SCORE:
@@ -261,22 +270,32 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 				out.append({"kind": "bell", "pos": _on_top(_bell.global_position), "toward": -_local_dir, "half": Vector2(0.045, 0.045),
 						"text": "Zazvonit: konec kola", "cmd": {"cmd": "call"}})
 		CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
-			for slot: int in range(rules.cards_per_seat()):
-				out.append(_slot_target(me, slot, "Vyměnit za tuhle kartu", {"cmd": "swap", "slot": slot}))
+			# Left click swaps one card; right click marks cards for `swap_many`, which a left click on
+			# any marked card confirms once two or more are marked.
+			for slot: int in range(rules.row_size(me)):
+				var marked: bool = _marked.has(slot)
+				var target: Dictionary
+				if marked and _marked.size() >= 2:
+					target = _slot_target(me, slot, "Vyměnit označené karty", {"cmd": "swap_many", "slots": _marked.duplicate()})
+				else:
+					target = _slot_target(me, slot, "Vyměnit za tuhle kartu", {"cmd": "swap", "slot": slot})
+				target["alt"] = "mark"
+				target["alt_text"] = "Odznačit" if marked else "Označit"
+				out.append(target)
 			if rules.step == CardGameRules.Step.HOLD_DECK:
 				out.append(_pile_target("discard", "Odhodit", {"cmd": "discard"}))
 		CardGameRules.Step.POWER:
 			match rules.pending_power:
 				CardDeck.Power.PEEK_OWN:
-					for slot: int in range(rules.cards_per_seat()):
+					for slot: int in range(rules.row_size(me)):
 						out.append(_slot_target(me, slot, "Podívat se", {"cmd": "power_peek", "target": me, "slot": slot}))
 				CardDeck.Power.PEEK_OTHER:
 					for other: int in range(_seats.size()):
 						if other != me:
-							for slot: int in range(rules.cards_per_seat()):
+							for slot: int in range(rules.row_size(other)):
 								out.append(_slot_target(other, slot, "Podívat se", {"cmd": "power_peek", "target": other, "slot": slot}))
 				CardDeck.Power.SWAP:
-					for slot: int in range(rules.cards_per_seat()):
+					for slot: int in range(rules.row_size(me)):
 						var choice: Dictionary = _slot_target(me, slot, "Vybrat svou kartu", {})
 						choice.erase("cmd")
 						choice["act"] = "select"
@@ -284,7 +303,7 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 					if _selected_slot != -1:
 						for other: int in range(_seats.size()):
 							if other != me:
-								for slot: int in range(rules.cards_per_seat()):
+								for slot: int in range(rules.row_size(other)):
 									out.append(_slot_target(other, slot, "Vyměnit za tuhle kartu",
 											{"cmd": "power_swap", "slot": _selected_slot, "target": other, "target_slot": slot}))
 
@@ -383,13 +402,27 @@ func activate(target: Dictionary) -> bool:
 	var ok: bool = rules.request(local_seat, target["cmd"])
 	if ok:
 		_reach(local_seat, target["pos"])
+		_clear_marks()
 	return ok
 
 
-## Right click: leave a power unused, or drop the selection.
-func secondary() -> bool:
+## Right click on `target` (default: what the view points at): mark or unmark an own card for a
+## swap of several cards, drop the marks or the selection, or leave a power unused.
+func secondary(target: Dictionary = {}) -> bool:
 	if rules == null or local_seat < 0:
 		return false
+	var under: Dictionary = target if not target.is_empty() else _hover
+	if String(under.get("alt", "")) == "mark":
+		var slot: int = int(under["slot"])
+		if _marked.has(slot):
+			_marked.erase(slot)
+		else:
+			_marked.append(slot)
+		_show_marks()
+		return true
+	if not _marked.is_empty():
+		_clear_marks()
+		return true
 	if _selected_slot != -1:
 		_selected_slot = -1
 		_select_frame.visible = false
@@ -422,9 +455,13 @@ func status_text() -> String:
 			match rules.step:
 				CardGameRules.Step.CHOOSE:
 					return "Jsi na tahu" if rules.caller == -1 else "Tvůj poslední tah"
-				CardGameRules.Step.HOLD_DECK:
-					return "Vyměň kartu za jednu svou, nebo ji odhoď"
-				CardGameRules.Step.HOLD_DISCARD:
+				CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
+					if _marked.size() == 1:
+						return "Označ další stejnou kartu"
+					if _marked.size() >= 2:
+						return "Označené karty: %d" % _marked.size()
+					if rules.step == CardGameRules.Step.HOLD_DECK:
+						return "Vyměň kartu za jednu svou, nebo ji odhoď"
 					return "Vyměň kartu za jednu svou"
 				CardGameRules.Step.POWER:
 					match rules.pending_power:
@@ -527,8 +564,7 @@ func _on_event(event: Dictionary) -> void:
 			_show_slot(int(event["seat"]), int(event["slot"]), int(event["seat"]))
 			_busy(0.5)
 		"turn":
-			_selected_slot = -1
-			_select_frame.visible = false
+			_clear_marks()
 			_look_at(_seats[int(event["seat"])]["eye"])
 		"draw":
 			var who: int = event["seat"]
@@ -556,9 +592,10 @@ func _on_event(event: Dictionary) -> void:
 			_fly(old, _pile_top_xform(false), MOVE_SEC, 0.07, _landed_on_discard.bind(old))
 			var placed: MeshInstance3D = _held
 			_held = null
-			placed.mesh = CardArt.card_mesh(CardArt.BLANK)
+			# A card from the discard pile lies face up for everybody.
+			placed.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
 			_cards[owner_seat][owner_slot] = placed
-			_fly(placed, _slot_xform(owner_seat, owner_slot, false), MOVE_SEC, 0.03)
+			_fly(placed, _row_xform(owner_seat, owner_slot), MOVE_SEC, 0.03)
 			_reach(owner_seat, _slot_pos(owner_seat, owner_slot))
 			_look_at(_slot_pos(owner_seat, owner_slot))
 			_busy(MOVE_SEC + 0.3)
@@ -586,14 +623,61 @@ func _on_event(event: Dictionary) -> void:
 			var b_card: MeshInstance3D = _cards[b_seat][b_slot]
 			_cards[a_seat][a_slot] = b_card
 			_cards[b_seat][b_slot] = a_card
-			_fly(b_card, _slot_xform(a_seat, a_slot, false), MOVE_SEC * 1.4, 0.10)
-			_fly(a_card, _slot_xform(b_seat, b_slot, false), MOVE_SEC * 1.4, 0.06)
+			# Face-up cards stay face up where they land (the rules moved the flag with the card).
+			_fly(b_card, _row_xform(a_seat, a_slot), MOVE_SEC * 1.4, 0.10)
+			_fly(a_card, _row_xform(b_seat, b_slot), MOVE_SEC * 1.4, 0.06)
 			_reach(a_seat, _slot_pos(b_seat, b_slot))
 			_look_at(_slot_pos(b_seat, b_slot))
 			_set_face(b_seat, CharacterRig.ExpressionState.SUSPICIOUS, 2.2)
-			_selected_slot = -1
-			_select_frame.visible = false
+			_clear_marks()
 			_busy(MOVE_SEC * 1.4 + 0.3)
+		"set_shown":
+			# The named cards are turned over for everybody, lifted a little.
+			var show_seat: int = event["seat"]
+			var show_slots: Array = event["slots"]
+			var show_cards: Array = event["cards"]
+			var toward: Vector3 = -(_seats[show_seat]["dir"] as Vector3)
+			for index: int in range(show_slots.size()):
+				var slot_index: int = int(show_slots[index])
+				var lifted: MeshInstance3D = _cards[show_seat][slot_index]
+				lifted.mesh = CardArt.card_mesh(int(show_cards[index]))
+				_fly(lifted, _flat(_slot_pos(show_seat, slot_index) + Vector3.UP * 0.012, toward, true), 0.3, 0.04)
+			_reach(show_seat, _slot_pos(show_seat, int(show_slots[0])))
+			_look_at(_slot_pos(show_seat, int(show_slots[0])))
+		"set_matched":
+			# Equal cards: they go to the discard pile, the held card takes the first named place, the row closes up.
+			var set_seat: int = event["seat"]
+			var named: Array = event["slots"]
+			var row: Array = _cards[set_seat]
+			var gone: Array[MeshInstance3D] = []
+			for slot_value: Variant in named:
+				gone.append(row[int(slot_value)])
+			var kept: MeshInstance3D = _held
+			_held = null
+			kept.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
+			row[int(named[0])] = kept
+			var removed: Array = named.slice(1)
+			removed.sort()
+			removed.reverse()
+			for slot_value: Variant in removed:
+				row.remove_at(int(slot_value))
+			var wait: float = SHOW_SEC * 0.7
+			for thrown_card: MeshInstance3D in gone:
+				_fly_later(thrown_card, wait, _pile_top_xform(false), MOVE_SEC, 0.07, _landed_on_discard.bind(thrown_card))
+			_relayout_row(set_seat, wait)
+			_set_face(set_seat, CharacterRig.ExpressionState.SMILE, 2.0)
+			_busy(wait + MOVE_SEC + 0.4)
+		"set_failed":
+			# Not equal: the named cards go back, the held card joins the end of the row.
+			var grown_seat: int = event["seat"]
+			var extra: MeshInstance3D = _held
+			_held = null
+			extra.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
+			(_cards[grown_seat] as Array).append(extra)
+			var pause: float = SHOW_SEC * 0.7
+			_relayout_row(grown_seat, pause)
+			_set_face(grown_seat, CharacterRig.ExpressionState.SHOCK, 2.0)
+			_busy(pause + MOVE_SEC + 0.4)
 		"call":
 			var who_called: int = event["seat"]
 			var spot: Vector3 = _center + (_seats[who_called]["dir"] as Vector3) * 0.27
@@ -634,6 +718,8 @@ func _on_event(event: Dictionary) -> void:
 					if gathered != null:
 						_fly(gathered, _pile_top_xform(true), MOVE_SEC, 0.04, gathered.queue_free)
 					row[slot_index] = null
+				# Rows changed length during the round; the next deal starts from full rows again.
+				row.resize(rules.cards_per_seat())
 			_fly(_bell, _flat(_bell_home(), -_local_dir, true), 0.4, 0.05)
 			_reach(int(event["seat"]), _pile_pos(true))
 			_refresh_piles()
@@ -682,7 +768,7 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var card: MeshInstance3D = _cards[seat][slot]
 	if card == null:
 		return
-	var home: Transform3D = _slot_xform(seat, slot, false)
+	var home: Transform3D = _row_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
 		var spot: Vector3 = _view.origin - _view.basis.z * 0.30 - _view.basis.x * 0.03 - _view.basis.y * 0.01
@@ -690,7 +776,7 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	else:
 		shown = _facing(_slot_pos(seat, slot) + Vector3.UP * 0.10, _seats[viewer]["eye"])
 	_look_at(_slot_pos(seat, slot))
-	var turn_back: Callable = func() -> void: card.mesh = CardArt.card_mesh(CardArt.BLANK)
+	var turn_back: Callable = func() -> void: card.mesh = CardArt.card_mesh(_resting_face(card))
 	_fly(card, shown, 0.3, 0.0, Callable(), SHOW_SEC / pace, home, turn_back)
 
 
@@ -742,13 +828,65 @@ func _pile_top_xform(is_deck: bool) -> Transform3D:
 	return _flat(_pile_pos(is_deck) + Vector3.UP * (float(count) * CARD_STEP + SURFACE_GAP), -_local_dir, not is_deck)
 
 
+## Middle of a card place. A row is centred in front of its seat, whatever its length; a long row
+## is squeezed so that it stays clear of the pad and the rules sheet (the cards then overlap a little).
 func _slot_pos(seat: int, slot: int) -> Vector3:
 	var dir: Vector3 = _seats[seat]["dir"]
-	return _center + dir * ROW_RADIUS + _right_of(dir) * ((float(slot) - 1.5) * SLOT_STEP) + Vector3.UP * SURFACE_GAP
+	var count: int = (_cards[seat] as Array).size() if seat < _cards.size() else rules.cards_per_seat()
+	count = maxi(count, 1)
+	var step: float = minf(SLOT_STEP, ROW_SPAN / float(maxi(count - 1, 1)))
+	var lift: float = float(slot) * OVERLAP_LIFT if step < CardArt.CARD_SIZE.x + 0.002 else 0.0
+	return _center + dir * ROW_RADIUS + _right_of(dir) * ((float(slot) - float(count - 1) * 0.5) * step) \
+			+ Vector3.UP * (SURFACE_GAP + lift)
 
 
 func _slot_xform(seat: int, slot: int, face_up: bool) -> Transform3D:
 	return _flat(_slot_pos(seat, slot), -(_seats[seat]["dir"] as Vector3), face_up)
+
+
+## Where a card rests in its row: face up when the rules say everybody sees it.
+func _row_xform(seat: int, slot: int) -> Transform3D:
+	return _slot_xform(seat, slot, rules != null and slot < rules.row_size(seat) and rules.is_revealed(seat, slot))
+
+
+## The face a card in a row shows while it rests: its own face when it lies face up, otherwise none.
+func _resting_face(card: MeshInstance3D) -> int:
+	if rules == null:
+		return CardArt.BLANK
+	for seat: int in range(_cards.size()):
+		var slot: int = (_cards[seat] as Array).find(card)
+		if slot != -1 and slot < rules.row_size(seat) and rules.is_revealed(seat, slot):
+			return rules.revealed_card(seat, slot)
+	return CardArt.BLANK
+
+
+## Every card of a row goes to its place (after the row got shorter or longer), after `delay` seconds.
+func _relayout_row(seat: int, delay: float) -> void:
+	var row: Array = _cards[seat]
+	for slot: int in range(row.size()):
+		var card: MeshInstance3D = row[slot]
+		if card == null:
+			continue
+		var settle: Callable = func() -> void: card.mesh = CardArt.card_mesh(_resting_face(card))
+		_fly_later(card, delay, _row_xform(seat, slot), MOVE_SEC, 0.03, settle)
+
+
+func _clear_marks() -> void:
+	_marked.clear()
+	_selected_slot = -1
+	for frame: MeshInstance3D in _mark_frames:
+		frame.visible = false
+
+
+## One selection frame around every marked own card.
+func _show_marks() -> void:
+	while _mark_frames.size() < _marked.size():
+		_mark_frames.append(_make_frame(SELECTED))
+	for index: int in range(_mark_frames.size()):
+		var frame: MeshInstance3D = _mark_frames[index]
+		frame.visible = index < _marked.size()
+		if frame.visible:
+			_place_frame(frame, _slot_target(local_seat, int(_marked[index]), "", {}))
 
 
 ## Where a seat holds the card it drew: in front of its own eyes.
@@ -800,6 +938,15 @@ func _fly(node: Node3D, to: Transform3D, seconds: float, arc: float, then: Calla
 		tween.tween_method(_step_fly.bind(node, to, back, 0.0), 0.0, 1.0, 0.3 / pace)
 		if after_back.is_valid():
 			tween.tween_callback(after_back)
+
+
+## Like `_fly`, but waits `delay` seconds first (the node stays where it is, for example turned over).
+func _fly_later(node: Node3D, delay: float, to: Transform3D, seconds: float, arc: float, then: Callable = Callable()) -> void:
+	# A separate timer: a movement that is still running (the lift of `set_shown`) is not cut short,
+	# and the flight starts from wherever the node is when the wait is over.
+	var timer: Tween = node.create_tween()
+	timer.tween_interval(delay / pace)
+	timer.tween_callback(func() -> void: _fly(node, to, seconds, arc, then))
 
 
 func _step_fly(amount: float, node: Node3D, from: Transform3D, to: Transform3D, arc: float) -> void:
