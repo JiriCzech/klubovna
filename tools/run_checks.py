@@ -5,8 +5,9 @@
 Every mode first compiles all game scripts with the debugger (tests/script_warnings_test.gd) and
 fails on any GDScript warning; the windowed autotests do not show warnings. Then, by MODE:
     warnings  nothing more
-    headless  card rules, card art and rule invariant tests (no window)
+    headless  card rules, card art, rule invariant and phone logic tests (no window)
     game      the game autotest (window)
+    phone     phone logic tests and only the phone part of the game autotest (window)
     window    card hold look-check, game autotest, room look-check, wardrobe line-up (window)
     all       headless and window (default)
 
@@ -35,22 +36,25 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "rules": (170, ["--headless", "--script", "res://tests/card_rules_test.gd"]),
     "art": (170, ["--headless", "--script", "res://tests/card_art_test.gd"]),
     "invariants": (300, ["--headless", "--script", "res://tests/card_rules_invariants_test.gd"]),
+    "phone_logic": (170, ["--headless", "--script", "res://tests/phone_logic_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (500, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
     "wardrobe": (300, ["res://scenes/harness/wardrobe_lineup.tscn", *WINDOW, "--", "--out={out}"]),
+    "phone": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--phone-test={out}"]),
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
-    "headless": ["warnings", "rules", "art", "invariants"],
+    "headless": ["warnings", "rules", "art", "invariants", "phone_logic"],
     "game": ["warnings", "auto"],
+    "phone": ["warnings", "phone_logic", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe"],
-    "all": ["warnings", "rules", "art", "invariants", "hold", "auto", "lookdev", "wardrobe"],
+    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "hold", "auto", "lookdev", "wardrobe"],
 }
-WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe"}
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
-    r"|WARDROBE_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
+    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
 

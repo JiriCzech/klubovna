@@ -7,6 +7,8 @@ extends Control
 ##                             GAME_OK / GAME_FAIL
 ##   ... -- --shots=<dir>      saves the pause menu, the settings sheet and the fps counter as the
 ##                             player sees them, prints MENU_SHOTS_OK
+##   ... -- --phone-test=<dir> only the phone part of the autotest (also in --autotest), prints
+##                             PHONE_OK / PHONE_FAIL
 ##
 ## Who decides what:
 ## - `ClubhouseState` holds the world state and the rules (the authority).
@@ -47,6 +49,10 @@ const SOUND_MIX_FLOOR_DB: float = -30.0   # the loudest moment after the first c
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
+const NOTICE_SEC: float = 4.0            # how long a notice (a refused Tab, a new message) stays in the prompt
+const PHONE_ROLES: PackedStringArray = ["a", "b", "c"]     # the friends in the phone's messages, by seat order
+const PHONE_FALLBACK_NAMES: PackedStringArray = ["Alex", "Sam", "Robin"]
+const PHONE_TEST_DIR: String = "user://autotest_phone"    # the test's own photos and scores
 
 var _container: SubViewportContainer = null
 var _world: SubViewport = null
@@ -83,6 +89,10 @@ var _settings: SettingsPanel = null
 var _resume_button: Button = null
 var _hint_left: float = HINT_SEC
 var _autotest_dir: String = ""
+var _phone_only: bool = false        # --phone-test: only the phone part of the autotest
+var _phone: PhoneCarry = null
+var _notice: String = ""
+var _notice_left: float = 0.0
 
 
 func _ready() -> void:
@@ -91,6 +101,9 @@ func _ready() -> void:
 			_autotest_dir = arg.trim_prefix("--autotest=")
 		elif arg.begins_with("--shots="):
 			_take_menu_shots.call_deferred(arg.trim_prefix("--shots="))
+		elif arg.begins_with("--phone-test="):
+			_autotest_dir = arg.trim_prefix("--phone-test=")
+			_phone_only = true
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -107,7 +120,10 @@ func _ready() -> void:
 		_fit_test_view()
 		_hint.visible = false
 		_room.fire_flicker_enabled = false
-		_run_autotest.call_deferred()
+		if _phone_only:
+			_run_phone_test.call_deferred()
+		else:
+			_run_autotest.call_deferred()
 	else:
 		App.set_ui_base()
 		get_window().size_changed.connect(_fit_view)
@@ -201,6 +217,7 @@ func _build_play() -> void:
 	_participants[_player.participant_id] = _player
 	_build_friends()
 	_build_card_table()
+	_build_phone()
 
 
 ## The friends at the table: participants like the player, driven by nobody's keyboard.
@@ -276,7 +293,7 @@ func _build_hud() -> void:
 	add_child(_prompt)
 
 	_hint = _make_label(15)
-	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Esc nabídka"
+	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Tab mobil · Esc nabídka"
 	_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -341,6 +358,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		_probe_events += 1
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
+		if _phone.is_up():
+			if key == KEY_TAB or key == KEY_ESCAPE:
+				_phone_down()
+			else:
+				_phone.key(key)
+			return
 		if key == KEY_ESCAPE:
 			if _settings.visible:
 				_show_settings(false)
@@ -357,6 +380,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_leave_focus()
 			else:
 				_act(_player, VERB_FOCUS)
+		elif key == KEY_TAB:
+			_phone_up()
 		elif _player.is_focused():
 			return
 		elif key == KEY_E:
@@ -367,6 +392,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_player.set_first_person(not _player.is_first_person())
 		return
 	if _menu.visible:
+		return
+	if _phone.is_up():
+		if event is InputEventMouse:
+			_phone.mouse(event as InputEventMouse, _container.get_local_mouse_position())
 		return
 	if _player.is_focused():
 		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
@@ -406,7 +435,7 @@ func _process(delta: float) -> void:
 
 	if _autotest_dir.is_empty():
 		var direction: Vector2 = Vector2.ZERO
-		if not _menu.visible:
+		if not _menu.visible and not _phone.is_up():
 			direction.x = float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
 					- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 			direction.y = float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)) \
@@ -418,7 +447,7 @@ func _process(delta: float) -> void:
 			_hint.visible = _hint_left > 0.0
 	if _card_table != null and _card_table.is_prepared():
 		_card_table.tick(delta)
-		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible:
+		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible and not _phone.is_up():
 			_update_zoom(delta)
 			if _card_table.dragging():
 				# The lid follows the pointer while the left button is held.
@@ -435,7 +464,13 @@ func _process(delta: float) -> void:
 				if _repeat_left <= 0.0:
 					_repeat_left = DEAL_REPEAT_SEC
 					_card_table.click()
-	_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
+	_notice_left = maxf(_notice_left - delta, 0.0)
+	if _phone.is_up():
+		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
+	elif _notice_left > 0.0:
+		_prompt.text = _notice
+	else:
+		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
 
 
 func _set_menu_open(open: bool) -> void:
@@ -2204,6 +2239,415 @@ func _probe_real_input() -> PackedStringArray:
 	return problems
 
 
+# --------------------------------------------------------------------------------------------
+# The phone
+# --------------------------------------------------------------------------------------------
+
+## The phone in the pocket. Its messages call the friends at the table by their names.
+func _build_phone() -> void:
+	var names: Dictionary[String, String] = {"me": _player.appearance.display_name}
+	for index: int in PHONE_ROLES.size():
+		var friend: PlayerController = _participants.get(LOCAL_PARTICIPANT + 1 + index)
+		var friend_name: String = friend.appearance.display_name if friend != null and friend.appearance != null else ""
+		names[PHONE_ROLES[index]] = friend_name if not friend_name.is_empty() else PHONE_FALLBACK_NAMES[index]
+	var data_dir: String = "user://"
+	if not _autotest_dir.is_empty():
+		# The test plays with its own photos and scores, never with the player's.
+		data_dir = PHONE_TEST_DIR
+		for path: String in [PHONE_TEST_DIR.path_join("photos"), PHONE_TEST_DIR]:
+			var dir: DirAccess = DirAccess.open(path)
+			if dir != null:
+				for file_name: String in dir.get_files():
+					dir.remove(file_name)
+	_phone = PhoneCarry.new()
+	_phone.name = "PhoneCarry"
+	add_child(_phone)
+	_phone.setup(_player, _world, names, data_dir)
+	_phone.notified.connect(_on_phone_notified)
+
+
+## Tab: the phone comes out of the pocket, unless the eyes or the hands are busy.
+func _phone_up() -> void:
+	var refusal: String = ""
+	if _player.is_focused():
+		refusal = "Od karet nejdřív odejdi [F]"
+	elif not _state.held_prop(_player.participant_id).is_empty():
+		refusal = "S plnýma rukama mobil nevytáhneš"
+	elif _player.rig != null and _player.rig.card_hold() != null and _player.rig.card_hold().card != null:
+		refusal = "Nejdřív dohraj kartu"
+	if not refusal.is_empty():
+		_show_notice(refusal)
+		return
+	_notice_left = 0.0
+	_phone.raise()
+	_crosshair.visible = false
+	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _phone_down() -> void:
+	_phone.lower()
+	_crosshair.visible = not _menu.visible
+	_prompt.offset_bottom = PROMPT_BOTTOM
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_phone_notified(sender: String, _words: String) -> void:
+	_show_notice("Nová zpráva · %s  [Tab]" % sender)
+
+
+func _show_notice(text: String) -> void:
+	_notice = text
+	_notice_left = NOTICE_SEC
+
+
+## --phone-test: only the phone part of the autotest.
+func _run_phone_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	await _seconds(1.0)
+	var played: Dictionary = await _play_phone()
+	var problems: PackedStringArray = played["problems"]
+	played.erase("problems")
+	print("PHONE_REPORT %s" % JSON.stringify(played))
+	print("PHONE_OK" if problems.is_empty() else "PHONE_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Test: the phone from the pocket into the hand and back, every app used through its screen the way
+## the mouse uses it (a point of the view, a ray onto the glass, a pixel of the screen).
+func _play_phone() -> Dictionary:
+	var problems: PackedStringArray = PackedStringArray()
+	var out: Dictionary = {}
+	var spawn: Transform3D = _room.spawn_transform()
+	_player.set_first_person(true)
+	_player.place_at(spawn.origin + spawn.basis.z * 0.6, spawn.basis.z)
+	await _physics_frames(6)
+	var device: PhoneDevice = _phone.device
+	var phone_os: PhoneOS = device.os
+	if _phone.is_up() or device.visible:
+		problems.append("the phone is out before Tab")
+
+	# Out of the pocket into the hand, the view on the screen.
+	_phone_up()
+	await _seconds(PhoneCarry.RAISE_SEC + 0.4)
+	var hold: CharacterPhoneHold = _player.rig.phone_hold()
+	if not _phone.is_ready() or not _player.is_focused() or not device.visible or not phone_os.awake:
+		problems.append("Tab did not bring the phone up")
+	if hold == null or hold.card != device or hold.weight < 0.99 or hold.attach > 0.01:
+		problems.append("the phone is not in the hand")
+	var gap: float = await _phone_hand_gap()
+	out["hand_gap_m"] = snappedf(gap, 0.001)
+	out["phone_fov"] = snappedf(_phone.fov(), 0.1)
+	out["phone_distance_m"] = snappedf(_player.eye_position().distance_to(device.screen_center()), 0.001)
+	out["arm_length_m"] = snappedf(hold.arm_length(), 0.001) if hold != null else 0.0
+	if gap > 0.02:
+		problems.append("the hand is %.3f m from the phone" % gap)
+	problems.append_array(_phone_view_problems("first_person", out))
+	var mapping: float = 0.0
+	for pixel: Vector2 in [Vector2(20.0, 30.0), PhoneUi.SCREEN * 0.5, PhoneUi.SCREEN - Vector2(15.0, 40.0), phone_os.icon_center(&"snake")]:
+		mapping = maxf(mapping, _phone.pixel_at(_phone_view_point(pixel)).distance_to(pixel))
+	out["pixel_mapping_error_px"] = snappedf(mapping, 0.01)
+	if mapping > 1.0:
+		problems.append("a point of the view lands %.2f px off on the screen" % mapping)
+	if _phone.pixel_at(Vector2(5.0, 5.0)).x >= 0.0:
+		problems.append("the corner of the view counts as the phone screen")
+	await _shot("p01_phone_home", true)
+
+	# Snake: opened by a click on its icon, started by a click on an arrow, then steered with the keys.
+	if not await _phone_click(phone_os.icon_center(&"snake")) or phone_os.current_app() != &"snake":
+		problems.append("a click on the snake icon did not open the game")
+	var snake: SnakeApp = phone_os.app(&"snake") as SnakeApp
+	snake.restart(5)
+	await _phone_click(snake.arrow_center(SnakeGame.UP))
+	if not snake.playing:
+		problems.append("a click on an arrow did not start the snake")
+	var keys: Dictionary[Vector2i, Key] = {SnakeGame.UP: KEY_UP, SnakeGame.DOWN: KEY_DOWN, SnakeGame.LEFT: KEY_LEFT, SnakeGame.RIGHT: KEY_RIGHT}
+	var best_score: int = 0
+	var games: int = 1
+	var snake_shot: bool = false
+	var until: int = Time.get_ticks_msec() + 9000
+	while Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+		var game: SnakeGame = snake.game
+		best_score = maxi(best_score, game.score)
+		if not game.alive:
+			games += 1
+			snake.restart(5 + games)
+			_phone.key(KEY_UP)
+			continue
+		if not snake_shot and game.score >= 2:
+			snake_shot = true
+			await _shot("p02_snake")
+		var head: Vector2i = game.body[0]
+		var way: Vector2i = SnakeGame.UP
+		if game.food.x != head.x:
+			way = SnakeGame.RIGHT if game.food.x > head.x else SnakeGame.LEFT
+		elif game.food.y > head.y:
+			way = SnakeGame.DOWN
+		if way == -game.direction:
+			if way.y == 0:
+				way = SnakeGame.DOWN if head.y * 2 < game.height else SnakeGame.UP
+			else:
+				way = SnakeGame.RIGHT if head.x * 2 < game.width else SnakeGame.LEFT
+		_phone.key(keys[way])
+	out["snake_best_score"] = best_score
+	out["snake_games"] = games
+	if best_score < 2:
+		problems.append("the steered snake ate only %d" % best_score)
+	if int(device.sounds_played.get(&"snake_eat", 0)) < best_score:
+		problems.append("the snake ate without a sound")
+	if not snake_shot:
+		await _shot("p02_snake")
+	if not _phone.key(KEY_BACKSPACE) or phone_os.current_app() != &"":
+		problems.append("Backspace did not lead back to the home screen")
+
+	# Messages: the group thread opened by a click, a reply picked by a click, the friends answer.
+	await _phone_click(phone_os.icon_center(&"messages"))
+	var chat: MessagesApp = phone_os.app(&"messages") as MessagesApp
+	if phone_os.current_app() != &"messages":
+		problems.append("a click on the messages icon did not open them")
+	var unread_before: int = phone_os.messages.unread_total()
+	await _phone_click(chat.row_center("parta"))
+	if chat.shown_thread() != "parta":
+		problems.append("a click on the group did not open its thread")
+	if phone_os.messages.unread_total() >= unread_before:
+		problems.append("opening the group did not mark it read")
+	var before: int = phone_os.messages.messages("parta").size()
+	var replies: Array[Vector2] = chat.choice_centers()
+	if replies.is_empty():
+		problems.append("the group thread offers no reply")
+	else:
+		await _phone_click(replies[0])
+		for _wait: int in range(60):
+			if phone_os.messages.messages("parta").size() >= before + 2:
+				break
+			await _seconds(0.1)
+	var added: int = phone_os.messages.messages("parta").size() - before
+	out["group_messages_added"] = added
+	if added < 2:
+		problems.append("a picked reply got no answer (%d new messages)" % added)
+	await _seconds(0.3)
+	await _shot("p03_messages")
+
+	# A message that comes while the phone is in the pocket: a ding and a notice in the prompt.
+	_phone.key(KEY_BACKSPACE)
+	await _phone_click(chat.row_center("friend_a"))
+	var dings: int = int(device.sounds_played.get(&"phone_ding", 0))
+	var replies_a: Array[Vector2] = chat.choice_centers()
+	if replies_a.is_empty():
+		problems.append("the thread of a friend offers no reply")
+	else:
+		await _phone_click(replies_a[0])
+		_phone_down()
+		for _wait: int in range(80):
+			if _notice_left > 0.0:
+				break
+			await _seconds(0.1)
+	if _notice_left <= 0.0 or not _notice.begins_with("Nová zpráva"):
+		problems.append("a message in the pocket showed no notice")
+	if int(device.sounds_played.get(&"phone_ding", 0)) <= dings:
+		problems.append("a message in the pocket made no sound")
+	await _shot("p04_notice", true)
+	_phone_up()
+	await _seconds(PhoneCarry.RAISE_SEC + 0.3)
+
+	# Camera: home by the home bar, a photo of the room, saved as a picture.
+	await _phone_click(phone_os.home_bar_center())
+	if phone_os.current_app() != &"":
+		problems.append("a click on the home bar did not lead home")
+	await _phone_click(phone_os.icon_center(&"camera"))
+	var camera_app: CameraApp = phone_os.app(&"camera") as CameraApp
+	await _seconds(0.5)
+	var finder: float = _image_spread(camera_app.finder_image())
+	out["finder_spread"] = snappedf(finder, 0.001)
+	if phone_os.current_app() != &"camera" or finder < 0.02:
+		problems.append("the camera shows no picture of the room")
+	await _shot("p05_camera")
+	var shutters: int = int(device.sounds_played.get(&"phone_shutter", 0))
+	await _phone_click(camera_app.shutter_center())
+	await _seconds(0.3)
+	var photo: Image = Image.load_from_file(camera_app.last_photo) if not camera_app.last_photo.is_empty() else null
+	if photo == null or not camera_app.last_photo.begins_with(phone_os.photos_dir()):
+		problems.append("the shutter saved no photo")
+	else:
+		out["photo_size"] = [photo.get_width(), photo.get_height()]
+		out["photo_spread"] = snappedf(_image_spread(photo), 0.001)
+		if _image_spread(photo) < 0.02:
+			problems.append("the photo is one flat colour")
+	if int(device.sounds_played.get(&"phone_shutter", 0)) <= shutters:
+		problems.append("the shutter made no sound")
+
+	# Gallery: the new photo is there and opens big.
+	_phone.key(KEY_BACKSPACE)
+	await _phone_click(phone_os.icon_center(&"gallery"))
+	var gallery: GalleryApp = phone_os.app(&"gallery") as GalleryApp
+	out["gallery_photos"] = gallery.photo_count()
+	if phone_os.current_app() != &"gallery" or gallery.photo_count() < 1:
+		problems.append("the gallery does not show the photo")
+	await _shot("p06_gallery")
+	await _phone_click(gallery.first_tile_center())
+	if not gallery.showing_photo():
+		problems.append("a click on a photo did not open it")
+	await _shot("p07_photo")
+	_phone.key(KEY_BACKSPACE)
+	_phone.key(KEY_BACKSPACE)
+
+	# BrainRot TV: a clip plays, the wheel goes to the next one, a click on the heart likes it.
+	await _phone_click(phone_os.icon_center(&"brainrot"))
+	var tv: BrainrotApp = phone_os.app(&"brainrot") as BrainrotApp
+	await _seconds(1.2)
+	var first_clip: String = String(tv.feed.current().get("path", ""))
+	if phone_os.current_app() != &"brainrot" or not tv.is_playing() or tv.stream_position() < 0.3:
+		problems.append("the first clip does not play")
+	var frame: Texture2D = tv.video_texture()
+	var clip_spread: float = _image_spread(frame.get_image() if frame != null else null)
+	out["clip_spread"] = snappedf(clip_spread, 0.001)
+	if clip_spread < 0.02:
+		problems.append("the clip shows no picture")
+	await _shot("p08_brainrot")
+	var started: int = tv.clips_started
+	await _phone_wheel(PhoneUi.SCREEN * 0.5, false)
+	await _seconds(0.6)
+	if tv.clips_started <= started or String(tv.feed.current().get("path", "")) == first_clip or not tv.is_playing():
+		problems.append("the wheel did not go to the next clip")
+	await _phone_click(tv.heart_center())
+	if not bool(tv.feed.current().get("liked", false)):
+		problems.append("a click on the heart did not like the clip")
+	await _shot("p09_brainrot_next")
+
+	# Away with Tab: the view comes back to the eyes, the hand lets go, the phone sleeps.
+	_phone_down()
+	await _seconds(PhoneCarry.LOWER_SEC + 0.4)
+	if _phone.is_up() or _player.is_focused() or device.visible or phone_os.awake or tv.is_playing():
+		problems.append("the phone did not go away")
+	if hold != null and (hold.card != null or hold.weight > 0.0):
+		problems.append("the hand still holds the phone")
+	if _player.active_camera().name != &"FirstPerson":
+		problems.append("the view did not come back to the eyes")
+	await _shot("p10_phone_away", true)
+
+	# From the third person view: the same view on the phone, then back to the third person.
+	_player.set_first_person(false)
+	await _physics_frames(4)
+	_phone_up()
+	await _seconds(PhoneCarry.RAISE_SEC + 0.4)
+	problems.append_array(_phone_view_problems("third_person", out))
+	await _shot("p11_phone_third_person")
+	_phone_down()
+	await _seconds(PhoneCarry.LOWER_SEC + 0.4)
+	if _player.active_camera().name != &"ThirdPerson":
+		problems.append("the view did not come back to the third person")
+	_player.set_first_person(true)
+	out["sounds"] = device.sounds_played.duplicate()
+	out["problems"] = problems
+	return out
+
+
+## Test helper: the point of the 3D view where a screen pixel of the phone is.
+func _phone_view_point(pixel: Vector2) -> Vector2:
+	return _player.active_camera().unproject_position(_phone.device.world_of(pixel))
+
+
+## Test helper: a click on the phone the way the mouse makes it (moved there, pressed, released), through
+## `PhoneCarry.mouse`. True when every event landed on the screen.
+func _phone_click(pixel: Vector2) -> bool:
+	var point: Vector2 = _phone_view_point(pixel)
+	var landed: bool = _phone.mouse(InputEventMouseMotion.new(), point)
+	for pressed: bool in [true, false]:
+		var click: InputEventMouseButton = InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		click.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+		landed = _phone.mouse(click, point) and landed
+	await _frames(2)
+	return landed
+
+
+## Test helper: one notch of the mouse wheel over a screen pixel of the phone.
+func _phone_wheel(pixel: Vector2, up: bool) -> void:
+	var point: Vector2 = _phone_view_point(pixel)
+	for pressed: bool in [true, false]:
+		var turn: InputEventMouseButton = InputEventMouseButton.new()
+		turn.button_index = MOUSE_BUTTON_WHEEL_UP if up else MOUSE_BUTTON_WHEEL_DOWN
+		turn.pressed = pressed
+		turn.factor = 1.0
+		_phone.mouse(turn, point)
+	await _frames(2)
+
+
+## Test helper: the phone's screen in the 3D view is whole, faces the eyes and takes 60 to 95 % of the height.
+func _phone_view_problems(tag: String, out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var camera: Camera3D = _player.active_camera()
+	var view: Rect2 = Rect2(Vector2.ZERO, Vector2(_world.size))
+	var top: float = INF
+	var bottom: float = -INF
+	for corner: Vector2 in [Vector2.ZERO, Vector2(PhoneUi.SCREEN.x, 0.0), PhoneUi.SCREEN, Vector2(0.0, PhoneUi.SCREEN.y)]:
+		var spot: Vector3 = _phone.device.world_of(corner)
+		var point: Vector2 = camera.unproject_position(spot)
+		if camera.is_position_behind(spot) or not view.has_point(point):
+			problems.append("%s: a corner of the phone screen is outside the view" % tag)
+			break
+		top = minf(top, point.y)
+		bottom = maxf(bottom, point.y)
+	var share: float = (bottom - top) / view.size.y
+	out["%s_screen_height" % tag] = snappedf(share, 0.01)
+	if share < 0.6 or share > 0.95:
+		problems.append("%s: the phone screen takes %.2f of the view height (0.60 to 0.95)" % [tag, share])
+	var facing: float = camera.global_basis.z.dot(_phone.device.global_basis.z)
+	out["%s_screen_facing" % tag] = snappedf(facing, 0.001)
+	if facing < 0.95:
+		problems.append("%s: the screen does not face the eyes (%.3f)" % [tag, facing])
+	return problems
+
+
+## Test helper: how far the phone is from where the grip puts it in the hand (m), read after the
+## skeleton's modifiers of one frame.
+func _phone_hand_gap() -> float:
+	var skeleton: Skeleton3D = _player.rig.get_skeleton()
+	var hold: CharacterPhoneHold = _player.rig.phone_hold()
+	if skeleton == null or hold == null:
+		return INF
+	var hand: int = skeleton.find_bone("RightHand")
+	var measured: Array[float] = []
+	var measure: Callable = func() -> void:
+		var in_hand: Transform3D = skeleton.global_transform * skeleton.get_bone_global_pose(hand) * hold.socket()
+		measured.append(in_hand.origin.distance_to(_phone.device.global_position))
+	skeleton.skeleton_updated.connect(measure, CONNECT_ONE_SHOT)
+	for _frame: int in range(30):
+		if not measured.is_empty():
+			break
+		await get_tree().process_frame
+	if skeleton.skeleton_updated.is_connected(measure):
+		skeleton.skeleton_updated.disconnect(measure)
+	return measured[0] if not measured.is_empty() else INF
+
+
+## Test helper: how much a picture varies, the standard deviation of its brightness (0 = one flat colour).
+static func _image_spread(image: Image) -> float:
+	if image == null or image.is_empty():
+		return 0.0
+	var small: Image = image.duplicate() as Image
+	if small.is_compressed():
+		small.decompress()
+	small.convert(Image.FORMAT_RGB8)
+	small.resize(32, 32, Image.INTERPOLATE_BILINEAR)
+	var values: PackedFloat32Array = PackedFloat32Array()
+	var total: float = 0.0
+	for y: int in range(32):
+		for x: int in range(32):
+			var brightness: float = small.get_pixel(x, y).get_luminance()
+			values.append(brightness)
+			total += brightness
+	var mean: float = total / values.size()
+	var spread: float = 0.0
+	for value: float in values:
+		spread += (value - mean) * (value - mean)
+	return sqrt(spread / values.size())
+
+
 func _run_autotest() -> void:
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	var problems: PackedStringArray = PackedStringArray()
@@ -2384,6 +2828,10 @@ func _run_autotest() -> void:
 			problems.append("the card game took %.2f s from the shelf to the hands" % reach_s)
 		if least_upright < 0.8:
 			problems.append("the card game tipped over on its way out of the shelf (%.2f)" % least_upright)
+		_phone_up()
+		if _phone.is_up() or _notice_left <= 0.0:
+			problems.append("the phone came out while the hands carried the card game")
+		_notice_left = 0.0
 		var table: Vector3 = _room.table_center()
 		await _stand_and_look(table + Vector3(0.0, 0.0, 0.25), Vector3(0.0, 0.0, 1.0), 1.25)
 		await _seconds(0.3)
@@ -2435,6 +2883,10 @@ func _run_autotest() -> void:
 	else:
 		await _seconds(0.8)
 		await _shot("16_focus_on_table", true)
+		_phone_up()
+		if _phone.is_up() or _notice_left <= 0.0:
+			problems.append("the phone came out while the eyes were on the table")
+		_notice_left = 0.0
 		if _player.jump():
 			problems.append("the player could jump while looking at the table")
 		if cards != null:
@@ -2473,6 +2925,12 @@ func _run_autotest() -> void:
 	report["untouched_prop_drift_m"] = snappedf(drift, 0.001)
 	if drift > 0.02:
 		problems.append("untouched props moved: %s" % ", ".join(drifted))
+
+	# 10b. The phone: out of the pocket with Tab, every app through its screen, back into the pocket.
+	var phoned: Dictionary = await _play_phone()
+	problems.append_array(phoned["problems"])
+	phoned.erase("problems")
+	report["phone"] = phoned
 
 	# 11. Frame rate while walking around as the own character, friends at the table (each preset, Full HD).
 	_player.place_at(spawn.origin + spawn.basis.z * 0.6, spawn.basis.z)

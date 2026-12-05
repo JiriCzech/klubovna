@@ -55,6 +55,7 @@ var _face_modifier: CharacterFaceModifier = null
 var _hand_rest: CharacterHandRest = null
 var _hand_rest_height: float = NAN
 var _card_hold: CharacterCardHold = null
+var _phone_hold: CharacterPhoneHold = null
 var _head_hidden: bool = false
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
@@ -330,6 +331,8 @@ func _apply_hand_rest() -> void:
 		_skeleton.add_child(_hand_rest)
 		if _card_hold != null:
 			_skeleton.move_child(_card_hold, -1)     # the card hold works on top of the rested hands
+		if _phone_hold != null:
+			_skeleton.move_child(_phone_hold, -1)    # ... and the phone on top of everything
 	_hand_rest.surface_height = _hand_rest_height
 	_hand_rest.active = true
 
@@ -341,7 +344,19 @@ func card_hold() -> CharacterCardHold:
 		_card_hold = CharacterCardHold.new()
 		_card_hold.name = "CharacterCardHold"
 		_skeleton.add_child(_card_hold)
+		if _phone_hold != null:
+			_skeleton.move_child(_phone_hold, -1)
 	return _card_hold
+
+
+## The modifier that holds the phone in the right hand (made on first use), or null while the rig
+## has no skeleton. It works on top of the hand rest and the card hold.
+func phone_hold() -> CharacterPhoneHold:
+	if _phone_hold == null and _skeleton != null:
+		_phone_hold = CharacterPhoneHold.new()
+		_phone_hold.name = "CharacterPhoneHold"
+		_skeleton.add_child(_phone_hold)
+	return _phone_hold
 
 
 func get_spring_simulator() -> SpringBoneSimulator3D:

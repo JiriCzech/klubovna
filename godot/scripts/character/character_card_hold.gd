@@ -42,6 +42,21 @@ var _hand: int = -1
 var _fingers: Dictionary[int, Quaternion] = {}       # bone -> its local rotation in the grip
 
 
+## Where the held thing sits in the space of the hand bone (a subclass holds something else).
+func socket() -> Transform3D:
+	return SOCKET
+
+
+## The grip's finger turns, bone (without "Right") -> degrees about the bone's X axis.
+func _curl() -> Dictionary[String, float]:
+	return CURL
+
+
+## Where the first bone of the thumb points, in the space of the hand bone.
+func _thumb_aim() -> Vector3:
+	return THUMB_AIM
+
+
 ## Lets go of the card at once and leaves the hand to the animation.
 func drop() -> void:
 	card = null
@@ -52,6 +67,20 @@ func drop() -> void:
 ## The right shoulder joint in the world, as animated (for choosing a `goal` the arm can reach).
 func shoulder_world() -> Vector3:
 	return _bone_world("RightUpperArm")
+
+
+## The right arm's length in the world from the shoulder joint to the wrist (rest pose), 0 without a skeleton.
+func arm_length() -> float:
+	var skel: Skeleton3D = get_skeleton()
+	if skel == null:
+		return 0.0
+	var joints: Array[Vector3] = []
+	for bone_name: String in ["RightUpperArm", "RightLowerArm", "RightHand"]:
+		var bone: int = skel.find_bone(bone_name)
+		if bone < 0:
+			return 0.0
+		joints.append(skel.global_transform * skel.get_bone_global_rest(bone).origin)
+	return joints[0].distance_to(joints[1]) + joints[1].distance_to(joints[2])
 
 
 ## A point between the eyes in the world, as animated.
@@ -86,14 +115,14 @@ func _process_modification_with_delta(_delta: float) -> void:
 	if weight > 0.001:
 		var amount: float = smoothstep(0.0, 1.0, weight)
 		var now: Transform3D = skel.get_bone_global_pose(_hand)
-		var wanted: Transform3D = (to_world.affine_inverse() * goal * SOCKET.affine_inverse()).orthonormalized()
+		var wanted: Transform3D = (to_world.affine_inverse() * goal * socket().affine_inverse()).orthonormalized()
 		var target: Transform3D = now.orthonormalized().interpolate_with(wanted, amount)
 		CharacterHandRest.solve_arm(skel, _upper, _lower, _hand, target.origin)
 		_turn_hand(skel, target.basis)
 		for bone: int in _fingers:
 			skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(_fingers[bone], amount))
 	if card != null and is_instance_valid(card):
-		var in_hand: Transform3D = (to_world * skel.get_bone_global_pose(_hand) * SOCKET).orthonormalized()
+		var in_hand: Transform3D = (to_world * skel.get_bone_global_pose(_hand) * socket()).orthonormalized()
 		card.global_transform = goal.interpolate_with(in_hand, clampf(attach, 0.0, 1.0))
 
 
@@ -119,12 +148,13 @@ func _find_bones(skel: Skeleton3D) -> void:
 	if _upper < 0 or _lower < 0 or hand < 0:
 		return
 	_fingers.clear()
-	for bone_name: String in CURL:
+	var curl: Dictionary[String, float] = _curl()
+	for bone_name: String in curl:
 		var bone: int = skel.find_bone("Right" + bone_name)
 		if bone >= 0:
-			_fingers[bone] = skel.get_bone_rest(bone).basis.get_rotation_quaternion() * Quaternion(Vector3.RIGHT, deg_to_rad(CURL[bone_name]))
+			_fingers[bone] = skel.get_bone_rest(bone).basis.get_rotation_quaternion() * Quaternion(Vector3.RIGHT, deg_to_rad(curl[bone_name]))
 	var thumb: int = skel.find_bone("RightThumbProximal")
-	if thumb >= 0:
+	if thumb >= 0 and _thumb_aim() != Vector3.ZERO:      # zero: the thumb keeps its curl from `_curl()`
 		var rest: Basis = skel.get_bone_rest(thumb).basis.orthonormalized()
-		_fingers[thumb] = (Basis(Quaternion(rest.y, THUMB_AIM.normalized())) * rest).get_rotation_quaternion()
+		_fingers[thumb] = (Basis(Quaternion(rest.y, _thumb_aim().normalized())) * rest).get_rotation_quaternion()
 	_hand = hand
