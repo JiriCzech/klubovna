@@ -1,9 +1,10 @@
-"""Sounds of the card game, synthesised by code (plain Python: no outside sound file, no numpy).
+"""Sounds of the card game and the phone, synthesised by code (plain Python: no outside sound file, no numpy).
 
     python tools/build_sounds.py --out godot/assets/sounds [--sheet <file.png>]
 
 Writes 16-bit mono WAV files at 44.1 kHz: card_slide_1..3, card_tap_1..3, card_flip, shuffle, bell,
-lid_open, lid_close. Every random choice uses a fixed seed, so a run writes the same bytes every time.
+lid_open, lid_close, and for the phone phone_tap, phone_ding, phone_shutter, snake_eat, snake_crash.
+Every random choice uses a fixed seed, so a run writes the same bytes every time.
 Each sound is checked before it is written: peak at most -1 dBFS, no DC offset, a quiet first sample
 and a quiet end (no click). Prints one SOUND line per file and SOUNDS_OK <files>, or exits with 1.
 With --sheet it also draws the waveform of every sound into a PNG.
@@ -224,6 +225,66 @@ def lid_close() -> list[float]:
     return finish(mul(out, rise(count, 0.005)), -8.0, 0.01)
 
 
+def phone_tap() -> list[float]:
+    """A finger on the glass: a tiny soft tick."""
+    rng = random.Random(81)
+    count = int(0.035 * RATE)
+    tick = mul(biquad(noise(count, rng), "band", 2400.0, 1.4), decay(count, 0.004))
+    body = mul(tone(count, 900.0, 600.0), decay(count, 0.006))
+    return finish([0.8 * a + 0.4 * b for a, b in zip(tick, body)], -18.0, 0.005)
+
+
+def chime_note(count: int, freq: float, phase: float) -> list[float]:
+    """A soft electric-piano-like note: the fundamental, a quiet octave and a slow decay."""
+    base = tone(count, freq, phase=phase)
+    octave = tone(count, freq * 2.0, phase=phase * 2.0)
+    ring = decay(count, 0.18)
+    return [(0.8 * a + 0.2 * b) * r for a, b, r in zip(base, octave, ring)]
+
+
+def phone_ding() -> list[float]:
+    """A new message: two short notes going up a fifth."""
+    count = int(0.6 * RATE)
+    out = [0.0] * count
+    note = int(0.45 * RATE)
+    add_at(out, mul(chime_note(note, 1318.5, 0.3), rise(note, 0.003)), 0.0, 0.8)
+    add_at(out, mul(chime_note(note, 1975.5, 1.1), rise(note, 0.003)), 0.11, 1.0)
+    return finish(out, -11.0, 0.05)
+
+
+def phone_shutter() -> list[float]:
+    """The camera: a quick mechanical double click."""
+    rng = random.Random(91)
+    count = int(0.2 * RATE)
+    out = [0.0] * count
+    click_len = int(0.05 * RATE)
+    for at, gain, freq in [(0.0, 1.0, 3200.0), (0.075, 0.8, 2600.0)]:
+        snap = mul(biquad(noise(click_len, rng), "band", freq, 1.2), decay(click_len, 0.006))
+        clack = mul(tone(click_len, 520.0, 380.0), decay(click_len, 0.01))
+        add_at(out, [0.9 * a + 0.35 * b for a, b in zip(snap, clack)], at, gain)
+    return finish(mul(out, rise(count, 0.0005)), -9.0, 0.01)
+
+
+def snake_eat() -> list[float]:
+    """The snake eats: a short rising blip."""
+    count = int(0.09 * RATE)
+    blip = tone(count, 520.0, 1040.0)
+    edge = tone(count, 1560.0, 3120.0)
+    shape = mul(rise(count, 0.004), decay(count, 0.05))
+    return finish([(0.8 * a + 0.2 * b) * s for a, b, s in zip(blip, edge, shape)], -15.0, 0.01)
+
+
+def snake_crash() -> list[float]:
+    """The snake hits a wall: a falling buzz."""
+    rng = random.Random(101)
+    count = int(0.38 * RATE)
+    buzz = tone(count, 330.0, 70.0)
+    grit = biquad(noise(count, rng), "low", 1500.0)
+    square = [math.copysign(min(abs(b) * 3.0, 1.0), b) for b in buzz]
+    shape = mul(rise(count, 0.003), decay(count, 0.12))
+    return finish([(0.7 * q + 0.25 * g) * s for q, g, s in zip(square, grit, shape)], -13.0, 0.02)
+
+
 SOUNDS = {
     "card_slide_1": lambda: card_slide(11),
     "card_slide_2": lambda: card_slide(12),
@@ -236,6 +297,11 @@ SOUNDS = {
     "bell": bell,
     "lid_open": lid_open,
     "lid_close": lid_close,
+    "phone_tap": phone_tap,
+    "phone_ding": phone_ding,
+    "phone_shutter": phone_shutter,
+    "snake_eat": snake_eat,
+    "snake_crash": snake_crash,
 }
 
 

@@ -1,0 +1,124 @@
+{
+  "contacts": {
+    "mama": "Máma"
+  },
+  "threads": [
+    {
+      "id": "parta",
+      "title": "Klubovna",
+      "members": ["a", "b", "c"],
+      "unread": 2,
+      "history": [
+        {"from": "a", "text": "Tak co, kdo dneska rozdává?"},
+        {"from": "b", "text": "Já ne. Minule mi to vůbec nešlo."}
+      ],
+      "start": "start",
+      "nodes": {
+        "start": {
+          "choices": [
+            {"text": "Klidně rozdám já.", "next": "deal"},
+            {"text": "Kdo prohraje, nosí příště křupky.", "next": "chips"}
+          ]
+        },
+        "deal": {
+          "incoming": [
+            {"from": "c", "text": "Super. Jen hlídej, ať ti {b} nekouká do karet."},
+            {"from": "b", "text": "Nekoukám! Jen mám dobrý oči."}
+          ],
+          "choices": [
+            {"text": "Tak si sedni na druhou stranu.", "next": "far"},
+            {"text": "Dneska vyhraju, uvidíte.", "next": "win"}
+          ]
+        },
+        "far": {
+          "incoming": [
+            {"from": "a", "text": "Hlavně ať někdo přiloží do kamen, je tu kosa."}
+          ]
+        },
+        "win": {
+          "incoming": [
+            {"from": "c", "text": "To říkáš pokaždý."},
+            {"from": "a", "text": "Uložím si to. Pak to vytáhnu."}
+          ]
+        },
+        "chips": {
+          "incoming": [
+            {"from": "a", "text": "Platí!"},
+            {"from": "c", "text": "Tak to je jasný, nosím je já."}
+          ],
+          "choices": [
+            {"text": "Slaný, ne sladký.", "next": "salty"},
+            {"text": "Hlavně ne mastný, ať nemastíme karty.", "next": "greasy"}
+          ]
+        },
+        "salty": {
+          "incoming": [
+            {"from": "b", "text": "Sladký jsou lepší, ale beru."}
+          ]
+        },
+        "greasy": {
+          "incoming": [
+            {"from": "c", "text": "Mastný karty, mastný ruce, mastný skóre."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "friend_a",
+      "title": "{a}",
+      "members": ["a"],
+      "unread": 1,
+      "history": [
+        {"from": "a", "text": "Pošli pak fotku klubovny, dám ji na nástěnku."}
+      ],
+      "start": "start",
+      "nodes": {
+        "start": {
+          "choices": [
+            {"text": "Jasně, hned to vyfotím.", "next": "now"},
+            {"text": "Až po hře, teď se soustředím.", "next": "later"}
+          ]
+        },
+        "now": {
+          "incoming": [
+            {"from": "a", "text": "Díky! Ať je tam vidět i ta kamna."}
+          ]
+        },
+        "later": {
+          "incoming": [
+            {"from": "a", "text": "Soustředíš se na prohru?"},
+            {"from": "a", "text": "Dělám si srandu."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "mama",
+      "title": "Máma",
+      "members": ["mama"],
+      "unread": 0,
+      "history": [
+        {"from": "mama", "text": "Máš s sebou bundu? Večer má mrznout."}
+      ],
+      "start": "start",
+      "nodes": {
+        "start": {
+          "choices": [
+            {"text": "Jo, mám ji tady.", "next": "yes"},
+            {"text": "Tady se topí, to je dobrý.", "next": "warm"}
+          ]
+        },
+        "yes": {
+          "incoming": [
+            {"from": "mama", "text": "Výborně. A nezůstávejte tam moc dlouho."}
+          ]
+        },
+        "warm": {
+          "incoming": [
+            {"from": "mama", "text": "Tak ať to nevyhoří. Pozdravuj partu."}
+          ]
+        }
+      }
+    }
+  ]
+}

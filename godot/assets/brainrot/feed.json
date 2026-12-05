@@ -1,0 +1,22 @@
+{
+  "clips": [
+    {
+      "file": "br_001_toustovac_diskoteka.ogv",
+      "title": "Když toustovač zjistí, že je pátek",
+      "channel": "kuchynske_vibes",
+      "likes": 48200
+    },
+    {
+      "file": "br_002_kamna_drepy.ogv",
+      "title": "Kamna dělají dřepy, než se zatopí",
+      "channel": "fit_spotrebice",
+      "likes": 1260
+    },
+    {
+      "file": "br_003_kaktus_bubny.ogv",
+      "title": "Kaktus v brýlích a tři bubny",
+      "channel": "pouzdro_na_beaty",
+      "likes": 731500
+    }
+  ]
+}

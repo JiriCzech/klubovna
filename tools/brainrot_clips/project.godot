@@ -1,0 +1,20 @@
+; Placeholder clips for BrainRot TV, recorded with Godot's Movie Maker.
+; Run through tools/make_brainrot_clips.py, not on its own.
+
+config_version=5
+
+[application]
+
+config/name="BrainRot placeholder clips"
+config/features=PackedStringArray("4.7")
+run/main_scene="res://clip.tscn"
+
+[display]
+
+window/size/viewport_width=360
+window/size/viewport_height=640
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
