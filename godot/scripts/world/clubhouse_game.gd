@@ -42,6 +42,7 @@ const TEST_END_SCORE: int = 30
 ## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
 const LONG_ROW: int = 8
 const VERY_LONG_ROW: int = 14         # a round of its own grows the local row this long (A2-F3)
+const SOUND_MIX_FLOOR_DB: float = -30.0   # the loudest moment after the first call must reach the mix above this
 ## Autotest: one rank of each kind of power (KUK, ŠPEH, VÝMĚNA).
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
@@ -139,6 +140,7 @@ func _build_world() -> void:
 	add_child(_container)
 	_world = SubViewport.new()
 	_world.own_world_3d = true
+	_world.audio_listener_enable_3d = true      # off by default in a SubViewport: the 3D sounds would be silent
 	_world.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_container.add_child(_world)
 	_room = ClubhouseRoom.new()
@@ -1589,9 +1591,17 @@ func _play_cards() -> Dictionary:
 	rules.secret.connect(func(to: int, event: Dictionary) -> void:
 		if to == me:
 			brain.learn(event))
-	var sets: Dictionary[String, int] = {"local_matched": 0, "local_failed": 0, "local_penalty": 0, "any": 0, "deck_out": 0}      # lambdas copy plain locals
+	var sets: Dictionary[String, int] = {"local_matched": 0, "local_failed": 0, "local_penalty": 0, "any": 0, "deck_out": 0, "calls": 0}      # lambdas copy plain locals
+	# The master bus keeps the first second after the first call: the bell must be in the mix.
+	var capture: AudioEffectCapture = AudioEffectCapture.new()
+	capture.buffer_length = 1.0          # before it goes on the bus, which makes the buffer
+	AudioServer.add_bus_effect(0, capture)
 	rules.happened.connect(func(event: Dictionary) -> void:
 		var kind: String = String(event["type"])
+		if kind == "call":
+			sets["calls"] += 1
+			if sets["calls"] == 1:
+				capture.clear_buffer()      # a full buffer takes no more frames, so this keeps the second after the call
 		if kind == "reveal_start" and bool(event.get("deck_out", false)):
 			sets["deck_out"] += 1
 		if kind == "set_matched" or kind == "set_failed":
@@ -1956,7 +1966,34 @@ func _play_cards() -> Dictionary:
 		problems.append("after packing the box is not closed and lying cover up")
 	if _card_table._box.freeze:
 		problems.append("after packing the box stays frozen: it could not be carried away")
+	problems.append_array(_sound_problems(sets["calls"], capture, out))
+	AudioServer.remove_bus_effect(0, AudioServer.get_bus_effect_count(0) - 1)
 	return out
+
+
+## Test: every sound of the table played, the bell once per call, and the second after the first
+## call reached the master bus louder than `SOUND_MIX_FLOOR_DB`.
+func _sound_problems(calls: int, capture: AudioEffectCapture, out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var played: Dictionary = {}
+	for sound: StringName in CardTable.SOUNDS:
+		played[String(sound)] = int(_card_table.sounds_played.get(sound, 0))
+		if played[String(sound)] == 0:
+			problems.append("the sound %s never played" % sound)
+	out["sounds_played"] = played
+	out["card_calls"] = calls
+	if calls == 0 or int(played["bell"]) != calls:
+		problems.append("the bell rang %d times for %d calls" % [played["bell"], calls])
+	var frames: PackedVector2Array = capture.get_buffer(capture.get_frames_available())
+	var peak: float = 0.0
+	for frame: Vector2 in frames:
+		peak = maxf(peak, maxf(absf(frame.x), absf(frame.y)))
+	out["sound_mix_frames"] = frames.size()
+	out["sound_mix_peak_db"] = snappedf(linear_to_db(peak), 0.1) if peak > 0.0 else -200.0
+	if peak < db_to_linear(SOUND_MIX_FLOOR_DB):
+		problems.append("after the first call the mix peaked at %.1f dB over %d frames, below %.0f dB" \
+				% [float(out["sound_mix_peak_db"]), frames.size(), SOUND_MIX_FLOOR_DB])
+	return problems
 
 
 ## Test helper: pulls the lid of the card box the way the mouse does, by view rays through pixels.

@@ -173,6 +173,19 @@ var rules: CardGameRules = null
 ## Rules seat of the local participant, or -1 when they do not play.
 var local_seat: int = -1
 ## 1 = NPCs think and move at their normal pace; the autotest plays faster.
+## The game's sounds, made by `tools/build_sounds.py`; a name with several files plays one of them.
+const SOUNDS: Dictionary = {
+	&"card_slide": [preload("res://assets/sounds/card_slide_1.wav"), preload("res://assets/sounds/card_slide_2.wav"), preload("res://assets/sounds/card_slide_3.wav")],
+	&"card_tap": [preload("res://assets/sounds/card_tap_1.wav"), preload("res://assets/sounds/card_tap_2.wav"), preload("res://assets/sounds/card_tap_3.wav")],
+	&"card_flip": [preload("res://assets/sounds/card_flip.wav")],
+	&"shuffle": [preload("res://assets/sounds/shuffle.wav")],
+	&"bell": [preload("res://assets/sounds/bell.wav")],
+	&"lid_open": [preload("res://assets/sounds/lid_open.wav")],
+	&"lid_close": [preload("res://assets/sounds/lid_close.wav")],
+}
+const SOUND_PLAYERS: int = 8              # sounds that can ring at the same time
+const LID_THUMP_LIFT: float = 0.005       # a lid let go from at least this high lands with a thump
+
 var pace: float = 1.0
 ## NPC commands the rules refused. Must stay 0: an NPC only asks for what the rules allow.
 var npc_refusals: int = 0
@@ -231,6 +244,11 @@ var _dropped: PackedInt32Array = PackedInt32Array()     # seats whose total just
 var _npc_cooldown: float = 0.0
 var _moods: Dictionary[int, float] = {}     # seat -> seconds until the face relaxes
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _sound_rng: RandomNumberGenerator = RandomNumberGenerator.new()      # its own, so sounds never change the game
+var _sound_players: Array[AudioStreamPlayer3D] = []
+var _next_sound_player: int = 0
+## How often each sound has played (for the test).
+var sounds_played: Dictionary = {}
 
 
 # --------------------------------------------------------------------------------------------
@@ -387,12 +405,13 @@ func drag_to(origin: Vector3, direction: Vector3) -> void:
 		return
 	_dragging = false
 	_lid_off = true
+	_sound(&"lid_open", _box_look.global_position)
 	_fly(_box_look.lid, _lid_beside(), 0.35, 0.05)
 	open_requested.emit()
 	if rules == null:
 		# Nobody opened the game: the lid goes back on.
 		_lid_off = false
-		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.05, _settle_lid)
+		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.05, _settle_lid.bind(true))
 
 
 ## The pointer let go of the lid: unless it came off, it slides back onto the box.
@@ -401,7 +420,7 @@ func drag_end() -> void:
 		return
 	_dragging = false
 	if not _lid_off and _box_look != null:
-		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.15, 0.0, _settle_lid)
+		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.15, 0.0, _settle_lid.bind(lid_lift() >= LID_THUMP_LIFT))
 
 
 func dragging() -> bool:
@@ -415,8 +434,11 @@ func lid_lift() -> float:
 	return (_box_look.lid.global_position - (_box_look.global_transform * _box_look.lid_closed()).origin).dot(Vector3.UP)
 
 
-func _settle_lid() -> void:
+## The lid is back on the base; `thump`: it came down from high enough to be heard.
+func _settle_lid(thump: bool = false) -> void:
 	_box_look.lid.transform = _box_look.lid_closed()
+	if thump:
+		_sound(&"lid_close", _box_look.global_position)
 
 
 ## Up along the box's print (its global +Y), level with the table.
@@ -540,7 +562,13 @@ func _close_lid() -> void:
 	_packing = true
 	_lid_off = false
 	var lid: Node3D = _box_look.lid
-	_fly(lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.06, _finish_pack)
+	_fly(lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.06, _lid_on_after_pack)
+
+
+## Packing: the lid has come down onto the base.
+func _lid_on_after_pack() -> void:
+	_sound(&"lid_close", _box_look.global_position)
+	_finish_pack()
 
 
 ## Ends the packing at once: the pieces in the box out of sight, the lid on, the box free.
@@ -1297,6 +1325,7 @@ func _on_event(event: Dictionary) -> void:
 			_refresh_piles()
 			_wiggle(_deck_stack)
 			_wiggle(_deck_top)
+			_sound(&"shuffle", _pile_pos(true))
 			_reach(int(event["seat"]), _pile_pos(true))
 			_busy(0.8)
 		"deal":
@@ -1307,6 +1336,7 @@ func _on_event(event: Dictionary) -> void:
 			_cards[seat][slot] = card
 			_refresh_piles()
 			_fly(card, _slot_xform(seat, slot, false), DEAL_SEC, 0.05)
+			_sound(&"card_slide", _pile_pos(true), -4.0)
 			_reach(int(event["dealer"]), _pile_pos(true))
 			_busy(DEAL_SEC)
 		"first_discard":
@@ -1315,10 +1345,12 @@ func _on_event(event: Dictionary) -> void:
 			first.global_transform = _deck_top.global_transform
 			_set_pile(_deck_stack, _deck_top, rules.deck_count(), true)
 			_fly(first, _pile_top_xform(false), MOVE_SEC, 0.07, _landed_on_discard.bind(first))
+			_sound(&"card_flip", _pile_pos(true))
 			_reach(int(event["dealer"]), _pile_pos(true))
 			_busy(MOVE_SEC + 0.3)
 		"peek":
 			_show_slot(int(event["seat"]), int(event["slot"]), int(event["seat"]))
+			_sound(&"card_flip", _slot_pos(int(event["seat"]), int(event["slot"])), -6.0)
 			_busy(0.5)
 		"turn":
 			_clear_marks()
@@ -1329,6 +1361,7 @@ func _on_event(event: Dictionary) -> void:
 			_held.global_transform = _deck_top.global_transform
 			_refresh_piles()
 			_to_hand(who, _held, _pile_pos(true))
+			_sound(&"card_slide", _pile_pos(true))
 			_look_at(_pile_pos(true))
 			_busy(MOVE_SEC + 0.5)
 		"take":
@@ -1337,6 +1370,7 @@ func _on_event(event: Dictionary) -> void:
 			_held.global_transform = _discard_top.global_transform
 			_refresh_piles()
 			_to_hand(taker, _held, _pile_pos(false))
+			_sound(&"card_slide", _pile_pos(false))
 			_look_at(_pile_pos(false))
 			_busy(MOVE_SEC + 0.5)
 		"swap":
@@ -1351,6 +1385,7 @@ func _on_event(event: Dictionary) -> void:
 			placed.mesh = CardArt.card_mesh(int(event["card"]) if bool(event["from_discard"]) else CardArt.BLANK)
 			_cards[owner_seat][owner_slot] = placed
 			_from_hand(owner_seat, placed, _row_xform(owner_seat, owner_slot), MOVE_SEC, 0.03)
+			_sound(&"card_slide", _slot_pos(owner_seat, owner_slot))
 			_look_at(_slot_pos(owner_seat, owner_slot))
 			_busy(MOVE_SEC + 0.3)
 		"discard":
@@ -1358,12 +1393,14 @@ func _on_event(event: Dictionary) -> void:
 			_held = null
 			thrown.mesh = CardArt.card_mesh(int(event["card"]))
 			_from_hand(int(event["seat"]), thrown, _pile_top_xform(false), MOVE_SEC, 0.05, _landed_on_discard.bind(thrown))
+			_sound(&"card_slide", _pile_pos(false), -3.0)
 			_look_at(_pile_pos(false))
 			_busy(MOVE_SEC + 0.4)
 		"power_peek":
 			var target: int = event["target"]
 			_show_slot(target, int(event["slot"]), int(event["seat"]))
 			_reach(int(event["seat"]), _slot_pos(target, int(event["slot"])))
+			_sound(&"card_flip", _slot_pos(target, int(event["slot"])), -6.0)
 			if target != int(event["seat"]):
 				_set_face(target, CharacterRig.ExpressionState.SUSPICIOUS, 2.2)
 			_busy(SHOW_SEC * 0.6)
@@ -1379,6 +1416,7 @@ func _on_event(event: Dictionary) -> void:
 			# Face-up cards stay face up where they land (the rules moved the flag with the card).
 			_fly(b_card, _row_xform(a_seat, a_slot), MOVE_SEC * 1.4, 0.10)
 			_fly(a_card, _row_xform(b_seat, b_slot), MOVE_SEC * 1.4, 0.06)
+			_sound(&"card_slide", _slot_pos(b_seat, b_slot))
 			_reach(a_seat, _slot_pos(b_seat, b_slot))
 			_look_at(_slot_pos(b_seat, b_slot))
 			_set_face(b_seat, CharacterRig.ExpressionState.SUSPICIOUS, 2.2)
@@ -1396,6 +1434,7 @@ func _on_event(event: Dictionary) -> void:
 				lifted.mesh = CardArt.card_mesh(int(show_cards[index]))
 				_fly(lifted, _flat(_slot_pos(show_seat, slot_index) + Vector3.UP * 0.012, toward, true), 0.3, 0.04)
 			_reach(show_seat, _slot_pos(show_seat, int(show_slots[0])))
+			_sound(&"card_flip", _slot_pos(show_seat, int(show_slots[0])))
 			_look_at(_slot_pos(show_seat, int(show_slots[0])))
 		"set_matched":
 			# Equal cards: they go to the discard pile, the held card takes the first named place, the row closes up.
@@ -1433,6 +1472,7 @@ func _on_event(event: Dictionary) -> void:
 				penalty.global_transform = _deck_top.global_transform
 				(_cards[grown_seat] as Array).append(penalty)
 				_refresh_piles()
+				_sound(&"card_slide", _pile_pos(true))
 			var pause: float = SHOW_SEC * 0.7
 			_relayout_row(grown_seat, pause)
 			_set_face(grown_seat, CharacterRig.ExpressionState.SHOCK, 2.0)
@@ -1442,6 +1482,7 @@ func _on_event(event: Dictionary) -> void:
 			var spot: Vector3 = _center + (_seats[who_called]["dir"] as Vector3) * 0.27
 			_fly(_bell, _flat(spot, -_local_dir, true), 0.45, 0.06)
 			_wiggle(_bell)
+			_sound(&"bell", spot)
 			_reach(who_called, _bell.global_position)
 			_look_at(spot)
 			_set_face(who_called, CharacterRig.ExpressionState.SMILE, 2.5)
@@ -1450,6 +1491,7 @@ func _on_event(event: Dictionary) -> void:
 			var shown: MeshInstance3D = _cards[int(event["seat"])][int(event["slot"])]
 			shown.mesh = CardArt.card_mesh(int(event["card"]))
 			_fly(shown, _slot_xform(int(event["seat"]), int(event["slot"]), true), 0.32, 0.05)
+			_sound(&"card_flip", _slot_pos(int(event["seat"]), int(event["slot"])), -2.0)
 			_reach(int(event["seat"]), _slot_pos(int(event["seat"]), int(event["slot"])))
 			_busy(0.3)
 		"round_result":
@@ -1489,6 +1531,7 @@ func _on_event(event: Dictionary) -> void:
 				# Rows changed length during the round; the next deal starts from full rows again.
 				row.resize(rules.cards_per_seat())
 			_fly(_bell, _flat(_bell_home(), -_local_dir, true), 0.4, 0.05)
+			_sound(&"card_slide", _pile_pos(true), -2.0)
 			_reach(int(event["seat"]), _pile_pos(true))
 			_refresh_piles()
 			_update_pad()
@@ -1526,6 +1569,37 @@ func _tell(seat: int, card: int) -> void:
 func _landed_on_discard(card: MeshInstance3D) -> void:
 	card.queue_free()
 	_refresh_piles()
+	_sound(&"card_tap", _pile_pos(false))
+
+
+## Plays one of the game's `SOUNDS` where it happens on the table: the next free player of a small
+## pool (so a card does not cut off the ringing bell), one of the sound's files and a slightly
+## different pitch each time (the bell keeps its note).
+## Counts it in `sounds_played`.
+func _sound(sound: StringName, at: Vector3, volume_db: float = 0.0) -> void:
+	var streams: Array = SOUNDS[sound]
+	if _sound_players.is_empty():
+		for index: int in range(SOUND_PLAYERS):
+			var created: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
+			created.name = "Sound%d" % index
+			created.unit_size = 1.0                 # louder close by, a little softer across the table
+			created.attenuation_filter_db = 0.0     # no air damping over a table
+			add_child(created)
+			_sound_players.append(created)
+	var chosen: int = _next_sound_player
+	for step: int in range(_sound_players.size()):
+		var index: int = (_next_sound_player + step) % _sound_players.size()
+		if not _sound_players[index].playing:
+			chosen = index
+			break
+	var player: AudioStreamPlayer3D = _sound_players[chosen]
+	_next_sound_player = (chosen + 1) % _sound_players.size()
+	player.stream = streams[_sound_rng.randi() % streams.size()]
+	player.pitch_scale = 1.0 if sound == &"bell" else _sound_rng.randf_range(0.93, 1.07)
+	player.volume_db = volume_db
+	player.global_position = at
+	player.play()
+	sounds_played[sound] = int(sounds_played.get(sound, 0)) + 1
 
 
 ## A card on the table is lifted so that `viewer` sees its face, then put back face down.
