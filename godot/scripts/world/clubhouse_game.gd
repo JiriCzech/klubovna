@@ -53,6 +53,13 @@ const NOTICE_SEC: float = 4.0            # how long a notice (a refused Tab, a n
 const PHONE_ROLES: PackedStringArray = ["a", "b", "c"]     # the friends in the phone's messages, by seat order
 const PHONE_FALLBACK_NAMES: PackedStringArray = ["Alex", "Sam", "Robin"]
 const PHONE_TEST_DIR: String = "user://autotest_phone"    # the test's own photos and scores
+## Quick reactions to a friend at the card table: key -> reaction (`TableTalk.REACTIONS`).
+const REACTION_KEYS: Dictionary[int, StringName] = {KEY_1: &"squint", KEY_2: &"laugh", KEY_3: &"praise", KEY_4: &"tease"}
+## The friends' colours in subtitles, by their order in FRIEND_SEATS.
+const FRIEND_COLORS: Array[Color] = [Color(1.0, 0.78, 0.40), Color(0.56, 0.85, 1.0), Color(0.76, 0.95, 0.52)]
+const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge up to the subtitle's
+const REACTIONS_ABOVE_PROMPT: float = 34.0    # ... to the reaction keys (the subtitle then goes above them)
+const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers a reaction
 
 var _container: SubViewportContainer = null
 var _world: SubViewport = null
@@ -93,6 +100,12 @@ var _phone_only: bool = false        # --phone-test: only the phone part of the 
 var _phone: PhoneCarry = null
 var _notice: String = ""
 var _notice_left: float = 0.0
+var _talk: TableTalk = null                  # the friends' moods and lines while a card game is out
+var _talk_names: PackedStringArray = PackedStringArray()     # card seat -> name
+var _talk_colors: Array[Color] = []                          # card seat -> colour of the name
+var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
+var _reactions: HBoxContainer = null         # "Name  [1] Přimhouřit oči  …" while a reaction is possible
+var _talk_hud_seats: Vector2i = Vector2i(-1, -1)    # the seats the two rows show (x subtitle, y reactions)
 
 
 func _ready() -> void:
@@ -292,6 +305,14 @@ func _build_hud() -> void:
 	_prompt.offset_bottom = PROMPT_BOTTOM
 	add_child(_prompt)
 
+	_subtitle = _make_talk_row(22, "")
+	add_child(_subtitle)
+	var keys: PackedStringArray = PackedStringArray()
+	for key: int in REACTION_KEYS:
+		keys.append("[%s] %s" % [OS.get_keycode_string(key as Key), TableTalk.REACTIONS[REACTION_KEYS[key]]["label"]])
+	_reactions = _make_talk_row(16, "   ".join(keys))
+	add_child(_reactions)
+
 	_hint = _make_label(15)
 	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Tab mobil · Esc nabídka"
 	_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -347,6 +368,24 @@ func _make_label(font_size: int) -> Label:
 	return label
 
 
+## A centred row at the bottom: a name label (in the speaker's colour) and a text label. Hidden at first.
+func _make_talk_row(font_size: int, text: String) -> HBoxContainer:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	row.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	row.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	row.add_theme_constant_override("separation", 10)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.visible = false
+	row.add_child(_make_label(font_size))
+	var words: Label = _make_label(font_size)
+	words.text = text
+	if not text.is_empty():
+		words.add_theme_color_override("font_color", UiKit.COL_TEXT_DIM)
+	row.add_child(words)
+	return row
+
+
 # --------------------------------------------------------------------------------------------
 # Local input and the frame loop
 # --------------------------------------------------------------------------------------------
@@ -382,6 +421,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_act(_player, VERB_FOCUS)
 		elif key == KEY_TAB:
 			_phone_up()
+		elif _player.is_focused() and REACTION_KEYS.has(int(key)):
+			_react(REACTION_KEYS[int(key)])
 		elif _player.is_focused():
 			return
 		elif key == KEY_E:
@@ -464,6 +505,10 @@ func _process(delta: float) -> void:
 				if _repeat_left <= 0.0:
 					_repeat_left = DEAL_REPEAT_SEC
 					_card_table.click()
+	if _talk != null:
+		_talk.set_warmth(_state.fire_level())
+		_talk.tick(delta)
+	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
 	if _phone.is_up():
 		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
@@ -639,12 +684,83 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 	var testing: bool = not _autotest_dir.is_empty()
 	_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
 	_card_table.open(_card_rules, seats, local)
+	_start_table_talk(seats, testing)
 
 
 func _on_table_game_packed(_prop_id: String, _participant: int) -> void:
+	_stop_table_talk()
 	_card_table.close()
 	_card_rules = null
 	_point_friends_at_player()
+
+
+## The friends at the table talk while the game is out (`TableTalk`): their moods follow the cards and
+## the stove, their lines show as subtitles, their faces follow their moods.
+func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
+	_stop_table_talk()
+	_talk = TableTalk.new()
+	var talk_seats: Array[Dictionary] = []
+	_talk_names = PackedStringArray()
+	_talk_colors.clear()
+	for index: int in range(seats.size()):
+		var npc: bool = bool(seats[index]["npc"])
+		talk_seats.append({"npc": npc, "character": TableTalk.character_for(index)})
+		_talk_names.append(String(seats[index]["name"]))
+		var friend_index: int = int(seats[index]["participant"]) - LOCAL_PARTICIPANT - 1
+		_talk_colors.append(FRIEND_COLORS[posmod(friend_index, FRIEND_COLORS.size())] if npc else UiKit.COL_TEXT)
+	var problems: PackedStringArray = _talk.setup(TableTalk.read_file(), talk_seats, 2026 if testing else randi())
+	for problem: String in problems:
+		push_error("TableTalk: %s: %s" % [TableTalk.DEFAULT_FILE, problem])
+	_talk.set_warmth(_state.fire_level())
+	_card_rules.happened.connect(_talk.on_event)
+	_talk.spoke.connect(_on_friend_spoke)
+	_card_table.resting_face = _talk.resting_face
+	_talk_hud_seats = Vector2i(-1, -1)
+
+
+func _stop_table_talk() -> void:
+	if _talk == null:
+		return
+	if _card_rules != null and _card_rules.happened.is_connected(_talk.on_event):
+		_card_rules.happened.disconnect(_talk.on_event)
+	_talk.spoke.disconnect(_on_friend_spoke)
+	_card_table.resting_face = Callable()
+	_talk = null
+	_update_talk_hud()
+
+
+## A friend's answer to a reaction comes with a face.
+func _on_friend_spoke(seat: int, _text: String, face: int) -> void:
+	if face >= 0:
+		_card_table.show_face(seat, face as CharacterRig.ExpressionState, FACE_ANSWER_SEC)
+
+
+## The player's quick reaction to the friend on turn (keys 1 to 4 while the eyes are on the table).
+func _react(kind: StringName) -> bool:
+	return _talk != null and _talk.react(kind)
+
+
+## The subtitle of the line being said, and the reaction keys while a reaction is possible; above the prompt.
+func _update_talk_hud() -> void:
+	var line: Dictionary = _talk.current() if _talk != null else {}
+	var hud_free: bool = not _menu.visible and not _phone.is_up()
+	var speaker: int = int(line.get("seat", -1)) if hud_free else -1
+	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _talk.can_react() else -1
+	_subtitle.visible = speaker >= 0
+	_reactions.visible = target >= 0
+	if speaker >= 0:
+		(_subtitle.get_child(1) as Label).text = String(line["text"])
+		if speaker != _talk_hud_seats.x:
+			(_subtitle.get_child(0) as Label).text = "%s:" % _talk_names[speaker]
+			(_subtitle.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[speaker])
+	if target >= 0 and target != _talk_hud_seats.y:
+		(_reactions.get_child(0) as Label).text = _talk_names[target]
+		(_reactions.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[target])
+	_talk_hud_seats = Vector2i(speaker, target)
+	_reactions.offset_bottom = _prompt.offset_bottom - REACTIONS_ABOVE_PROMPT
+	_subtitle.offset_bottom = _reactions.offset_bottom - REACTIONS_ABOVE_PROMPT if target >= 0 else _prompt.offset_bottom - SUBTITLE_ABOVE_PROMPT
+	_reactions.offset_top = _reactions.offset_bottom
+	_subtitle.offset_top = _subtitle.offset_bottom
 
 
 func _on_quality_changed(preset: int) -> void:
@@ -1621,6 +1737,20 @@ func _play_cards() -> Dictionary:
 	out["unpack_s"] = snappedf(unpack_wait, 0.1)
 	var rules: CardGameRules = _card_rules
 	var me: int = _card_table.local_seat
+	# The friends' lines during the first match (G3 slice A).
+	var talk_seen: Dictionary = {"lines": 0, "speakers": {}, "situations": {}, "counting": true}
+	if _talk == null:
+		problems.append("the friends do not talk at the table (no TableTalk while the game is out)")
+	else:
+		_talk.spoke.connect(func(seat: int, _text: String, _face: int) -> void:
+			if not bool(talk_seen["counting"]):
+				return
+			var situation: String = String(_talk.current().get("situation", ""))
+			var by_situation: Dictionary = talk_seen["situations"]
+			by_situation[situation] = int(by_situation.get(situation, 0)) + 1
+			if not situation.begins_with("react_"):
+				talk_seen["lines"] = int(talk_seen["lines"]) + 1
+				(talk_seen["speakers"] as Dictionary)[seat] = true)
 	var brain: CardGameAI = CardGameAI.new(me, rules.seat_count, 99, {"call_at": 9, "max_unknown": 1, "patience": 2}, rules.config)
 	rules.happened.connect(brain.observe)
 	rules.secret.connect(func(to: int, event: Dictionary) -> void:
@@ -1921,6 +2051,8 @@ func _play_cards() -> Dictionary:
 						await _seconds(0.05)
 						waited += 0.05
 					await _shot("21_friend_plays", true)
+					if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat != me:
+						problems.append_array(await _test_talk_reaction(out))
 					_card_table.pace = 8.0
 		await _seconds(0.04)
 	if rules.phase != CardGameRules.Phase.GAME_OVER:
@@ -1938,6 +2070,16 @@ func _play_cards() -> Dictionary:
 	out["card_sets_all"] = sets["any"]
 	out["card_penalties_local"] = sets["local_penalty"]
 	out["card_deck_out_rounds"] = sets["deck_out"]
+	talk_seen["counting"] = false
+	out["talk_lines"] = talk_seen["lines"]
+	out["talk_speakers"] = (talk_seen["speakers"] as Dictionary).size()
+	out["talk_situations"] = talk_seen["situations"]
+	if int(talk_seen["lines"]) < 3 or (talk_seen["speakers"] as Dictionary).size() < 2:
+		problems.append("in the first match the friends said %d lines from %d friends (at least 3 from 2)" \
+				% [int(talk_seen["lines"]), (talk_seen["speakers"] as Dictionary).size()])
+	if not (talk_seen["situations"] as Dictionary).has("react_praise"):
+		problems.append("the quick reaction got no answer during the match")
+	problems.append_array(await _test_talk_moods(out))
 	if sets["local_penalty"] == 0:
 		problems.append("the local seat never got a penalty card for three wrong cards")
 	if sets["local_matched"] == 0:
@@ -2004,6 +2146,144 @@ func _play_cards() -> Dictionary:
 	problems.append_array(_sound_problems(sets["calls"], capture, out))
 	AudioServer.remove_bus_effect(0, AudioServer.get_bus_effect_count(0) - 1)
 	return out
+
+
+## Test (G3 slice A): while a friend plays, the reaction keys are shown; the real key 3 ("Pochválit") lifts
+## that friend's spirits by its character, the friend answers at once with a smile, the subtitle shows the
+## answer with the friend's name and nothing else, and a second reaction waits for the cooldown.
+func _test_talk_reaction(out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	if _talk == null:
+		return problems
+	await get_tree().process_frame
+	var target: int = _talk.reaction_target()
+	if target < 0 or not _talk.can_react():
+		problems.append("while a friend plays no quick reaction is possible (target %d)" % target)
+		return problems
+	if not _reactions.visible or (_reactions.get_child(0) as Label).text != _talk_names[target]:
+		problems.append("the reaction keys are not shown with the friend's name while it plays")
+	await _shot("c_talk_reaction_keys", true)
+	var before: float = _talk.mood(target).nalada
+	var lift: float = float(TableTalk.REACTIONS[&"praise"]["nalada"][_talk.character(target)])
+	_probe_input = true
+	var press: InputEventKey = InputEventKey.new()
+	press.physical_keycode = KEY_3
+	press.keycode = KEY_3
+	press.pressed = true
+	Input.parse_input_event(press)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var release: InputEventKey = press.duplicate()
+	release.pressed = false
+	Input.parse_input_event(release)
+	await get_tree().process_frame
+	_probe_input = false
+	var line: Dictionary = _talk.current()
+	out["talk_reaction"] = {"seat": target, "character": _talk.character(target), "nalada_before": snappedf(before, 0.01),
+			"nalada_after": snappedf(_talk.mood(target).nalada, 0.01), "answer": String(line.get("text", ""))}
+	if _talk.reactions_made != 1:
+		problems.append("the key 3 made %d reactions (1 expected)" % _talk.reactions_made)
+		return problems
+	if absf(_talk.mood(target).nalada - minf(before + lift, FriendMood.LIMIT)) > 0.01:
+		problems.append("praise moved the friend's spirits from %.2f to %.2f (%.2f expected)" % [before, _talk.mood(target).nalada, minf(before + lift, FriendMood.LIMIT)])
+	if String(line.get("situation", "")) != "react_praise" or int(line.get("seat", -1)) != target:
+		problems.append("the praised friend did not answer at once (%s)" % line)
+	var rig: CharacterRig = _card_table._seats[target]["rig"]
+	if rig == null or rig.get_expression() != CharacterRig.ExpressionState.SMILE:
+		problems.append("the praised friend does not smile")
+	if not _subtitle.visible or (_subtitle.get_child(0) as Label).text != "%s:" % _talk_names[target] \
+			or (_subtitle.get_child(1) as Label).text != String(line.get("text", "")):
+		problems.append("the subtitle does not show the answer: '%s %s'" % [(_subtitle.get_child(0) as Label).text, (_subtitle.get_child(1) as Label).text])
+	if _reactions.visible:
+		problems.append("the reaction keys stay on screen during the cooldown")
+	if _react(&"laugh"):
+		problems.append("a second reaction was taken during the cooldown")
+	await _shot("c_talk_answer", true)
+	return problems
+
+
+## Test (G3 slice A): a friend's face between events follows its mood (elated: smile, annoyed: frown), the
+## friends' comfort follows the stove, and when it goes out (time driven by the test) each gets cold when
+## its comfort has fallen to -1 at FriendMood.POHODA_PER_SEC, and somebody says so. Moods and the stove
+## are put back afterwards.
+func _test_talk_moods(out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	if _talk == null:
+		return problems
+	# A friend without a passing face (winners smile for a while after the game).
+	var seat: int = -1
+	for _wait: int in range(100):
+		for index: int in range(_talk.seat_count()):
+			if _talk.is_friend(index) and not _card_table._moods.has(index):
+				seat = index
+				break
+		if seat >= 0:
+			break
+		await _seconds(0.1)
+	if seat < 0:
+		problems.append("no friend's face came back to rest after the game")
+		return problems
+	var rig: CharacterRig = _card_table._seats[seat]["rig"]
+	var saved: float = _talk.mood(seat).nalada
+	var faces: Dictionary = {}
+	for case: Array in [[FriendMood.LIMIT, CharacterRig.ExpressionState.SMILE, "nadseny"], [-FriendMood.LIMIT, CharacterRig.ExpressionState.SUSPICIOUS, "otraveny"],
+			[0.0, CharacterRig.ExpressionState.NEUTRAL, "soustredeny"]]:
+		_talk.mood(seat).nalada = float(case[0])
+		await get_tree().process_frame
+		await get_tree().process_frame
+		faces[case[2]] = rig.get_expression()
+		if rig.get_expression() != case[1]:
+			problems.append("a %s friend shows face %d between events (%d expected)" % [case[2], rig.get_expression(), case[1]])
+		if case[2] == "nadseny":
+			await _shot("c_talk_face_elated")
+	_talk.mood(seat).nalada = saved
+	out["talk_resting_faces"] = faces
+	# The stove goes out: comfort falls over minutes of the test's time.
+	var fuel: float = _state.stove_fuel_sec
+	var lit: bool = _state.stove_lit
+	var comfort: Array[float] = []
+	for index: int in range(_talk.seat_count()):
+		comfort.append(_talk.mood(index).pohoda if _talk.is_friend(index) else 0.0)
+	_state.stove_fuel_sec = 0.0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _state.fire_level() > 0.0 or _talk.mood(seat).warmth > 0.0:
+		problems.append("the friends feel warmth %.2f by a stove that went out" % _talk.mood(seat).warmth)
+	# Each friend gets cold when its comfort has fallen from where it was to -1 at POHODA_PER_SEC: how long
+	# that takes depends on how long the fire burned before. The test drives the time a second at a time.
+	var said_before: int = _talk.lines_said
+	var cold_at: Dictionary[int, int] = {}
+	var expected_at: Dictionary[int, int] = {}
+	var longest: int = 0
+	for index: int in range(_talk.seat_count()):
+		if _talk.is_friend(index):
+			expected_at[index] = ceili((comfort[index] + FriendMood.TAG_AT) / FriendMood.POHODA_PER_SEC)
+			longest = maxi(longest, expected_at[index])
+	for second: int in range(1, longest + 31):
+		_talk.tick(1.0)
+		for index: int in expected_at:
+			if not cold_at.has(index) and _talk.tag(index) == FriendMood.TAG_ZMRZLY:
+				cold_at[index] = second
+	var said_cold: bool = false
+	var new_lines: int = mini(_talk.lines_said - said_before, _talk.history.size())
+	for line: Dictionary in _talk.history.slice(_talk.history.size() - new_lines):
+		said_cold = said_cold or String(line["situation"]) == "got_cold"
+	out["talk_cold"] = {"pohoda_before": snappedf(comfort[seat], 0.01), "expected_s": expected_at, "cold_after_s": cold_at, "said_cold": said_cold}
+	for index: int in expected_at:
+		if not cold_at.has(index):
+			problems.append("friend %d is not cold %d s after the stove went out (expected after %d s)" % [index, longest + 30, expected_at[index]])
+		elif absi(cold_at[index] - expected_at[index]) > 3:
+			problems.append("friend %d got cold %d s after the stove went out (expected after %d s)" % [index, cold_at[index], expected_at[index]])
+	if not said_cold:
+		problems.append("nobody said that it got cold when the stove went out")
+	# Put the room and the moods back.
+	_state.stove_fuel_sec = fuel
+	_state.stove_lit = lit
+	for index: int in range(_talk.seat_count()):
+		if _talk.is_friend(index):
+			_talk.mood(index).pohoda = comfort[index]
+	await get_tree().process_frame
+	return problems
 
 
 ## Test: every sound of the table played, the bell once per call, and the second after the first

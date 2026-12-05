@@ -37,6 +37,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "art": (170, ["--headless", "--script", "res://tests/card_art_test.gd"]),
     "invariants": (300, ["--headless", "--script", "res://tests/card_rules_invariants_test.gd"]),
     "phone_logic": (170, ["--headless", "--script", "res://tests/phone_logic_test.gd"]),
+    "social_logic": (170, ["--headless", "--script", "res://tests/social_logic_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (500, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -45,16 +46,17 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
-    "headless": ["warnings", "rules", "art", "invariants", "phone_logic"],
+    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe"],
-    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "hold", "auto", "lookdev", "wardrobe"],
+    "social": ["warnings", "social_logic"],
+    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "hold", "auto", "lookdev", "wardrobe"],
 }
 WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
-    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
+    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
 

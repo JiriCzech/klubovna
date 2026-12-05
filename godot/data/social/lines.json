@@ -1,0 +1,133 @@
+{
+	"lines": {
+		"own_call": {
+			"any": ["Zvoním!", "Tak a dost. Zvoním.", "Cink! Ještě jeden tah a ukazuje se.", "Poslední tahy, prosím."],
+			"nadseny": ["Tohle kolo je moje. Cink!", "Zvoním a těším se."],
+			"otraveny": ["Zvoním, ať už je to za námi."],
+			"zmrzly": ["Zvoním. A pak přiložit do kamen!"],
+			"klidny": ["Myslím, že je čas. Zvoním."],
+			"hecir": ["Riskuju. Zvoním!", "Kdo nic neriskuje… Cink!"],
+			"vesely": ["Cink cink!"]
+		},
+		"own_set_good": {
+			"any": ["Dvojčata pryč!", "A je to.", "Ha, sedí to.", "Jedna karta méně."],
+			"nadseny": ["Dneska mi to jde!"],
+			"otraveny": ["Konečně něco."],
+			"klidny": ["Přesně podle plánu."],
+			"hecir": ["Koukejte na to!"],
+			"vesely": ["Jupí!"]
+		},
+		"own_set_bad": {
+			"any": ["Au.", "Tohle nevyšlo.", "Ehm. To se nepočítá, ne?", "No nic."],
+			"otraveny": ["Dneska mi to fakt nejde."],
+			"zmrzly": ["Ztuhlé prsty, špatné karty."],
+			"klidny": ["Tohle nebylo moudré."],
+			"hecir": ["Riziko k tomu patří."],
+			"vesely": ["Ups! Zase."]
+		},
+		"peeked_at": {
+			"any": ["Hej, to je moje karta!", "Kukuč? No dovol.", "Jen se dívej, stejně ti to nepomůže.", "Co tam vidíš, co?"],
+			"otraveny": ["Nech moje karty být."],
+			"hecir": ["Klidně koukej. Bluf je bluf."],
+			"vesely": ["Hezká, že jo?"]
+		},
+		"swapped_with": {
+			"any": ["Hej! Vrať mi ji!", "Moje karta! Co to má být?", "Tak to si zapamatuju.", "Výměna? Bez ptaní?"],
+			"nadseny": ["Klidně si ji vezmi."],
+			"otraveny": ["To snad ne."],
+			"hecir": ["Pomsta bude sladká."]
+		},
+		"player_set_good": {
+			"any": ["Pěkný tah.", "Hm, šikovné.", "To se povedlo.", "Tak to je dobré."],
+			"otraveny": ["Zase štěstí, co?"],
+			"klidny": ["Dobře vymyšlené."],
+			"hecir": ["Náhoda. Čistá náhoda."],
+			"vesely": ["Bravo!"]
+		},
+		"player_set_bad": {
+			"any": ["Ajaj.", "To nevyšlo, co?", "Tak to byla chyba.", "Hehe."],
+			"klidny": ["Příště to vyjde."],
+			"hecir": ["Díky za dárek!"],
+			"vesely": ["Nevadí, aspoň je sranda."]
+		},
+		"player_call": {
+			"any": ["Tak ukaž, co máš.", "Odvážné.", "Jen aby to vyšlo.", "Uvidíme, uvidíme."],
+			"klidny": ["Hm. Poslední tah, dobře."],
+			"hecir": ["Bluf! Určitě bluf."]
+		},
+		"got_cold": {
+			"any": ["Brr, začíná tu být zima.", "Kamna už skoro nehřejí.", "Nepřiložíš do kamen?"]
+		},
+		"warm_again": {
+			"any": ["Ah, teplíčko.", "Konečně teplo.", "Kamna jedou, paráda."]
+		},
+		"idle": {
+			"soustredeny": ["Kdo je vlastně na tahu?", "Hm…", "Počkej, počítám.", "Ticho, přemýšlím."],
+			"nadseny": ["Dneska je super večer.", "Tohle je lepší než seriály.", "Budeme hrát ještě dlouho, ne?"],
+			"otraveny": ["Dneska mi to nějak nejde.", "Ty karty jsou prokleté.", "Já už nevím."],
+			"zmrzly": ["Brr. Nepřiložíš do kamen?", "Je tu zima jak v lednici.", "Necítím prsty.", "Někdo by měl zatopit."],
+			"vesely": ["Takové večery mám nejradši."]
+		},
+		"round_best": {
+			"any": ["Tohle kolo je moje.", "Nejnižší součet. Paráda.", "Krása."],
+			"nadseny": ["Dneska mi to jde samo."],
+			"otraveny": ["Aspoň něco."],
+			"zmrzly": ["Aspoň karty hřejí."],
+			"klidny": ["Spočítáno dobře."],
+			"hecir": ["A kdo tu riskuje? No?"],
+			"vesely": ["Ha! Hurá!"]
+		},
+		"round_penalty": {
+			"any": ["Deset navíc? Au.", "Špatné zvonění.", "To bylo přepísknuté.", "Zvonek mě zradil."],
+			"otraveny": ["Tohle mě štve."],
+			"hecir": ["Příště zvoním zase. Risk je zábava."],
+			"vesely": ["No co, aspoň je o čem mluvit."]
+		},
+		"dropped": {
+			"any": ["Přesně sto! Padám na padesát.", "Sto bodů a dolů. Štěstí.", "Uf, zpátky na padesát."]
+		},
+		"storm_own": {
+			"any": ["BOUŘKA! Všichni padesát!", "Dvě dvanáctky, dvě třináctky. Bouřka!", "Hrom a blesk! Padesát pro všechny."]
+		},
+		"storm_other": {
+			"any": ["Bouřka? To snad ne!", "Padesát? Tohle bolí.", "Bouřka? Tak to je šok."],
+			"hecir": ["Respekt. Fakt respekt."]
+		},
+		"game_won": {
+			"any": ["Vítězství!", "A je to. Hra je moje.", "Díky za hru. A za body.", "Tak tohle se povedlo."],
+			"klidny": ["Trpělivost se vyplácí."],
+			"hecir": ["Kdo riskuje, vyhrává."],
+			"vesely": ["Jupí! Ještě jednu?"]
+		},
+		"game_lost": {
+			"any": ["Gratulace!", "Příště to bude jinak.", "Dobrá hra.", "Odveta? Odveta."],
+			"otraveny": ["Tohle si nenechám líbit. Odveta."],
+			"vesely": ["Hlavně že byla sranda."]
+		},
+		"react_squint": {
+			"any": ["Co? Nic nemám.", "Proč se tak díváš?", "Já? Já nic."],
+			"otraveny": ["Přestaň se tak dívat."],
+			"klidny": ["Klid. Žádný trik."],
+			"hecir": ["Jen se dívej. Nic neuvidíš.", "Hehe. Kdo ví."],
+			"vesely": ["Hihi, ne, fakt nic."]
+		},
+		"react_laugh": {
+			"any": ["Haha!", "Co je tak k smíchu?", "Smát se budeme na konci."],
+			"nadseny": ["Že jo? Dneska je to zábava."],
+			"otraveny": ["Moc vtipné."],
+			"vesely": ["Hahaha! Přesně!"]
+		},
+		"react_praise": {
+			"any": ["Díky!", "Že jo? Taky si myslím.", "To mě těší."],
+			"otraveny": ["Aspoň někdo to ocení."],
+			"klidny": ["Díky. Chce to klid."],
+			"hecir": ["Já vím, já vím."]
+		},
+		"react_tease": {
+			"any": ["No dovol!", "Jen počkej.", "To si vypiješ."],
+			"otraveny": ["Dneska ne, jo?", "Nech toho."],
+			"hecir": ["Ha! Tak to je výzva.", "Uvidíme, kdo se bude smát."],
+			"vesely": ["Hehe, trefa."]
+		}
+	}
+}

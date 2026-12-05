@@ -189,6 +189,9 @@ const LID_THUMP_LIFT: float = 0.005       # a lid let go from at least this high
 var pace: float = 1.0
 ## NPC commands the rules refused. Must stay 0: an NPC only asks for what the rules allow.
 var npc_refusals: int = 0
+## The face an NPC shows between events: func(seat) -> CharacterRig.ExpressionState (the friends' moods,
+## `TableTalk.resting_face`). Unset: neutral.
+var resting_face: Callable = Callable()
 
 var _center: Vector3 = Vector3.ZERO
 var _local_dir: Vector3 = Vector3.BACK
@@ -1278,7 +1281,14 @@ func tick(delta: float) -> void:
 		_moods[seat] -= delta
 		if _moods[seat] <= 0.0:
 			_moods.erase(seat)
-			_set_face(seat, CharacterRig.ExpressionState.NEUTRAL)
+	# Between events a friend's face follows its mood.
+	for seat: int in range(_seats.size()):
+		if _moods.has(seat) or not bool(_seats[seat].get("npc", false)):
+			continue
+		var rig: CharacterRig = _seats[seat]["rig"]
+		var face: CharacterRig.ExpressionState = _mood_face(seat)
+		if rig != null and rig.get_expression() != face:
+			rig.set_expression(face)
 	_npc_cooldown -= delta * pace
 	if _npc_cooldown > 0.0:
 		return
@@ -1299,6 +1309,18 @@ func tick(delta: float) -> void:
 ## NPCs wait at least this long before the next move (the running animation plus a breath).
 func _busy(seconds: float) -> void:
 	_npc_cooldown = maxf(_npc_cooldown, seconds)
+
+
+## Shows an expression on an NPC's face for a while (a friend's answer, say); then the resting face returns.
+func show_face(seat: int, expression: CharacterRig.ExpressionState, seconds: float) -> void:
+	_set_face(seat, expression, seconds)
+
+
+func _mood_face(seat: int) -> CharacterRig.ExpressionState:
+	if not resting_face.is_valid():
+		return CharacterRig.ExpressionState.NEUTRAL
+	var face: int = resting_face.call(seat)
+	return face as CharacterRig.ExpressionState
 
 
 func _set_face(seat: int, expression: CharacterRig.ExpressionState, seconds: float = 0.0) -> void:
