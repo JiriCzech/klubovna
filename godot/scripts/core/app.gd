@@ -2,7 +2,7 @@ extends Node
 ## Autoload `App`: what lives across scenes. It applies the player's settings, draws the fps counter and
 ## the fade between scenes, and owns the scene changes.
 ##
-## Under a test (`--autotest=`, `--phone-test=`, `--out=`, `--baked=`) it does nothing: tests size their
+## Under a test (`--autotest=`, `--phone-test=`, `--arrival-test=`, `--out=`, `--baked=`) it does nothing: tests size their
 ## own windows and must not touch the player's settings. `--shots=<dir>` (menu screenshots) keeps the
 ## window as started. Under both, a window that stays minimized ends the run with TEST_FAIL: Godot draws
 ## nothing while minimized, so a test waiting for a frame would wait for ever.
@@ -35,7 +35,8 @@ var _minimized_failed: bool = false
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	for arg: String in OS.get_cmdline_user_args():
-		if arg.begins_with("--autotest=") or arg.begins_with("--phone-test=") or arg.begins_with("--out=") or arg.begins_with("--baked="):
+		if arg.begins_with("--autotest=") or arg.begins_with("--phone-test=") or arg.begins_with("--arrival-test=") \
+				or arg.begins_with("--out=") or arg.begins_with("--baked="):
 			testing = true
 		elif arg.begins_with("--shots="):
 			taking_shots = true

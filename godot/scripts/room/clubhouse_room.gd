@@ -121,6 +121,13 @@ func seat_ids() -> PackedStringArray:
 	return ids
 
 
+## The floor point `depth` metres inside the door, where somebody coming in stands first. The door is
+## in the south wall; the room build puts the player's spawn in front of it.
+func door_inside(depth: float) -> Vector3:
+	var half_z: float = float(data.get("room", {}).get("half_z", 3.0))
+	return Vector3(spawn_transform().origin.x, 0.0, half_z - depth)
+
+
 func spawn_transform() -> Transform3D:
 	var spawn: Dictionary = data.get("spawn", {})
 	if spawn.is_empty():

@@ -1,0 +1,29 @@
+{
+	"messages": [
+		{"at": 4, "from": "a", "text": "Vyrážím. Za chvíli tam budu."},
+		{"at": 12, "from": "b", "text": "Já taky. Zatop, ať tam není kosa!"},
+		{"at": 20, "from": "c", "text": "Nesu křupky. Šlus je na poličce, ne?"}
+	],
+	"arrival": {"first": 40, "gap": 25, "soon": 5, "soon_gap": 12},
+	"greet_warm": [
+		"Ahoj! Tady je krásně teplo.",
+		"Čau! Mmm, kamna jedou.",
+		"Zdravím! Teplíčko, paráda."
+	],
+	"greet_cold": [
+		"Ahoj! Brr, tady je kosa.",
+		"Čau! Ty kamna ještě nehoří?",
+		"Zdravím! Zima jak v psírně."
+	],
+	"all_seated": [
+		"Tak co, jdeme na to?",
+		"Všichni tady. Můžeme začít.",
+		"Tak, kdo sundá víko?"
+	],
+	"objectives": {
+		"stove": "Zatop v kamnech",
+		"box": "Přines Šlus na stůl",
+		"wait": "Počkej na kamarády",
+		"open": "Sedni si a sundej víko"
+	}
+}

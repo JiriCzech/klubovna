@@ -3,7 +3,8 @@
     python tools/build_sounds.py --out godot/assets/sounds [--sheet <file.png>]
 
 Writes 16-bit mono WAV files at 44.1 kHz: card_slide_1..3, card_tap_1..3, card_flip, shuffle, bell,
-lid_open, lid_close, and for the phone phone_tap, phone_ding, phone_shutter, snake_eat, snake_crash.
+lid_open, lid_close, for the phone phone_tap, phone_ding, phone_shutter, snake_eat, snake_crash, and
+for the clubhouse door door_knock, door_open, door_close.
 Every random choice uses a fixed seed, so a run writes the same bytes every time.
 Each sound is checked before it is written: peak at most -1 dBFS, no DC offset, a quiet first sample
 and a quiet end (no click). Prints one SOUND line per file and SOUNDS_OK <files>, or exits with 1.
@@ -285,6 +286,55 @@ def snake_crash() -> list[float]:
     return finish([(0.7 * q + 0.25 * g) * s for q, g, s in zip(square, grit, shape)], -13.0, 0.02)
 
 
+def wood_knock(rng: random.Random, low: float) -> list[float]:
+    """One knuckle on a wooden door: a short dull thump with the board's low ring."""
+    count = int(0.16 * RATE)
+    hit = mul(biquad(noise(count, rng), "band", rng.uniform(420.0, 560.0), 1.4), decay(count, 0.012))
+    board = mul(tone(count, low * rng.uniform(0.97, 1.03), low * 0.92), decay(count, 0.045))
+    tick = mul(biquad(noise(count, rng), "high", 2500.0), decay(count, 0.002))
+    return mul([0.9 * h + 0.8 * b + 0.15 * t for h, b, t in zip(hit, board, tick)], rise(count, 0.0006))
+
+
+def door_knock() -> list[float]:
+    """Somebody knocks on the clubhouse door: three knocks, the last a little later."""
+    rng = random.Random(111)
+    out = silence(0.82)
+    for at, gain in ((0.0, 0.9), (0.19, 1.0), (0.45, 0.85)):
+        add_at(out, wood_knock(rng, 128.0), at + rng.uniform(-0.01, 0.01), gain)
+    return finish(out, -6.0, 0.02)
+
+
+def door_open() -> list[float]:
+    """The door opens: the latch clicks, then the hinges creak a little."""
+    rng = random.Random(121)
+    count = int(0.95 * RATE)
+    out = [0.0] * count
+    latch_len = int(0.06 * RATE)
+    latch = mul(biquad(noise(latch_len, rng), "band", 2200.0, 2.0), decay(latch_len, 0.006))
+    add_at(out, [l + 0.6 * k for l, k in zip(latch, mul(tone(latch_len, 900.0, 700.0), decay(latch_len, 0.008)))], 0.0, 0.8)
+    creak_len = int(0.7 * RATE)
+    base = tone(creak_len, 310.0, 420.0)
+    rasp = [math.copysign(min(abs(b) * 2.2, 1.0), b) for b in base]
+    stick = biquad(noise(creak_len, rng), "low", 18.0)
+    creak = biquad([r * (1.0 + 6.0 * s) for r, s in zip(rasp, stick)], "band", 900.0, 1.1)
+    shape = [math.sin(math.pi * i / creak_len) ** 1.5 for i in range(creak_len)]
+    add_at(out, mul(creak, shape), 0.12, 0.35)
+    return finish(mul(out, rise(count, 0.0008)), -12.0, 0.02)
+
+
+def door_close() -> list[float]:
+    """The door closes: a soft wooden thud and the latch."""
+    rng = random.Random(131)
+    count = int(0.42 * RATE)
+    thud = mul(tone(count, 105.0, 70.0), decay(count, 0.07))
+    rumble = mul(biquad(noise(count, rng), "low", 350.0), decay(count, 0.04))
+    board = mul(biquad(noise(count, rng), "band", 520.0, 1.5), decay(count, 0.02))
+    out = [0.9 * a + 0.7 * b + 0.4 * c for a, b, c in zip(thud, rumble, board)]
+    latch_len = int(0.05 * RATE)
+    add_at(out, mul(biquad(noise(latch_len, rng), "band", 2400.0, 2.0), decay(latch_len, 0.005)), 0.035, 0.5)
+    return finish(mul(out, rise(count, 0.0008)), -7.0, 0.02)
+
+
 SOUNDS = {
     "card_slide_1": lambda: card_slide(11),
     "card_slide_2": lambda: card_slide(12),
@@ -302,6 +352,9 @@ SOUNDS = {
     "phone_shutter": phone_shutter,
     "snake_eat": snake_eat,
     "snake_crash": snake_crash,
+    "door_knock": door_knock,
+    "door_open": door_open,
+    "door_close": door_close,
 }
 
 

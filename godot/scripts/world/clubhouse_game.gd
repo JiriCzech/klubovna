@@ -9,6 +9,8 @@ extends Control
 ##                             player sees them, prints MENU_SHOTS_OK
 ##   ... -- --phone-test=<dir> only the phone part of the autotest (also in --autotest), prints
 ##                             PHONE_OK / PHONE_FAIL
+##   ... -- --arrival-test=<dir> only the start of the evening: the friends come in and sit (also
+##                             step 0 of --autotest), prints ARRIVAL_OK / ARRIVAL_FAIL
 ##
 ## Who decides what:
 ## - `ClubhouseState` holds the world state and the rules (the authority).
@@ -31,7 +33,8 @@ const VERB_FOCUS: StringName = &"focus"
 const VERB_INFO: StringName = &"info"
 const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM", VERB_FOCUS: "F"}
 const CARD_BOX_ID: String = "card_game"
-## Friends who already sit at the table: seat id -> seed of their looks. (They will arrive by themselves in G3.)
+## The friends of the evening: the seat each likes -> seed of their looks, in the order they come in
+## (G3 slice B; the phone's roles a, b, c).
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
 const FRIEND_OUTFIT_SEED: int = 7
 const DEAL_REPEAT_SEC: float = 0.11
@@ -60,6 +63,19 @@ const FRIEND_COLORS: Array[Color] = [Color(1.0, 0.78, 0.40), Color(0.56, 0.85, 1
 const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge up to the subtitle's
 const REACTIONS_ABOVE_PROMPT: float = 34.0    # ... to the reaction keys (the subtitle then goes above them)
 const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers a reaction
+## The start of the evening (G3 slice B, `EveningPlan`): the autotest lets everything come this many times sooner.
+const EVENING_TEST_SPEED: float = 12.0
+const KNOCK_TO_ENTER_SEC: float = 1.6         # from the knock until the friend is inside
+const ENTER_TO_CLOSE_SEC: float = 0.8         # ... and until the door is shut behind
+const GREETING_SEC: float = 3.2               # a greeting stays this long as a subtitle
+const ALL_SEATED_DELAY_SEC: float = 1.2       # after the last friend sits, somebody says so
+const OUTSIDE: Vector3 = Vector3(0.0, -20.0, 0.0)    # where friends wait before they come (out of sight)
+const NOT_SEATED_NOTICE: String = "Kamarádi ještě nesedí u stolu."
+const DOOR_SOUNDS: Dictionary[StringName, AudioStream] = {
+	&"door_knock": preload("res://assets/sounds/door_knock.wav"),
+	&"door_open": preload("res://assets/sounds/door_open.wav"),
+	&"door_close": preload("res://assets/sounds/door_close.wav"),
+}
 
 var _container: SubViewportContainer = null
 var _world: SubViewport = null
@@ -97,6 +113,7 @@ var _resume_button: Button = null
 var _hint_left: float = HINT_SEC
 var _autotest_dir: String = ""
 var _phone_only: bool = false        # --phone-test: only the phone part of the autotest
+var _arrival_only: bool = false      # --arrival-test: only the start of the evening
 var _phone: PhoneCarry = null
 var _notice: String = ""
 var _notice_left: float = 0.0
@@ -106,6 +123,22 @@ var _talk_colors: Array[Color] = []                          # card seat -> colo
 var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
 var _reactions: HBoxContainer = null         # "Name  [1] Přimhouřit oči  …" while a reaction is possible
 var _talk_hud_seats: Vector2i = Vector2i(-1, -1)    # the seats the two rows show (x subtitle, y reactions)
+var _subtitle_who: String = ""               # the name the subtitle shows (its colour is set when it changes)
+var _menu_shots: bool = false                # --shots: the menu pictures (the friends sit from the start)
+var _evening: EveningPlan = null             # G3 slice B: messages, knocks, greetings, the objective line
+var _friend_order: Array[int] = []           # the friends' participants in the order they come in
+var _seat_wish: Dictionary[int, String] = {}     # participant -> the seat it likes
+var _seat_goal: Dictionary[int, String] = {}     # participant -> the seat it walks to
+var _outside: Array[int] = []                # friends who have not come in yet
+var _entries: Array[Dictionary] = []         # {participant, left, inside}: knocked, coming in
+var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair
+var _evening_line: Dictionary = {}           # {name, color, text, left}: a line said outside the card game
+var _all_seated_left: float = -1.0           # counts down to the "everybody here" line
+var _objectives_over: bool = false           # the objective line ends for good once the game is out
+var _objective: Label = null                 # the first thing still to do, top left
+var _door_sound: AudioStreamPlayer3D = null
+## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
+var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": ""}
 
 
 func _ready() -> void:
@@ -113,10 +146,14 @@ func _ready() -> void:
 		if arg.begins_with("--autotest="):
 			_autotest_dir = arg.trim_prefix("--autotest=")
 		elif arg.begins_with("--shots="):
+			_menu_shots = true
 			_take_menu_shots.call_deferred(arg.trim_prefix("--shots="))
 		elif arg.begins_with("--phone-test="):
 			_autotest_dir = arg.trim_prefix("--phone-test=")
 			_phone_only = true
+		elif arg.begins_with("--arrival-test="):
+			_autotest_dir = arg.trim_prefix("--arrival-test=")
+			_arrival_only = true
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -124,6 +161,7 @@ func _ready() -> void:
 		return
 	_build_play()
 	_build_hud()
+	_build_evening()
 	var testing: bool = not _autotest_dir.is_empty()
 	_quality = QualitySettings.Preset.HIGH if testing else QualitySettings.load_preset()
 	QualitySettings.apply(_quality, _world, _room.environment)
@@ -135,6 +173,8 @@ func _ready() -> void:
 		_room.fire_flicker_enabled = false
 		if _phone_only:
 			_run_phone_test.call_deferred()
+		elif _arrival_only:
+			_run_arrival_test.call_deferred()
 		else:
 			_run_autotest.call_deferred()
 	else:
@@ -263,7 +303,13 @@ func _build_friends() -> void:
 		friend.appearance = looks[index]
 		_world.add_child(friend)
 		_participants[participant] = friend
-		_state.request_sit(participant, seats[index])
+		_friend_order.append(participant)
+		_seat_wish[participant] = seats[index]
+		if _friends_come_in():
+			_park_outside(friend)
+			_outside.append(participant)
+		else:
+			_state.request_sit(participant, seats[index])
 	_point_friends_at_player()
 
 
@@ -273,12 +319,196 @@ func _point_friends_at_player() -> void:
 			_participants[participant].rig.set_eye_target(_player.head())
 
 
+## The friends come in one by one after the start (G3 slice B). The phone test and the menu pictures keep
+## them at the table from the start.
+func _friends_come_in() -> bool:
+	return not _phone_only and not _menu_shots
+
+
+## A friend before it comes in: out of sight, no body in the world, not running.
+func _park_outside(friend: PlayerController) -> void:
+	friend.place_at(OUTSIDE, Vector3.FORWARD)
+	friend.visible = false
+	friend.collision_layer = 0
+	friend.collision_mask = 0
+	friend.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+## The evening's plan (`EveningPlan`): the friends' messages into the group thread, their knocks, the
+## objective line. Nothing to plan when the friends sit from the start.
+func _build_evening() -> void:
+	if _outside.is_empty():
+		return
+	var testing: bool = not _autotest_dir.is_empty()
+	_evening = EveningPlan.new()
+	var problems: PackedStringArray = _evening.setup(EveningPlan.read_file(), _friend_order.size(), 2026 if testing else randi(),
+			EVENING_TEST_SPEED if testing else 1.0)
+	for problem: String in problems:
+		push_error("evening.json: %s" % problem)
+	_evening.message_due.connect(func(role: String, text: String) -> void: _phone.device.os.messages.post("parta", role, text))
+	_evening.knocked.connect(_on_friend_knocked)
+	_door_sound = AudioStreamPlayer3D.new()
+	_door_sound.name = "DoorSound"
+	_door_sound.unit_size = 2.0
+	_world.add_child(_door_sound)
+	_door_sound.global_position = _door_inside() + Vector3(0.0, 1.2, FriendWalk.DOOR_DEPTH)
+
+
+## The floor point just inside the door, where a friend comes in.
+func _door_inside() -> Vector3:
+	return _room.door_inside(FriendWalk.DOOR_DEPTH)
+
+
+func _play_door(sound: StringName) -> void:
+	if _door_sound != null:
+		_door_sound.stream = DOOR_SOUNDS[sound]
+		_door_sound.play()
+
+
+func _on_friend_knocked(friend: int) -> void:
+	if friend < 0 or friend >= _friend_order.size():
+		return
+	_play_door(&"door_knock")
+	(_arrival_log["knock_s"] as Array).append(snappedf(_evening.clock, 0.01))
+	_entries.append({"participant": _friend_order[friend], "left": KNOCK_TO_ENTER_SEC, "inside": false})
+
+
+## After a knock: the door opens and the friend is inside, greets and sets off; then the door shuts.
+func _tick_entries(delta: float) -> void:
+	for index: int in range(_entries.size() - 1, -1, -1):
+		var entry: Dictionary = _entries[index]
+		entry["left"] = float(entry["left"]) - delta
+		if float(entry["left"]) > 0.0:
+			continue
+		if not bool(entry["inside"]):
+			_friend_comes_in(int(entry["participant"]))
+			entry["inside"] = true
+			entry["left"] = ENTER_TO_CLOSE_SEC
+		else:
+			_play_door(&"door_close")
+			_entries.remove_at(index)
+
+
+func _friend_comes_in(participant: int) -> void:
+	var friend: PlayerController = _participants[participant]
+	var seat_id: String = _free_seat_for(participant)
+	var door: Vector3 = _door_inside()
+	var path: PackedVector3Array = FriendWalk.path_to_seat(door, _room.table_center(), _room.seat_transform(seat_id)) \
+			if not seat_id.is_empty() else PackedVector3Array([door + Vector3(0.0, 0.0, -0.8)])
+	_play_door(&"door_open")
+	friend.process_mode = Node.PROCESS_MODE_INHERIT
+	friend.visible = true
+	friend.collision_layer = ClubhouseRoom.PHYSICS_PLAYER
+	friend.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	friend.place_at(door, path[0] - door)
+	_outside.erase(participant)
+	_seat_goal[participant] = seat_id
+	_walks[participant] = FriendWalk.new(friend, path)
+	var greeting: String = _evening.greeting(_state.fire_level())
+	_say_evening_line(participant, greeting, GREETING_SEC)
+	(_arrival_log["greetings"] as Array).append(greeting)
+
+
+## The seat a friend coming in walks to: the one it likes, unless somebody sits there or walks there
+## already; then the first free one. "" when there is none.
+func _free_seat_for(participant: int) -> String:
+	var wanted: Array[String] = [_seat_wish.get(participant, "")]
+	for seat_id: String in _room.seat_ids():
+		wanted.append(seat_id)
+	for seat_id: String in wanted:
+		if not seat_id.is_empty() and _state.seat_is_free(seat_id) and not _seat_goal.values().has(seat_id):
+			return seat_id
+	return ""
+
+
+## One physics step of every friend on its way. A friend at its chair sits down; when somebody has
+## taken that chair meanwhile, the friend walks on to another one.
+func _tick_walks(delta: float) -> void:
+	for participant: int in _walks.keys():
+		var walk: FriendWalk = _walks[participant]
+		if not walk.step(delta):
+			continue
+		var seat_id: String = _seat_goal.get(participant, "")
+		if seat_id.is_empty() or not _state.seat_is_free(seat_id):
+			_seat_goal.erase(participant)
+			var other: String = _free_seat_for(participant)
+			if other.is_empty():
+				continue
+			_seat_goal[participant] = other
+			var again: FriendWalk = FriendWalk.new(walk.body, FriendWalk.path_to_seat(walk.body.global_position, _room.table_center(), _room.seat_transform(other)))
+			again.rescues = walk.rescues
+			again.seconds = walk.seconds
+			_walks[participant] = again
+			continue
+		_walks.erase(participant)
+		_seat_goal.erase(participant)
+		_arrival_log["rescues"] = int(_arrival_log["rescues"]) + walk.rescues
+		(_arrival_log["walk_s"] as Dictionary)[participant] = snappedf(walk.seconds, 0.01)
+		(_arrival_log["seats"] as Dictionary)[participant] = seat_id
+		_state.request_sit(participant, seat_id)
+		if _outside.is_empty() and _walks.is_empty() and _all_friends_seated():
+			_all_seated_left = ALL_SEATED_DELAY_SEC
+
+
+func _all_friends_seated() -> bool:
+	for participant: int in _friend_order:
+		if _state.seat_of(participant).is_empty():
+			return false
+	return true
+
+
+## A friend says something outside the card game (a greeting): the subtitle shows it for `seconds`.
+func _say_evening_line(participant: int, text: String, seconds: float) -> void:
+	var friend: PlayerController = _participants.get(participant)
+	var index: int = _friend_order.find(participant)
+	if friend == null or index < 0 or text.is_empty():
+		return
+	_evening_line = {"name": friend.appearance.display_name, "color": FRIEND_COLORS[index % FRIEND_COLORS.size()], "text": text, "left": seconds}
+
+
+## The evening's clock, the friends coming in, the "everybody here" line, the objective line.
+func _tick_evening(delta: float) -> void:
+	if _evening != null:
+		_evening.tick(delta, _state.stove_lit and _card_table.box_on_table())
+		_tick_entries(delta)
+		if _all_seated_left >= 0.0:
+			_all_seated_left -= delta
+			if _all_seated_left < 0.0:
+				var line: String = _evening.all_seated_line()
+				_arrival_log["all_seated_line"] = line
+				_say_evening_line(_friend_order[0], line, GREETING_SEC)
+	if not _evening_line.is_empty():
+		_evening_line["left"] = float(_evening_line["left"]) - delta
+		if float(_evening_line["left"]) <= 0.0:
+			_evening_line = {}
+	if _card_rules != null:
+		_objectives_over = true
+	var text: String = ""
+	if _evening != null and not _objectives_over and not _menu.visible and not _phone.is_up():
+		text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
+	_objective.visible = not text.is_empty()
+	_objective.text = text
+
+
+func _physics_process(delta: float) -> void:
+	if not _walks.is_empty():
+		_tick_walks(delta)
+
+
+## The lid came off: the game is laid out only when all friends sit (otherwise the lid goes back on).
+func _on_open_requested() -> bool:
+	if not _all_friends_seated():
+		_show_notice(NOT_SEATED_NOTICE)
+		return false
+	return _state.request_open_table_game(_player.participant_id, CARD_BOX_ID)
+
+
 func _build_card_table() -> void:
 	_card_table = CardTable.new()
 	_card_table.name = "CardTable"
 	_world.add_child(_card_table)
 	_card_table.set_box(_props.get(CARD_BOX_ID))
-	_card_table.open_requested.connect(func() -> void: _state.request_open_table_game(_player.participant_id, CARD_BOX_ID))
+	_card_table.open_requested.connect(func() -> void: _on_open_requested())
 	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_player.participant_id))
 	_state.table_game_opened.connect(_on_table_game_opened)
 	_state.table_game_packed.connect(_on_table_game_packed)
@@ -312,6 +542,13 @@ func _build_hud() -> void:
 		keys.append("[%s] %s" % [OS.get_keycode_string(key as Key), TableTalk.REACTIONS[REACTION_KEYS[key]]["label"]])
 	_reactions = _make_talk_row(16, "   ".join(keys))
 	add_child(_reactions)
+
+	_objective = _make_label(18)
+	_objective.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_objective.offset_left = 28.0
+	_objective.offset_top = 22.0
+	_objective.visible = false
+	add_child(_objective)
 
 	_hint = _make_label(15)
 	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Tab mobil · Esc nabídka"
@@ -508,6 +745,7 @@ func _process(delta: float) -> void:
 	if _talk != null:
 		_talk.set_warmth(_state.fire_level())
 		_talk.tick(delta)
+	_tick_evening(delta)
 	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
 	if _phone.is_up():
@@ -746,13 +984,25 @@ func _update_talk_hud() -> void:
 	var hud_free: bool = not _menu.visible and not _phone.is_up()
 	var speaker: int = int(line.get("seat", -1)) if hud_free else -1
 	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _talk.can_react() else -1
-	_subtitle.visible = speaker >= 0
-	_reactions.visible = target >= 0
+	var who: String = ""
+	var color: Color = Color.WHITE
+	var words: String = ""
 	if speaker >= 0:
-		(_subtitle.get_child(1) as Label).text = String(line["text"])
-		if speaker != _talk_hud_seats.x:
-			(_subtitle.get_child(0) as Label).text = "%s:" % _talk_names[speaker]
-			(_subtitle.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[speaker])
+		who = _talk_names[speaker]
+		color = _talk_colors[speaker]
+		words = String(line["text"])
+	elif hud_free and not _evening_line.is_empty():
+		who = String(_evening_line["name"])
+		color = _evening_line["color"]
+		words = String(_evening_line["text"])
+	_subtitle.visible = not who.is_empty()
+	_reactions.visible = target >= 0
+	if _subtitle.visible:
+		(_subtitle.get_child(1) as Label).text = words
+		if who != _subtitle_who:
+			(_subtitle.get_child(0) as Label).text = "%s:" % who
+			(_subtitle.get_child(0) as Label).add_theme_color_override("font_color", color)
+	_subtitle_who = who
 	if target >= 0 and target != _talk_hud_seats.y:
 		(_reactions.get_child(0) as Label).text = _talk_names[target]
 		(_reactions.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[target])
@@ -2583,6 +2833,141 @@ func _show_notice(text: String) -> void:
 	_notice_left = NOTICE_SEC
 
 
+## --arrival-test: only the start of the evening (step 0 of --autotest).
+func _run_arrival_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	await _seconds(0.5)
+	var out: Dictionary = {}
+	var problems: PackedStringArray = await _test_arrival(out)
+	print("ARRIVAL_REPORT %s" % JSON.stringify(out))
+	print("ARRIVAL_OK" if problems.is_empty() else "ARRIVAL_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Test (G3 slice B): the evening starts with the friends outside and the game shut. The friends write
+## into the group thread, knock one by one, come in, greet by the warmth of the room (the stove is still
+## cold), walk to the chairs they like and sit; then somebody says that everybody is here. Meanwhile the
+## game cannot be opened, and the objective line names the first thing to do. The plan's times run
+## EVENING_TEST_SPEED times faster; the walking is real.
+func _test_arrival(out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	if _evening == null or _friend_order.size() != 3:
+		problems.append("the evening was not planned (%d friends)" % _friend_order.size())
+		return problems
+	var content: Dictionary = EveningPlan.read_file()
+	var threads: MessageThreads = _phone.device.os.messages
+	var group_before: int = threads.messages("parta").size()
+	var inside_at_start: int = 0
+	for participant: int in _friend_order:
+		if _participants[participant].visible or not _state.seat_of(participant).is_empty():
+			inside_at_start += 1
+	if inside_at_start > 0:
+		problems.append("%d friends are inside before anybody knocked" % inside_at_start)
+	await _frames(2)
+	var first_task: String = _evening.objective(false, false, false, false)
+	out["objective_start"] = _objective.text if _objective.visible else ""
+	if out["objective_start"] != first_task:
+		problems.append("the objective at the start is '%s', not '%s'" % [out["objective_start"], first_task])
+	# Stand where the door and the way to the table are in view.
+	var door: Vector3 = _door_inside()
+	var stand: Vector3 = Vector3(0.6, 0.0, 2.2)
+	_player.place_at(stand, door - stand)
+	_player.look_at_point(door.lerp(_room.table_center(), 0.35) + Vector3.UP * 0.9)
+	var gate_tries: int = 0
+	var gate_refused: int = 0
+	var coming_in_shot: bool = false
+	var greeting_shown: String = ""
+	var started_msec: int = Time.get_ticks_msec()
+	var waited: float = 0.0
+	while waited < 45.0:
+		await get_tree().process_frame
+		waited = (Time.get_ticks_msec() - started_msec) / 1000.0
+		if gate_tries == 0 and _evening.knocks() >= 1 and not _all_friends_seated():
+			gate_tries += 1
+			if not _on_open_requested() and _notice == NOT_SEATED_NOTICE and _card_rules == null:
+				gate_refused += 1
+			_notice_left = 0.0
+		if not coming_in_shot:
+			for participant: int in _walks:
+				if _walks[participant].seconds > 0.6:
+					coming_in_shot = true
+					await _shot("00a_friend_comes_in", true)
+					if _subtitle.visible:
+						greeting_shown = "%s %s" % [(_subtitle.get_child(0) as Label).text, (_subtitle.get_child(1) as Label).text]
+					break
+		if _outside.is_empty() and _entries.is_empty() and _walks.is_empty() and _all_friends_seated() \
+				and not String(_arrival_log["all_seated_line"]).is_empty():
+			break
+	out["seconds"] = snappedf(waited, 0.1)
+	out["knock_s"] = _arrival_log["knock_s"]
+	out["walk_s"] = (_arrival_log["walk_s"] as Dictionary).values()
+	out["rescues"] = _arrival_log["rescues"]
+	out["greetings"] = _arrival_log["greetings"]
+	out["all_seated_line"] = _arrival_log["all_seated_line"]
+	out["gate_refused"] = "%d of %d" % [gate_refused, gate_tries]
+	var knocks: Array = _arrival_log["knock_s"]
+	if knocks.size() != _friend_order.size():
+		problems.append("%d knocks (%d expected)" % [knocks.size(), _friend_order.size()])
+	for index: int in range(1, knocks.size()):
+		if float(knocks[index]) <= float(knocks[index - 1]):
+			problems.append("knock %d did not come after knock %d" % [index, index - 1])
+	var seated_names: PackedStringArray = PackedStringArray()
+	for index: int in range(_friend_order.size()):
+		var participant: int = _friend_order[index]
+		var friend: PlayerController = _participants[participant]
+		var seat_id: String = _state.seat_of(participant)
+		var walked: float = float((_arrival_log["walk_s"] as Dictionary).get(participant, -1.0))
+		if seat_id.is_empty() or friend.mode != PlayerController.Mode.SEATED:
+			problems.append("friend %d does not sit %.0f s after the start" % [index, waited])
+			continue
+		seated_names.append("%s %s" % [friend.appearance.display_name, seat_id])
+		if seat_id != _seat_wish[participant]:
+			problems.append("friend %d sits on %s, not on the chair it likes (%s)" % [index, seat_id, _seat_wish[participant]])
+		if friend.global_position.distance_to(_room.seat_transform(seat_id).origin) > 0.1:
+			problems.append("friend %d is not on its chair (%.2f m off)" % [index, friend.global_position.distance_to(_room.seat_transform(seat_id).origin)])
+		if walked < 0.0 or walked > 15.0:
+			problems.append("friend %d walked %.1f s to its chair (at most 15)" % [index, walked])
+	out["seats"] = seated_names
+	if int(_arrival_log["rescues"]) != 0:
+		problems.append("friends got stuck on the way and were put on their path %d times" % int(_arrival_log["rescues"]))
+	var cold: Array = content.get("greet_cold", [])
+	var greetings: Array = _arrival_log["greetings"]
+	if greetings.size() != _friend_order.size():
+		problems.append("%d greetings (%d expected)" % [greetings.size(), _friend_order.size()])
+	for greeting: Variant in greetings:
+		if not cold.has(greeting):
+			problems.append("'%s' is not a greeting for a cold room" % greeting)
+	var first_friend: PlayerController = _participants[_friend_order[0]]
+	var greeting_expected: String = "%s: %s" % [first_friend.appearance.display_name, greetings[0] if not greetings.is_empty() else ""]
+	out["greeting_shown"] = greeting_shown
+	if greeting_shown != greeting_expected:
+		problems.append("the subtitle showed '%s' while the first friend came in, not '%s'" % [greeting_shown, greeting_expected])
+	if String(_arrival_log["all_seated_line"]).is_empty():
+		problems.append("nobody said that everybody is here")
+	if gate_tries != 1 or gate_refused != gate_tries:
+		problems.append("the game could be opened while friends were missing (refused %d of %d)" % [gate_refused, gate_tries])
+	var added: Array = threads.messages("parta").slice(group_before)
+	var expected: Array = content.get("messages", [])
+	out["messages"] = added.size()
+	if added.size() != expected.size():
+		problems.append("%d new messages in the group thread (%d expected)" % [added.size(), expected.size()])
+	else:
+		for index: int in range(added.size()):
+			var got: Dictionary = added[index]
+			var want: Dictionary = expected[index]
+			if String(got["from"]) != String(want["from"]) or String(got["text"]) != String(want["text"]):
+				problems.append("message %d is '%s: %s', not '%s: %s'" % [index, got["from"], got["text"], want["from"], want["text"]])
+	var spawn_at: Transform3D = _room.spawn_transform()
+	_player.place_at(spawn_at.origin, spawn_at.basis.z)
+	_player.look_at_point(_room.table_center() + Vector3.UP * 0.25)
+	await _physics_frames(4)
+	await _shot("00b_friends_seated", true)
+	out["objective_end"] = _objective.text if _objective.visible else ""
+	if out["objective_end"] != first_task:
+		problems.append("with the stove still cold the objective is '%s', not '%s'" % [out["objective_end"], first_task])
+	return problems
+
+
 ## --phone-test: only the phone part of the autotest.
 func _run_phone_test() -> void:
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
@@ -2945,6 +3330,15 @@ func _run_autotest() -> void:
 		rest[prop_id] = _props[prop_id].global_position
 	await _seconds(1.0)
 
+	# 0. The evening starts (G3 slice B): the friends come in and sit. (Step 10 then also shows that
+	# nobody pushed a prop on the way.)
+	var arrival: Dictionary = {}
+	problems.append_array(await _test_arrival(arrival))
+	report["arrival"] = arrival
+	var spawn_at: Transform3D = _room.spawn_transform()
+	_player.place_at(spawn_at.origin, spawn_at.basis.z)
+	await _seconds(0.3)
+
 	# 1. Spawn, first person.
 	if absf(_player.global_position.y) > 0.05:
 		problems.append("the player does not stand on the floor (y = %.3f)" % _player.global_position.y)
@@ -3036,6 +3430,11 @@ func _run_autotest() -> void:
 		if _room.get_fire_level() < 0.9:
 			problems.append("the fire did not catch (level %.2f)" % _room.get_fire_level())
 		await _shot("06_stove_lit", true)
+		if _evening != null:
+			var box_task: String = _evening.objective(true, false, true, false)
+			report["objective_after_stove"] = _objective.text if _objective.visible else ""
+			if report["objective_after_stove"] != box_task:
+				problems.append("with the stove lit the objective is '%s', not '%s'" % [report["objective_after_stove"], box_task])
 
 	# 5. Take the vase and throw it at the floor: it breaks into shards.
 	var vase: PropBody = _props.get("vase")
@@ -3125,6 +3524,11 @@ func _run_autotest() -> void:
 		if cards.uprightness() < 0.95:
 			problems.append("the card game fell over on the table")
 		await _shot("12_cards_on_table")
+		if _evening != null:
+			var open_task: String = _evening.objective(true, true, true, false)
+			report["objective_after_box"] = _objective.text if _objective.visible else ""
+			if report["objective_after_box"] != open_task:
+				problems.append("with the game on the table the objective is '%s', not '%s'" % [report["objective_after_box"], open_task])
 
 	# 8. Sit down at the table, look around, stand up.
 	var seat: Transform3D = _room.seat_transform("south")
@@ -3181,6 +3585,9 @@ func _run_autotest() -> void:
 		problems.append_array(played["problems"])
 		played.erase("problems")
 		report.merge(played)
+		report["objective_after_game"] = _objective.text if _objective.visible else ""
+		if _objective.visible:
+			problems.append("the objective line is still there after the game: '%s'" % _objective.text)
 		_leave_focus()
 		await _seconds(0.6)
 		if _player.is_focused() or _player.active_camera().name != &"FirstPerson":

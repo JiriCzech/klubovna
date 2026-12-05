@@ -167,6 +167,20 @@ func choose(thread_id: String, index: int) -> bool:
 	return true
 
 
+## A message from `role` that the game sends into a thread while it runs (G3: "on the way"). It comes
+## after the usual typing pause, behind any message already on its way. False for an unknown thread,
+## a role that is not a member, or no text.
+func post(thread_id: String, role: String, text: String) -> bool:
+	var found: Dictionary = _thread(thread_id)
+	if found.is_empty() or text.strip_edges().is_empty() or not (found["members"] as Array).has(role):
+		return false
+	var queue: Array = found["queue"]
+	queue.append({"from": role, "text": text, "type_time": maxf(TYPE_LEAST, TYPE_PER_CHAR * text.length())})
+	if queue.size() == 1:
+		found["wait"] = READ_PAUSE + float((queue[0] as Dictionary)["type_time"])
+	return true
+
+
 ## Advances the typing pauses; due messages arrive.
 func tick(delta: float) -> void:
 	for thread: Dictionary in _threads:
