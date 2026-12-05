@@ -979,7 +979,8 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 
 
 func _slot_target(seat: int, slot: int, text: String, command: Dictionary) -> Dictionary:
-	return {"kind": "slot", "seat": seat, "slot": slot, "pos": _slot_pos(seat, slot), "toward": -(_seats[seat]["dir"] as Vector3),
+	return {"kind": "slot", "seat": seat, "slot": slot, "pos": _slot_pos(seat, slot), "aim": slot_aim(seat, slot),
+			"toward": -(_seats[seat]["dir"] as Vector3),
 			"half": CardArt.CARD_SIZE * 0.5 + Vector2(0.004, 0.004), "text": text, "cmd": command}
 
 
@@ -989,12 +990,15 @@ func _pile_target(kind: String, text: String, command: Dictionary) -> Dictionary
 
 
 ## The target under a view ray, or {}. Each target is hit in the level plane at its own height
-## (the table for most, the cover for the closed box).
+## (the table for most, the cover for the closed box). A hit on a row card finds that card; where the
+## cards of a squeezed row overlap, the later card lies on top (`OVERLAP_LIFT`) and is found.
+## Otherwise the target with the nearest middle (targets reach a little past their thing).
 func pick(origin: Vector3, direction: Vector3) -> Dictionary:
 	if absf(direction.y) < 0.0001:
 		return {}
 	var best: Dictionary = {}
-	var best_distance: float = INF
+	var best_on_card: bool = false
+	var best_score: float = -INF
 	for target: Dictionary in targets():
 		var pos: Vector3 = target["pos"]
 		var distance: float = (pos.y - origin.y) / direction.y
@@ -1006,9 +1010,15 @@ func pick(origin: Vector3, direction: Vector3) -> Dictionary:
 		var half: Vector2 = target["half"]
 		var along: float = offset.dot(toward)
 		var across: float = offset.dot(Vector3.UP.cross(toward))
-		if absf(across) <= half.x and absf(along) <= half.y and offset.length() < best_distance:
-			best_distance = offset.length()
+		if absf(across) > half.x or absf(along) > half.y:
+			continue
+		var on_card: bool = String(target["kind"]) == "slot" and absf(across) <= CardArt.CARD_SIZE.x * 0.5 \
+				and absf(along) <= CardArt.CARD_SIZE.y * 0.5
+		var score: float = float(target["slot"]) if on_card else -offset.length()
+		if (on_card and not best_on_card) or (on_card == best_on_card and score > best_score):
 			best = target
+			best_on_card = on_card
+			best_score = score
 	return best
 
 
@@ -1622,12 +1632,32 @@ func _pile_top_xform(is_deck: bool) -> Transform3D:
 ## is squeezed so that it stays clear of the pad and the rules sheet (the cards then overlap a little).
 func _slot_pos(seat: int, slot: int) -> Vector3:
 	var dir: Vector3 = _seats[seat]["dir"]
-	var count: int = (_cards[seat] as Array).size() if seat < _cards.size() else rules.cards_per_seat()
-	count = maxi(count, 1)
-	var step: float = minf(SLOT_STEP, ROW_SPAN / float(maxi(count - 1, 1)))
+	var count: int = _row_count(seat)
+	var step: float = _row_step(seat)
 	var lift: float = float(slot) * OVERLAP_LIFT if step < CardArt.CARD_SIZE.x + 0.002 else 0.0
 	return _center + dir * ROW_RADIUS + _right_of(dir) * ((float(slot) - float(count - 1) * 0.5) * step) \
 			+ Vector3.UP * (SURFACE_GAP + lift)
+
+
+## Cards in a seat's row as the table lays it out (at least 1).
+func _row_count(seat: int) -> int:
+	var count: int = (_cards[seat] as Array).size() if seat < _cards.size() else rules.cards_per_seat()
+	return maxi(count, 1)
+
+
+## Distance between the middles of two neighbouring cards of a seat's row.
+func _row_step(seat: int) -> float:
+	return minf(SLOT_STEP, ROW_SPAN / float(maxi(_row_count(seat) - 1, 1)))
+
+
+## Where the pointer goes to click a row card: the middle of the part of it that shows. In a squeezed
+## row the next card lies over the side of this one that faces it, so that is the other side; the
+## last card and a card of a row that is not squeezed show whole.
+func slot_aim(seat: int, slot: int) -> Vector3:
+	var covered: float = CardArt.CARD_SIZE.x - _row_step(seat)
+	if covered <= 0.0 or slot >= _row_count(seat) - 1:
+		return _slot_pos(seat, slot)
+	return _slot_pos(seat, slot) - _right_of(_seats[seat]["dir"]) * (covered * 0.5)
 
 
 func _slot_xform(seat: int, slot: int, face_up: bool) -> Transform3D:

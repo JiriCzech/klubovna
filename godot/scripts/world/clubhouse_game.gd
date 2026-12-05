@@ -41,6 +41,7 @@ const PROMPT_BOTTOM_FOCUS: float = -34.0
 const TEST_END_SCORE: int = 30
 ## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
 const LONG_ROW: int = 8
+const VERY_LONG_ROW: int = 14         # a round of its own grows the local row this long (A2-F3)
 ## Autotest: one rank of each kind of power (KUK, ŠPEH, VÝMĚNA).
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
@@ -886,7 +887,7 @@ func _table_use(target: Dictionary) -> bool:
 	if target.is_empty():
 		return false
 	var camera: Camera3D = _player.active_camera()
-	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	var pixel: Vector2 = camera.unproject_position(_aim_of(target))
 	var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	if found.is_empty() or String(found["kind"]) != String(target["kind"]) \
 			or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
@@ -916,10 +917,15 @@ func _hover_shot(target: Dictionary, shot_name: String) -> void:
 		print("OUTLINE_MISS no target for %s" % shot_name)
 		return
 	var camera: Camera3D = _player.active_camera()
-	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	var pixel: Vector2 = camera.unproject_position(_aim_of(target))
 	_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	await _shot(shot_name)
 	_card_table.clear_hover()
+
+
+## Test helper: where the pointer goes on a table target (a row card: the part of it that shows).
+func _aim_of(target: Dictionary) -> Vector3:
+	return target.get("aim", target["pos"])
 
 
 func _table_do(command: Dictionary) -> bool:
@@ -931,7 +937,7 @@ func _table_mark(target: Dictionary) -> bool:
 	if target.is_empty():
 		return false
 	var camera: Camera3D = _player.active_camera()
-	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	var pixel: Vector2 = camera.unproject_position(_aim_of(target))
 	var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	if found.is_empty() or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
 		_pick_misses += 1
@@ -1111,6 +1117,128 @@ func _play_storm_round(rules: CardGameRules, me: int, out: Dictionary) -> Packed
 	if problems.is_empty():
 		problems.append("the storm round did not reach its score (phase %d)" % rules.phase)
 	_set_friends_calling(true)
+	return problems
+
+
+## Test (A2-F3): a round in which the local seat names unequal cards on purpose until its row is
+## VERY_LONG_ROW cards long (random play makes rows of up to 19). At the next own turn, with a card in
+## the hand, every own card must be found and outlined by a view ray through the part of it that shows,
+## and the row must stay on the table, clear of the other things. Then the local seat rings and the
+## round is played out.
+func _play_long_row_round(rules: CardGameRules, me: int, out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	_set_friends_calling(false)
+	_card_table.pace = 8.0
+	var misses_before: int = _pick_misses
+	var outline_before: int = _outline_misses
+	var checked: bool = false
+	var scored: bool = false
+	var deadline: int = Time.get_ticks_msec() + 120000
+	while Time.get_ticks_msec() < deadline and problems.is_empty() and not scored:
+		match rules.phase:
+			CardGameRules.Phase.BOXED:
+				_table_do({"cmd": "shuffle"})
+			CardGameRules.Phase.DEAL:
+				_table_do({"cmd": "deal"})
+			CardGameRules.Phase.PEEK:
+				if rules.peeks_left(me) > 0:
+					_table_do({"cmd": "peek", "slot": rules.peeks_left(me) - 1})
+			CardGameRules.Phase.PLAY:
+				if rules.current_seat == me:
+					match rules.step:
+						CardGameRules.Step.CHOOSE:
+							_table_do({"cmd": "call"} if checked and rules.caller == -1 else {"cmd": "draw"})
+						CardGameRules.Step.HOLD_DECK:
+							if rules.row_size(me) >= VERY_LONG_ROW and not checked:
+								checked = true
+								problems.append_array(await _long_row_problems(rules, me, out))
+								_table_do({"cmd": "discard"})
+							elif rules.row_size(me) < VERY_LONG_ROW:
+								# Three wrong cards while the deck has a card left: a penalty card comes too.
+								var with_penalty: bool = rules.row_size(me) + 2 <= VERY_LONG_ROW and rules.deck_count() > 0
+								var unequal: Array = _unequal_set(rules, me, 3 if with_penalty else 2)
+								if unequal.is_empty():
+									unequal = _unequal_set(rules, me, 2)
+								if unequal.is_empty():
+									_table_do({"cmd": "discard"})
+								else:
+									for slot_value: Variant in unequal:
+										if not _table_mark(_markable(me, int(slot_value))):
+											problems.append("very long row: own card %d could not be marked" % int(slot_value))
+									if not _table_do({"cmd": "swap_many", "slots": unequal}):
+										problems.append("very long row: the set %s could not be named (%s)" % [str(unequal), rules.last_error])
+							else:
+								_table_do({"cmd": "discard"})
+						CardGameRules.Step.POWER:
+							_card_table.secondary()
+			CardGameRules.Phase.REVEAL:
+				if not checked:
+					problems.append("very long row: the round ended with the row at %d cards (deck %d)" % [rules.row_size(me), rules.deck_count()])
+				for slot: int in range(rules.row_size(me)):
+					if not rules.is_revealed(me, slot):
+						_table_do({"cmd": "reveal", "slot": slot})
+						break
+			CardGameRules.Phase.SCORE:
+				if not _table_do({"cmd": "write_score"}):
+					problems.append("very long row: the score could not be written")
+				await _seconds(0.6)
+				scored = true
+		await _seconds(0.04)
+	if not scored and problems.is_empty():
+		problems.append("very long row: the round did not reach its score (phase %d)" % rules.phase)
+	if _pick_misses > misses_before:
+		problems.append("very long row: %d clicks did not find the card they aimed at" % (_pick_misses - misses_before))
+	if _outline_misses > outline_before:
+		problems.append("very long row: %d times the hover outline was not on the card under the pointer" % (_outline_misses - outline_before))
+	_set_friends_calling(true)
+	return problems
+
+
+## Test helper for the very long row, at an own turn with a card in the hand (then every own card is a
+## target): rules and table agree, the row stays on the table, and a view ray through the part of each
+## card that shows finds that card. Reports the narrowest part that shows, in pixels of a 1080-line view.
+func _long_row_problems(rules: CardGameRules, me: int, out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	_card_table.pace = 1.0
+	await _seconds(CardTable.MOVE_SEC + 0.3)
+	problems.append_array(_table_matches_rules(rules))
+	problems.append_array(_table_layout_problems("very long row"))
+	var count: int = rules.row_size(me)
+	out["card_very_long_row"] = count
+	var camera: Camera3D = _player.active_camera()
+	var screen: Rect2 = camera.get_viewport().get_visible_rect()
+	var row_step: float = _card_table._row_step(me)
+	var across: Vector3 = _card_table._right_of(_card_table._seats[me]["dir"])
+	var narrowest: float = INF
+	for slot: int in range(count):
+		var target: Dictionary = {}
+		for candidate: Dictionary in _card_table.targets():
+			if String(candidate.get("kind", "")) == "slot" and int(candidate["seat"]) == me and int(candidate["slot"]) == slot:
+				target = candidate
+				break
+		if target.is_empty():
+			problems.append("very long row: own card %d is no target while a card is in the hand" % slot)
+			continue
+		var aim: Vector3 = _aim_of(target)
+		var pixel: Vector2 = camera.unproject_position(aim)
+		if not screen.has_point(pixel):
+			problems.append("very long row: own card %d is off the screen (%s)" % [slot, pixel])
+			continue
+		var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+		if String(found.get("kind", "")) != "slot" or int(found.get("seat", -1)) != me or int(found.get("slot", -1)) != slot:
+			problems.append("very long row: a click on the part of own card %d that shows finds %s %d" \
+					% [slot, found.get("kind", "nothing"), int(found.get("slot", -1))])
+		_check_outline(target, camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+		var shown: float = CardArt.CARD_SIZE.x if slot == count - 1 else minf(row_step, CardArt.CARD_SIZE.x)
+		var half_shown: Vector3 = across * (shown * 0.5)
+		narrowest = minf(narrowest, camera.unproject_position(aim + half_shown).distance_to(camera.unproject_position(aim - half_shown)))
+	out["card_very_long_strip_px"] = snappedf(narrowest * 1080.0 / screen.size.y, 0.1)
+	await _shot("29_very_long_row", true)
+	var middle: Vector3 = (_card_table._slot_pos(me, 0) + _card_table._slot_pos(me, count - 1)) * 0.5
+	await _test_zoom(middle, 3)
+	await _shot("29_very_long_row_zoom")
+	await _test_zoom(middle, -3)
+	_card_table.pace = 8.0
 	return problems
 
 
@@ -1540,7 +1668,7 @@ func _play_cards() -> Dictionary:
 	var own_card: Dictionary = _card_table.target_for({"cmd": "peek", "slot": 0})
 	if not own_card.is_empty():
 		var camera: Camera3D = _player.active_camera()
-		var pixel: Vector2 = camera.unproject_position(own_card["pos"])
+		var pixel: Vector2 = camera.unproject_position(_aim_of(own_card))
 		_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	await _shot("18_cards_dealt", true)
 	_card_table.clear_hover()
@@ -1786,6 +1914,13 @@ func _play_cards() -> Dictionary:
 	if problems.is_empty():
 		problems.append_array(await _play_storm_round(rules, me, out))
 
+	# A third round: the local row grows to VERY_LONG_ROW cards and every card must still be clickable.
+	if not _table_do({"cmd": "collect"}):
+		problems.append("the cards could not be collected")
+	await _seconds(0.8)
+	if problems.is_empty():
+		problems.append_array(await _play_long_row_round(rules, me, out))
+
 	# Collect the cards and put the game back into its box.
 	if not _table_do({"cmd": "collect"}):
 		problems.append("the cards could not be collected")
@@ -1834,7 +1969,7 @@ func _pull_lid(steps: int, share: float, stop_when_open: bool) -> int:
 	if not bool(target.get("drag", false)):
 		return -1
 	var camera: Camera3D = _player.active_camera()
-	var start: Vector2 = camera.unproject_position(target["pos"])
+	var start: Vector2 = camera.unproject_position(_aim_of(target))
 	var end: Vector2 = camera.unproject_position((target["pos"] as Vector3) + Vector3.UP * 0.14)
 	if String(_card_table.pick(camera.project_ray_origin(start), camera.project_ray_normal(start)).get("kind", "")) != "box":
 		_pick_misses += 1
