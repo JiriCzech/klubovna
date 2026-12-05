@@ -160,10 +160,13 @@ Další kolo začíná ten, kdo si v tomhle zapsal nejméně; při shodě ten z 
 Konec hry: jakmile někdo překročí 100. Vyhrává ten, kdo má nejméně bodů celkem; při shodě ten, kdo měl méně v posledním kole.
 Kdo má přesně 100, spadne na 50. Každému jen jednou za hru. Novou hru začíná další po směru hry od toho, kdo začínal poslední kolo."""
 
+## The friends' ways of playing (see `CardGameAI`): careful; a risk-taker who calls with one card unseen
+## and swaps for any gain; forgetful, often taking from the discard pile. Tuned so that at a table of four
+## each wins about a fair share against a steady player with the default profile.
 const NPC_PROFILES: Array[Dictionary] = [
 	{"call_at": 5, "max_unknown": 0, "take_below": 3, "min_gain": 2.0, "forget": 0.05, "patience": 5},
-	{"call_at": 8, "max_unknown": 1, "take_below": 4, "min_gain": 1.0, "forget": 0.15, "patience": 3},
-	{"call_at": 7, "max_unknown": 0, "take_below": 5, "min_gain": 3.0, "forget": 0.30, "patience": 4},
+	{"call_at": 7, "max_unknown": 1, "take_below": 4, "min_gain": 1.0, "forget": 0.15, "patience": 4},
+	{"call_at": 6, "max_unknown": 0, "take_below": 5, "min_gain": 2.0, "forget": 0.20, "patience": 4},
 ]
 
 var rules: CardGameRules = null
