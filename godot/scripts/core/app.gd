@@ -2,8 +2,10 @@ extends Node
 ## Autoload `App`: what lives across scenes. It applies the player's settings, draws the fps counter and
 ## the fade between scenes, and owns the scene changes.
 ##
-## Under a test (`--autotest=`, `--out=`, `--baked=`) it does nothing: tests size their own windows and
-## must not touch the player's settings. `--shots=<dir>` (menu screenshots) keeps the window as started.
+## Under a test (`--autotest=`, `--phone-test=`, `--out=`, `--baked=`) it does nothing: tests size their
+## own windows and must not touch the player's settings. `--shots=<dir>` (menu screenshots) keeps the
+## window as started. Under both, a window that stays minimized ends the run with TEST_FAIL: Godot draws
+## nothing while minimized, so a test waiting for a frame would wait for ever.
 
 signal settings_changed
 
@@ -14,6 +16,8 @@ const CLUBHOUSE_SCENE: String = "res://scenes/game/clubhouse.tscn"
 const UI_BASE: Vector2i = Vector2i(1920, 1080)
 const FADE_SEC: float = 0.28
 const FPS_WINDOW_SEC: float = 0.5
+## A test fails when its window has been minimized this long without a break.
+const MINIMIZED_FAIL_MSEC: int = 10000
 
 var testing: bool = false
 var taking_shots: bool = false
@@ -24,12 +28,14 @@ var _fps: Label = null
 var _changing: bool = false
 var _fps_time: float = 0.0
 var _fps_frames: int = 0
+var _minimized_since_msec: int = -1     # -1: the window is not minimized
+var _minimized_failed: bool = false
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	for arg: String in OS.get_cmdline_user_args():
-		if arg.begins_with("--autotest=") or arg.begins_with("--out=") or arg.begins_with("--baked="):
+		if arg.begins_with("--autotest=") or arg.begins_with("--phone-test=") or arg.begins_with("--out=") or arg.begins_with("--baked="):
 			testing = true
 		elif arg.begins_with("--shots="):
 			taking_shots = true
@@ -48,6 +54,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if testing or taking_shots:
+		_watch_test_window()
 	if not _fps.visible:
 		return
 	_fps_time += delta
@@ -56,6 +64,23 @@ func _process(delta: float) -> void:
 		_fps.text = "%d FPS" % roundi(float(_fps_frames) / _fps_time)
 		_fps_time = 0.0
 		_fps_frames = 0
+
+
+## Ends a test whose window has stayed minimized for MINIMIZED_FAIL_MSEC, with the reason, instead of
+## letting it hang until an outside timeout. Real time, so a test that changes the time scale is timed alike.
+func _watch_test_window() -> void:
+	if _minimized_failed or DisplayServer.get_name() == "headless":
+		return
+	if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED:
+		_minimized_since_msec = -1
+		return
+	var now: int = Time.get_ticks_msec()
+	if _minimized_since_msec < 0:
+		_minimized_since_msec = now
+	elif now - _minimized_since_msec >= MINIMIZED_FAIL_MSEC:
+		_minimized_failed = true
+		print("TEST_FAIL the window was minimized for %.0f s: Godot draws nothing while minimized, so the test cannot go on. Run it again and leave its window open (other windows may cover it)." % (MINIMIZED_FAIL_MSEC / 1000.0))
+		get_tree().quit(1)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
