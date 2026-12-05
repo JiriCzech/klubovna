@@ -546,6 +546,23 @@ func _test_failed_set_penalty() -> void:
 	rules.request(0, {"cmd": "swap_many", "slots": [0, 1, 2]})
 	_check(watcher.known_row_size(0) == 6 and watcher.believed(0, 0) == 0 and watcher.believed(0, 5) == CardDeck.NO_CARD,
 			"a watching NPC follows the longer row")
+	# The last card of the deck in hand: a failed set of three brings no penalty card, as there is none
+	# left, and the round ends after this turn (A1 F6).
+	rules = _new_game(2)
+	_play_to_turns(rules)
+	_set_hands(rules, [[0, 1, 2, 3], [4, 5, 6, 7]])
+	rules._deck[rules._deck.size() - 1] = _move_card_to_top(rules, 8)       # a 9, the only card left
+	rules._discard = rules._deck.slice(0, rules._deck.size() - 1)
+	rules._deck = rules._deck.slice(rules._deck.size() - 1)
+	rules.request(0, {"cmd": "draw"})
+	_public.clear()
+	_check(rules.deck_count() == 0 and rules.request(0, {"cmd": "swap_many", "slots": [0, 1, 2]}),
+			"three unequal cards may be named with the last card of the deck")
+	failed = _events_of("set_failed")
+	_check(failed.size() == 1 and not bool(failed[0]["penalty"]) and _row(rules, 0) == [0, 1, 2, 3, 8],
+			"with the deck empty a failed set of three brings no penalty card (row %s)" % str(_row(rules, 0)))
+	_check(rules.phase == CardGameRules.Phase.REVEAL and rules.deck_ran_out and _all_cards_once(rules),
+			"the round ends after the failed set that came with the last card of the deck")
 
 
 ## Exactly two 12s and two 13s: nothing for that seat, 50 for everybody else, whoever called.
@@ -632,6 +649,19 @@ func _test_starter_and_totals() -> void:
 	rules._dropped.fill(1)
 	rules.request(0, {"cmd": "shuffle"})
 	_check(rules.totals == PackedInt32Array([0, 0]), "a new game starts from nothing")
+
+	# Equal totals and equal scores in the last round: both win (A1 F7, the user: "Ano, oba").
+	rules = _new_game(3)
+	_play_to_turns(rules)
+	_set_hands(rules, [[4, 5, 6, 7], [17, 18, 19, 20], [9, 10, 11, 12]])     # 26, 26, 46; seat 2 calls and pays 10
+	rules.totals = PackedInt32Array([10, 10, 90])
+	_play_round_with_call(rules, 2)
+	_public.clear()
+	rules.request(0, {"cmd": "write_score"})
+	var over: Array[Dictionary] = _events_of("game_over")
+	_check(rules.totals == PackedInt32Array([36, 36, 146]) and rules.phase == CardGameRules.Phase.GAME_OVER
+			and rules.winners == PackedInt32Array([0, 1]) and over.size() == 1 and over[0]["winners"] == PackedInt32Array([0, 1]),
+			"equal totals and equal last rounds: both win (totals %s, winners %s)" % [str(rules.totals), str(rules.winners)])
 
 
 func _test_all_face_up_at_reveal() -> void:
