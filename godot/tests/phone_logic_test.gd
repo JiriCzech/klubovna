@@ -21,6 +21,7 @@ func _init() -> void:
 	_test_messages_flow()
 	_test_messages_bad_content()
 	_test_feed()
+	_test_feed_bad_entries()
 	if _failures.is_empty():
 		print("PHONE_LOGIC_OK %d checks" % _checks)
 	else:
@@ -285,3 +286,42 @@ func _test_feed() -> void:
 	for case: Array in [[0, "0"], [999, "999"], [1000, "1 tis."], [1234, "1,2 tis."], [12999, "12 tis."], [999999, "999 tis."],
 			[1000000, "1 mil."], [2550000, "2,5 mil."], [31000000, "31 mil."]]:
 		_check(BrainrotFeed.short_count(int(case[0])) == String(case[1]), "%d likes show as '%s' (got '%s')" % [case[0], case[1], BrainrotFeed.short_count(int(case[0]))])
+
+
+## A feed the user filled by hand: entries with a missing clip, a format Godot cannot play or no object
+## are left out and reported; the good entry stays. Written to a folder of its own under user://.
+func _test_feed_bad_entries() -> void:
+	var folder: String = "user://phone_logic_test_feed"
+	DirAccess.make_dir_recursive_absolute(folder)
+	for file_name: String in ["good.ogv", "clip.mp4"]:      # only their names and existence matter to the feed
+		_write(folder.path_join(file_name), "not a real video")
+	var entries: Array = [
+		{"file": "good.ogv", "title": "Dobrý klip", "channel": "test_kanal", "likes": -5},
+		{"file": "gone.ogv", "title": "Chybí", "channel": "test_kanal", "likes": 10},
+		{"file": "clip.mp4", "title": "Jiný formát", "channel": "test_kanal", "likes": 10},
+		"not an object",
+	]
+	var feed_path: String = folder.path_join("feed.json")
+	_write(feed_path, JSON.stringify({"clips": entries}))
+	var feed: BrainrotFeed = BrainrotFeed.new()
+	var problems: PackedStringArray = feed.load_feed(feed_path)
+	var said: String = "; ".join(problems)
+	_check(problems.size() == 3, "three bad entries are reported (%d: %s)" % [problems.size(), said])
+	_check(said.contains("gone.ogv is missing"), "a missing clip is named (%s)" % said)
+	_check(said.contains("clip.mp4 is not an .ogv file"), "a clip in another format is named (%s)" % said)
+	_check(said.contains("not an object"), "an entry that is not an object is reported (%s)" % said)
+	_check(feed.clips.size() == 1 and String(feed.current().get("path", "")).ends_with("good.ogv"), "only the good entry stays (%d clips)" % feed.clips.size())
+	_check(feed.clips.size() == 1 and int(feed.current()["likes"]) == 0, "negative likes become 0")
+	_write(feed_path, "[1, 2]")
+	var wrong_shape: PackedStringArray = feed.load_feed(feed_path)
+	_check(wrong_shape.size() == 1 and wrong_shape[0].contains("is not {") and feed.is_empty(), "a feed that is not {\"clips\": [...]} is reported and empty (%s)" % "; ".join(wrong_shape))
+	for file_name: String in ["good.ogv", "clip.mp4", "feed.json"]:
+		DirAccess.remove_absolute(folder.path_join(file_name))
+	DirAccess.remove_absolute(folder)
+
+
+## Writes a text file and closes it at once, so the next read sees all of it.
+func _write(path: String, text: String) -> void:
+	var out: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	out.store_string(text)
+	out.close()
