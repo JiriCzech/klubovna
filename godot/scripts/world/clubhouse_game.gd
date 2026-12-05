@@ -68,6 +68,8 @@ var _zoom_aim: Vector3 = Vector3.ZERO                   # ... and where it is ai
 var _zoom_goal: float = 0.0                             # where the mouse wheel has set the zoom
 var _zoom_aim_goal: Vector3 = Vector3.ZERO
 var _pick_misses: int = 0
+var _outline_misses: int = 0        # the hover outline was not on the thing the pointer is on (`_check_outline`)
+var _outline_checks: int = 0
 ## Autotest only: lets real input events through and counts the mouse events that arrive.
 var _probe_input: bool = false
 var _probe_events: int = 0
@@ -277,7 +279,7 @@ func _build_hud() -> void:
 	add_child(_prompt)
 
 	_hint = _make_label(15)
-	_hint.text = "WASD chůze · Shift běh · V pohled · Esc nabídka"
+	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Esc nabídka"
 	_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -399,6 +401,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		elif key == KEY_E:
 			_act(_player, VERB_INTERACT)
+		elif key == KEY_SPACE:
+			_player.jump()
 		elif key == KEY_V:
 			_player.set_first_person(not _player.is_first_person())
 		return
@@ -926,7 +930,35 @@ func _table_use(target: Dictionary) -> bool:
 	if found.is_empty() or String(found["kind"]) != String(target["kind"]) \
 			or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
 		_pick_misses += 1
+	_check_outline(target, camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	return _card_table.activate(target)
+
+
+## Test helper: the pointer on `target` (view ray in) puts the hover outline exactly on the nodes the
+## target stands for; counts `_outline_misses` otherwise. The hover is cleared again, so the pictures
+## stay as they were.
+func _check_outline(target: Dictionary, origin: Vector3, direction: Vector3) -> void:
+	_outline_checks += 1
+	_card_table.hover_ray(origin, direction)
+	var expected: Array[Node3D] = _card_table.nodes_of(target)
+	if expected.is_empty() or _card_table.hover_outlined() != expected:
+		_outline_misses += 1
+		if _outline_misses <= 3:
+			print("OUTLINE_MISS kind %s seat %d slot %d" % [target.get("kind", ""), int(target.get("seat", -1)), int(target.get("slot", -1))])
+	_card_table.clear_hover()
+
+
+## Test helper: a picture with the pointer on `target` (its hover outline), then the hover goes away.
+func _hover_shot(target: Dictionary, shot_name: String) -> void:
+	if target.is_empty():
+		_outline_misses += 1
+		print("OUTLINE_MISS no target for %s" % shot_name)
+		return
+	var camera: Camera3D = _player.active_camera()
+	var pixel: Vector2 = camera.unproject_position(target["pos"])
+	_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+	await _shot(shot_name)
+	_card_table.clear_hover()
 
 
 func _table_do(command: Dictionary) -> bool:
@@ -942,6 +974,7 @@ func _table_mark(target: Dictionary) -> bool:
 	var found: Dictionary = _card_table.pick(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	if found.is_empty() or int(found.get("seat", -1)) != int(target.get("seat", -1)) or int(found.get("slot", -1)) != int(target.get("slot", -1)):
 		_pick_misses += 1
+	_check_outline(target, camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
 	return _card_table.secondary(target)
 
 
@@ -1416,6 +1449,7 @@ func _stray_cards() -> PackedStringArray:
 func _play_cards() -> Dictionary:
 	var problems: PackedStringArray = PackedStringArray()
 	var out: Dictionary = {"problems": problems}
+	await _hover_shot(_card_table.target_of_kind("box"), "h_hover_lid")
 	# The lid: a short pull lets it stick and slide back, a long one pulls it off and opens the game.
 	if await _pull_lid(6, 0.25, false) < 0:
 		problems.append("the lid could not be taken hold of")
@@ -1465,6 +1499,8 @@ func _play_cards() -> Dictionary:
 	await _shot("17_game_laid_out", true)
 	if _card_table._deck_travel < 1.0 or not _card_table._bell.visible:
 		problems.append("the deck did not come out of the box")
+	await _hover_shot(_card_table.target_of_kind("box"), "h_hover_parked_box")
+	await _hover_shot(_card_table.target_of_kind("deck"), "h_hover_deck")
 	var parked: Dictionary = _parked_box()
 	if not parked.is_empty():
 		var reach: float = 0.0
@@ -1639,9 +1675,13 @@ func _play_cards() -> Dictionary:
 							if named.is_empty() or int(named[0]) != int(slot_value):
 								problems.append("a click on marked own card %d puts the new card on card %s" \
 										% [int(slot_value), str(named[0]) if not named.is_empty() else "none"])
+						if _card_table._mark_line.shown_nodes().size() != (command["slots"] as Array).size():
+							problems.append("%d cards are marked but %d are outlined" \
+									% [(command["slots"] as Array).size(), _card_table._mark_line.shown_nodes().size()])
 						if first_set:
 							await _seconds(0.3)
 							await _shot("25_cards_marked", true)
+							await _hover_shot(_markable(me, int((command["slots"] as Array)[0])), "h_marks_and_hover")
 					var done: bool = _card_table.secondary() if cmd == "skip_power" else _table_do(command)
 					if not done:
 						problems.append("the local seat could not play %s (%s)" % [JSON.stringify(command), rules.last_error])
@@ -1728,6 +1768,9 @@ func _play_cards() -> Dictionary:
 		problems.append("%d commands of the friends were refused by the rules" % _card_table.npc_refusals)
 	if _pick_misses > 0:
 		problems.append("%d things on the table were not found by a view ray through them" % _pick_misses)
+	out["outline_checks"] = _outline_checks
+	if _outline_misses > 0:
+		problems.append("%d times the hover outline was not on the thing under the pointer" % _outline_misses)
 
 	# A second game of one round: the hand of two 12s and two 13s, and a total of exactly 100.
 	if not _table_do({"cmd": "collect"}):
@@ -1900,6 +1943,32 @@ func _run_autotest() -> void:
 	_player.set_first_person(false)
 	await _physics_frames(6)
 	await _shot("03_third_person")
+	# 3b. A small jump: about 40 cm up, no second jump in the air, back on the floor.
+	var floor_y: float = _player.global_position.y
+	if not _player.jump():
+		problems.append("the player could not jump from the floor")
+	var peak: float = 0.0
+	var jumped_in_air: bool = false
+	var jump_shot: bool = false
+	for _step: int in range(120):
+		await get_tree().physics_frame
+		var height: float = _player.global_position.y - floor_y
+		if height > 0.1 and _player.jump():
+			jumped_in_air = true
+		if height > peak:
+			peak = height
+		elif not jump_shot and peak > 0.2:
+			jump_shot = true
+			await _shot("03b_jump_third_person")
+		if peak > 0.2 and _player.is_on_floor() and height < 0.01:
+			break
+	report["jump_peak_m"] = snappedf(peak, 0.01)
+	if peak < 0.35 or peak > 0.45:
+		problems.append("the jump went %.2f m high (0.35 to 0.45)" % peak)
+	if jumped_in_air:
+		problems.append("the player could jump again in the air")
+	if not _player.is_on_floor() or absf(_player.global_position.y - floor_y) > 0.02:
+		problems.append("the player did not land after the jump (%.3f m above the floor)" % (_player.global_position.y - floor_y))
 	_player.set_first_person(true)
 
 	# 4. Take a log, put it into the stove, light the stove.
@@ -2016,6 +2085,8 @@ func _run_autotest() -> void:
 	if hands < 0.006 or hands > 0.04:
 		problems.append("seated hands are %.3f m above the table" % hands)
 	await _shot("14_seated_first_person", true)
+	if _player.jump():
+		problems.append("the seated player could jump")
 	_player.set_first_person(false)
 	await _physics_frames(6)
 	await _shot("15_seated_third_person")
@@ -2039,6 +2110,8 @@ func _run_autotest() -> void:
 	else:
 		await _seconds(0.8)
 		await _shot("16_focus_on_table", true)
+		if _player.jump():
+			problems.append("the player could jump while looking at the table")
 		if cards != null:
 			# The closed box up close: its look comes from the card edition (`CardBox`).
 			var rest_view: Transform3D = _player.active_camera().global_transform

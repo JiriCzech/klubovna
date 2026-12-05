@@ -14,6 +14,8 @@ const WALK_SPEED: float = 2.2
 const RUN_SPEED: float = 3.6
 const ACCELERATION: float = 16.0
 const GRAVITY: float = 9.8
+## Upward speed at the take-off of a jump: about 0.40 m high (v² / 2g).
+const JUMP_SPEED: float = 2.8
 ## How far the hands reach from the eyes.
 const REACH: float = 2.3
 const BODY_RADIUS: float = 0.26
@@ -58,6 +60,7 @@ var _eye_height: float = 1.45
 var _hips_height: float = 0.85
 var _return_transform: Transform3D = Transform3D.IDENTITY
 var _aim_exclude: Array[RID] = []
+var _jump_wanted: bool = false
 
 
 func _ready() -> void:
@@ -135,7 +138,12 @@ func _physics_process(delta: float) -> void:
 	wish.y = 0.0
 	wish = wish.limit_length(1.0) * (RUN_SPEED if _running else WALK_SPEED)
 	var horizontal: Vector3 = Vector3(velocity.x, 0.0, velocity.z).move_toward(wish, ACCELERATION * delta)
-	velocity = Vector3(horizontal.x, 0.0 if is_on_floor() else velocity.y - GRAVITY * delta, horizontal.z)
+	var vertical: float = 0.0 if is_on_floor() else velocity.y - GRAVITY * delta
+	if _jump_wanted:
+		_jump_wanted = false
+		if is_on_floor():
+			vertical = JUMP_SPEED
+	velocity = Vector3(horizontal.x, vertical, horizontal.z)
 	move_and_slide()
 	var speed: float = Vector3(velocity.x, 0.0, velocity.z).length()
 	if speed > 0.25:
@@ -151,6 +159,15 @@ func _physics_process(delta: float) -> void:
 func set_move(direction: Vector2, running: bool = false) -> void:
 	_move = direction.limit_length(1.0)
 	_running = running
+
+
+## Jumping intent: a small hop at the next physics step. Only on foot, standing on the floor and not
+## looking at a focus view; returns whether the jump will happen.
+func jump() -> bool:
+	if mode != Mode.ROAM or _focused or not is_on_floor():
+		return false
+	_jump_wanted = true
+	return true
 
 
 ## Turn the view by these angles (radians): positive yaw turns left, positive pitch looks up.

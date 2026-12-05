@@ -64,8 +64,11 @@ const BOX_REACH: float = 0.72           # the box counts as "on the table" withi
 const INK: Color = Color(0.13, 0.16, 0.20)
 const PAPER: Color = Color(0.66, 0.635, 0.575)      # score pad and rules sheet (dimmed: the lamp hangs right above them)
 const WINNER: Color = Color(0.76, 0.15, 0.13)
-const HILITE: Color = Color(1.0, 0.78, 0.25)
-const SELECTED: Color = Color(0.45, 0.85, 1.0)
+## Outline colours as they enter the tone mapper (above 1 = brighter than white paper under the lamp).
+const HILITE: Color = Color(1.5, 1.1, 0.45)             # thin outline of what the pointer is on
+const SELECTED: Color = Color(0.35, 0.95, 1.7)          # ... and of the marked or selected cards
+const HILITE_PX: float = 2.0            # line width in pixels of a 1080 px high picture
+const SELECTED_PX: float = 2.4
 
 const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých karet.
 
@@ -129,8 +132,8 @@ var _pad: Node3D = null
 var _pad_labels: Node3D = null
 var _pencil: Node3D = null
 var _sheet: Node3D = null
-var _frame: MeshInstance3D = null
-var _select_frame: MeshInstance3D = null
+var _hover_line: ThingOutline = null      # outline of the target under the pointer
+var _mark_line: ThingOutline = null       # outline of the marked cards and of the card selected for a swap
 var _gaze: Node3D = null
 var _box: PropBody = null
 var _box_look: CardBox = null               # the box's look from the edition, a child of `_box`
@@ -146,7 +149,6 @@ var _hover: Dictionary = {}
 var _selected_slot: int = -1
 var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
 var _dropped: PackedInt32Array = PackedInt32Array()     # seats whose total just dropped from 100 to 50
-var _mark_frames: Array[MeshInstance3D] = []    # frame 0 is `_select_frame`; more are made when needed
 var _npc_cooldown: float = 0.0
 var _moods: Dictionary[int, float] = {}     # seat -> seconds until the face relaxes
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -167,9 +169,8 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	_discard_stack = _make_pile()
 	_deck_top = _new_card(CardArt.BLANK)
 	_discard_top = _new_card(CardArt.BLANK)
-	_frame = _make_frame(HILITE)
-	_select_frame = _make_frame(SELECTED)
-	_mark_frames = [_select_frame]
+	_hover_line = ThingOutline.new(HILITE, HILITE_PX, RoomLook.EXPOSURE, -1)
+	_mark_line = ThingOutline.new(SELECTED, SELECTED_PX, RoomLook.EXPOSURE)
 	_gaze = Node3D.new()
 	_gaze.name = "Gaze"
 	add_child(_gaze)
@@ -601,7 +602,7 @@ func close() -> void:
 	_clear_cards()
 	_show_pieces(false)
 	_hover = {}
-	_frame.visible = false
+	_hover_line.clear()
 	_clear_marks()
 	if _deck_tween != null and _deck_tween.is_valid():
 		_deck_tween.kill()
@@ -787,9 +788,39 @@ func clear_hover() -> void:
 
 func _set_hover(target: Dictionary) -> void:
 	_hover = target
-	_frame.visible = not target.is_empty()
-	if not target.is_empty():
-		_place_frame(_frame, target)
+	_hover_line.show_on(nodes_of(target))
+
+
+## The nodes a target stands for (what its outline goes around); none for an empty target.
+func nodes_of(target: Dictionary) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	match String(target.get("kind", "")):
+		"slot":
+			var seat: int = int(target["seat"])
+			var slot: int = int(target["slot"])
+			if seat < _cards.size() and slot < (_cards[seat] as Array).size() and _cards[seat][slot] != null:
+				out.append(_cards[seat][slot])
+		"deck":
+			out.append_array([_deck_stack, _deck_top])
+		"discard":
+			out.append_array([_discard_stack, _discard_top])
+		"box":
+			if _box_look != null:
+				out.append(_box_look)
+			elif _box != null and is_instance_valid(_box):
+				out.append(_box)
+		"pad":
+			out.append(_pad)
+		"sheet":
+			out.append(_sheet)
+		"bell":
+			out.append(_bell)
+	return out
+
+
+## What the outline under the pointer goes around now (for tests).
+func hover_outlined() -> Array[Node3D]:
+	return _hover_line.shown_nodes()
 
 
 ## The first usable target that carries this rules command (for tests and for a held button).
@@ -837,8 +868,7 @@ func activate(target: Dictionary) -> bool:
 				rules_sheet_requested.emit()
 			"select":
 				_selected_slot = int(target["slot"])
-				_place_frame(_select_frame, target)
-				_select_frame.visible = true
+				_show_marks()
 		return true
 	if rules == null or local_seat < 0:
 		return false
@@ -868,7 +898,7 @@ func secondary(target: Dictionary = {}) -> bool:
 		return true
 	if _selected_slot != -1:
 		_selected_slot = -1
-		_select_frame.visible = false
+		_show_marks()
 		return true
 	if rules.phase == CardGameRules.Phase.PLAY and rules.current_seat == local_seat and rules.step == CardGameRules.Step.POWER:
 		return rules.request(local_seat, {"cmd": "skip_power"})
@@ -1383,19 +1413,18 @@ func _relayout_row(seat: int, delay: float) -> void:
 func _clear_marks() -> void:
 	_marked.clear()
 	_selected_slot = -1
-	for frame: MeshInstance3D in _mark_frames:
-		frame.visible = false
+	_mark_line.clear()
 
 
-## One selection frame around every marked own card.
+## The selection outline around every marked own card and the own card selected for a swap.
 func _show_marks() -> void:
-	while _mark_frames.size() < _marked.size():
-		_mark_frames.append(_make_frame(SELECTED))
-	for index: int in range(_mark_frames.size()):
-		var frame: MeshInstance3D = _mark_frames[index]
-		frame.visible = index < _marked.size()
-		if frame.visible:
-			_place_frame(frame, _slot_target(local_seat, int(_marked[index]), "", {}))
+	var cards: Array[Node3D] = []
+	var slots: Array = _marked.duplicate()
+	if _selected_slot != -1 and not slots.has(_selected_slot):
+		slots.append(_selected_slot)
+	for slot: Variant in slots:
+		cards.append_array(nodes_of({"kind": "slot", "seat": local_seat, "slot": int(slot)}))
+	_mark_line.show_on(cards)
 
 
 ## Where a seat holds the card it drew: in its right hand. A seat without a body holds it in the air.
@@ -1594,8 +1623,8 @@ func _clear_cards() -> void:
 func _show_pieces(shown: bool) -> void:
 	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _pencil, _sheet]:
 		piece.visible = shown
-	_frame.visible = false
-	_select_frame.visible = false
+	_hover_line.clear()
+	_mark_line.clear()
 
 
 ## The pieces that do not come out of the box: they wait while the deck is still in it.
@@ -1639,45 +1668,6 @@ func _make_piece(mesh: Mesh, color: Color, roughness: float, parent: Node3D, at:
 	(parent if parent != null else self as Node3D).add_child(piece)
 	piece.position = at
 	return piece
-
-
-## A glowing rim that lies around the thing the view points at.
-func _make_frame(color: Color) -> MeshInstance3D:
-	var mesh: ArrayMesh = ArrayMesh.new()
-	var vertices: PackedVector3Array = PackedVector3Array()
-	var indices: PackedInt32Array = PackedInt32Array()
-	# Unit rim: outer square 1 x 1, inner 0.86 x 0.86; scaled to the target.
-	var outer: Array[Vector2] = [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]
-	for corner: Vector2 in outer:
-		vertices.append(Vector3(corner.x, 0.0, corner.y))
-		vertices.append(Vector3(corner.x * 0.86, 0.0, corner.y * 0.86))
-	for side: int in range(4):
-		var a: int = side * 2
-		var b: int = ((side + 1) % 4) * 2
-		indices.append_array([a, b, b + 1, a, b + 1, a + 1])
-	var arrays: Array = []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = vertices
-	arrays[Mesh.ARRAY_INDEX] = indices
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = color
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var frame: MeshInstance3D = MeshInstance3D.new()
-	frame.mesh = mesh
-	frame.material_override = material
-	frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	frame.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
-	frame.visible = false
-	add_child(frame)
-	return frame
-
-
-func _place_frame(frame: MeshInstance3D, target: Dictionary) -> void:
-	var half: Vector2 = target["half"]
-	var pos: Vector3 = (target["pos"] as Vector3) + Vector3.UP * 0.0006
-	frame.global_transform = _flat(pos, target["toward"], true).scaled_local(Vector3(half.x * 2.0 + 0.014, 1.0, half.y * 2.0 + 0.014))
 
 
 func _build_bell() -> void:
