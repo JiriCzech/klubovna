@@ -564,7 +564,7 @@ func _focus_prompt() -> String:
 		if hovered.has("alt_text"):
 			parts.append("[PTM] %s" % hovered["alt_text"])
 	if _card_table.can_skip():
-		parts.append("[PTM] Nevyužít sílu")
+		parts.append("[PTM] Nepoužít sílu")
 	parts.append("[Kolečko] Přiblížit")
 	parts.append("[F] Zpět")
 	return "    ".join(parts)

@@ -135,7 +135,7 @@ const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet sv
 
 Karty: 52 kusů. Každá platí číslo, které na ní je. Čísla 1 až 12 jsou čtyřikrát, 13 dvakrát a duha (0) dvakrát.
 
-Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je. Vrchní karta balíčku se otočí a začne odhoz.
+Začátek: každý dostane čtyři karty, jednou se podívá na dvě z nich a zapamatuje si je. Vrchní karta balíčku se otočí a začne odhoz. Začíná ten, kdo otevřel krabičku.
 
 Tah, vyber jedno:
   •  Lízni z balíčku. Kartu vyměň za jednu svou (leží pak lícem dolů), nebo ji odhoď.
@@ -144,21 +144,21 @@ Tah, vyber jedno:
 
 Víc za jednu: kartu z ruky můžeš dát i za dvě nebo víc svých karet. Všechny se otočí.
   •  Jsou stejné (třeba dvě sedmičky): jdou do odhozu, tvoje řada se zkrátí.
-  •  Nejsou stejné: zůstanou ležet lícem nahoru a karta z ruky se přidá na konec řady. Za tři a víc špatných karet dostaneš navíc trestnou kartu z balíčku, naslepo.
+  •  Nejsou stejné: zůstanou ležet lícem nahoru a karta z ruky se přidá na konec řady (z balíčku lícem dolů, z odhozu lícem nahoru). Když nevyjde výměna tří a víc karet, dostaneš navíc trestnou kartu z balíčku, naslepo.
 
 Síla karty platí, jen když ji lízneš a hned odhodíš:
   •  7 a 8, KUK: podívej se na jednu svou kartu, která leží lícem dolů.
   •  9 a 10, ŠPEH: podívej se na jednu cizí kartu, která leží lícem dolů.
   •  11 a 12, VÝMĚNA: vyměň naslepo jednu svou kartu za cizí.
 
-Konec kola: jeden tah po zazvonění, nebo hned po tahu, ve kterém došel balíček.
+Konec kola: když po zazvonění odehrají ostatní svůj poslední tah, nebo hned po tahu, ve kterém došel balíček.
   •  Kdo zvonil a má nejnižší součet (i společně s někým), píše si 0.
   •  Kdo zvonil a někdo má méně, píše si svůj součet a 10 navíc.
-  •  Bouřka: kdo má na konci kola přesně dvě 12 a dvě 13, píše si 0 a všichni ostatní 50.
-Další kolo začíná ten, kdo si v tomhle zapsal nejméně.
+  •  Bouřka: kdo má na konci kola jen dvě 12 a dvě 13, píše si 0 a všichni ostatní 50, i ten, kdo zvonil.
+Další kolo začíná ten, kdo si v tomhle zapsal nejméně; při shodě ten z nich, kdo je po směru hry první.
 
-Konec hry: jakmile někdo překročí 100. Vyhrává nejnižší součet; při shodě ten, kdo měl méně v posledním kole.
-Kdo má přesně 100, spadne na 50. Jen jednou za hru."""
+Konec hry: jakmile někdo překročí 100. Vyhrává ten, kdo má nejméně bodů celkem; při shodě ten, kdo měl méně v posledním kole.
+Kdo má přesně 100, spadne na 50. Každému jen jednou za hru. Novou hru začíná další po směru hry od toho, kdo začínal poslední kolo."""
 
 const NPC_PROFILES: Array[Dictionary] = [
 	{"call_at": 5, "max_unknown": 0, "take_below": 3, "min_gain": 2.0, "forget": 0.05, "patience": 5},
@@ -1159,13 +1159,13 @@ func status_text() -> String:
 	if rules == null:
 		if _dragging:
 			return "Táhni víko nahoru"
-		return "Karty čekají v krabičce. Sundej víko" if box_on_table() else "Na stole chybí karty"
+		return "Karty čekají v krabičce. Sundej víko" if box_on_table() else "Na stole chybí krabička s kartami"
 	var me: int = local_seat
 	match rules.phase:
 		CardGameRules.Phase.BOXED:
-			return "Vyndej karty z krabičky" if _deck_travel < 1.0 else "Zamíchej balíček"
+			return "Vyndej hru z krabičky" if _deck_travel < 1.0 else "Zamíchej balíček"
 		CardGameRules.Phase.DEAL:
-			return "Rozdej karty (drž tlačítko na balíčku)"
+			return "Rozdej karty (podrž [LTM] na balíčku)"
 		CardGameRules.Phase.PEEK:
 			return "Podívej se na dvě své karty" if me >= 0 and rules.peeks_left(me) > 0 else "Ostatní si prohlížejí karty"
 		CardGameRules.Phase.PLAY:
@@ -1183,9 +1183,9 @@ func status_text() -> String:
 						return "Označené karty: %d" % _marked.size()
 					match _held_power():
 						CardDeck.Power.PEEK_OWN:
-							return "KUK: odhoď ji a mrkneš na svou kartu"
+							return "KUK: odhoď ji a podíváš se na svou kartu"
 						CardDeck.Power.PEEK_OTHER:
-							return "ŠPEH: odhoď ji a mrkneš na cizí kartu"
+							return "ŠPEH: odhoď ji a podíváš se na cizí kartu"
 						CardDeck.Power.SWAP:
 							return "VÝMĚNA: odhoď ji a vyměníš svou kartu za cizí"
 					if rules.step == CardGameRules.Step.HOLD_DECK:
@@ -1194,9 +1194,9 @@ func status_text() -> String:
 				CardGameRules.Step.POWER:
 					match rules.pending_power:
 						CardDeck.Power.PEEK_OWN:
-							return "KUK: mrkni na jednu svou kartu"
+							return "KUK: podívej se na jednu svou kartu"
 						CardDeck.Power.PEEK_OTHER:
-							return "ŠPEH: mrkni na cizí kartu"
+							return "ŠPEH: podívej se na cizí kartu"
 						CardDeck.Power.SWAP:
 							return "VÝMĚNA: vyměň svou kartu za cizí"
 		CardGameRules.Phase.REVEAL:
@@ -1212,13 +1212,13 @@ func status_text() -> String:
 				var lucky_names: PackedStringArray = PackedStringArray()
 				for lucky: int in _dropped:
 					lucky_names.append(seat_name(lucky))
-				return "Přesně 100: %s padá na 50. Seber karty na další kolo" % " a ".join(lucky_names)
+				return "Přesně 100: %s %s na 50. Seber karty na další kolo" % [" a ".join(lucky_names), "padá" if lucky_names.size() == 1 else "padají"]
 			return "Seber karty na další kolo"
 		CardGameRules.Phase.GAME_OVER:
 			var names: PackedStringArray = PackedStringArray()
 			for winner: int in rules.winners:
 				names.append(seat_name(winner))
-			return "Vyhrává %s. Seber karty na novou hru" % " a ".join(names)
+			return "%s %s. Seber karty na novou hru" % ["Vyhrává" if names.size() == 1 else "Vyhrávají", " a ".join(names)]
 	return ""
 
 
@@ -2291,7 +2291,7 @@ func _update_pad() -> void:
 	for seat: int in range(count):
 		var x: float = (float(seat) - float(count - 1) * 0.5) * column_step
 		var won: bool = rules.winners.has(seat)
-		var name_text: String = seat_name(seat).left(5)
+		var name_text: String = seat_name(seat).left(8)
 		_text(_pad_labels, name_text, Vector3(x, y, -0.072), _fit_font(name_text, room, 24), WINNER if won else PENCIL)
 		for row: int in range(rows.size()):
 			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.046 + float(row) * 0.020), _fit_font(str(rows[row][seat]), room, 36), PENCIL)
