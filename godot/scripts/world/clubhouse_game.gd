@@ -1545,6 +1545,20 @@ func _play_cards() -> Dictionary:
 	await _shot("18_cards_dealt", true)
 	_card_table.clear_hover()
 	problems.append_array(_table_layout_problems("four cards each"))
+	# Play goes clockwise seen from above (A1 F10): the seat after the local one sits on the local
+	# player's left, the seat before on the right, both by the seats' places and on the screen.
+	var next_seat: Dictionary = _card_table._seats[(me + 1) % rules.seat_count]
+	var last_seat: Dictionary = _card_table._seats[(me + rules.seat_count - 1) % rules.seat_count]
+	var left: Vector3 = Vector3.UP.cross(-(_card_table._seats[me]["dir"] as Vector3))
+	var order_camera: Camera3D = _player.active_camera()
+	var next_x: float = order_camera.unproject_position(next_seat["eye"]).x
+	var last_x: float = order_camera.unproject_position(last_seat["eye"]).x
+	var middle_x: float = order_camera.get_viewport().get_visible_rect().size.x * 0.5
+	out["card_next_seat_left"] = snappedf((next_seat["dir"] as Vector3).dot(left), 0.01)
+	if (next_seat["dir"] as Vector3).dot(left) < 0.1 or (last_seat["dir"] as Vector3).dot(left) > -0.1 \
+			or next_x > middle_x or last_x < middle_x:
+		problems.append("play does not go clockwise: next seat %.2f to the left, at x %.0f; last seat %.2f, at x %.0f" \
+				% [(next_seat["dir"] as Vector3).dot(left), next_x, (last_seat["dir"] as Vector3).dot(left), last_x])
 
 	# The two looks at own cards, one right after the other: each card shows the face the rules told
 	# this seat and nobody else's, and the two stand side by side before the eyes.
