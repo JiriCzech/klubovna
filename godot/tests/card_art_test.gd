@@ -43,25 +43,26 @@ func _test_atlas(edition: CardEdition) -> void:
 	_check(atlas.get_width() % CardArt.COLUMNS == 0 and atlas.get_height() % CardArt.ROWS == 0, "the atlas divides into 8 x 7 cells")
 	@warning_ignore("integer_division")
 	var cell: Vector2i = Vector2i(atlas.get_width() / CardArt.COLUMNS, atlas.get_height() / CardArt.ROWS)
-	var prints: Array[PackedByteArray] = []
+	var printed: Array[PackedByteArray] = []
 	for index: int in range(CardArt.COLUMNS * CardArt.ROWS):
 		@warning_ignore("integer_division")
 		var region: Rect2i = Rect2i(Vector2i(index % CardArt.COLUMNS, index / CardArt.COLUMNS) * cell, cell)
 		var piece: Image = atlas.get_region(region)
 		piece.resize(40, 56, Image.INTERPOLATE_BILINEAR)
 		piece.convert(Image.FORMAT_RGB8)
-		prints.append(piece.get_data())
+		printed.append(piece.get_data())
 	for card: int in range(CardDeck.ID_COUNT):
-		_check(_difference(prints[card], prints[CardArt.BLANK]) > 2.0, "face %d is not the blank face" % card)
-		_check(_difference(prints[card], prints[CardArt.BACK]) > 2.0, "face %d is not the back" % card)
+		_check(_difference(printed[card], printed[CardArt.BLANK]) > 2.0, "face %d is not the blank face" % card)
+		_check(_difference(printed[card], printed[CardArt.BACK]) > 2.0, "face %d is not the back" % card)
 		for other: int in range(card):
 			if CardDeck.is_joker(card) or CardDeck.rank(card) != CardDeck.rank(other):
-				_check(_difference(prints[card], prints[other]) > 0.15, "faces %d and %d differ" % [card, other])
+				_check(_difference(printed[card], printed[other]) > 0.15, "faces %d and %d differ" % [card, other])
 			else:
-				_check(_difference(prints[card], prints[other]) < 0.05, "faces %d and %d (same rank) look the same" % [card, other])
+				_check(_difference(printed[card], printed[other]) < 0.05, "faces %d and %d (same rank) look the same" % [card, other])
 	if foil == null:
 		return
 	# Inside the round left end of the band, before its word starts (cell of 320 x 448: x 32..42, y 394..410).
+	@warning_ignore("integer_division")
 	var spot: Rect2i = Rect2i(cell.x * 32 / 320, cell.y * 394 / 448, cell.x * 10 / 320, cell.y * 16 / 448)
 	for card: int in range(CardDeck.ID_COUNT):
 		@warning_ignore("integer_division")
@@ -72,6 +73,7 @@ func _test_atlas(edition: CardEdition) -> void:
 		var gold: int = 0
 		for index: int in range(0, data.size(), 3):
 			gold += int(data[index])
+		@warning_ignore("integer_division")
 		var cover: float = float(gold) / (255.0 * float(maxi(data.size() / 3, 1)))
 		if CardDeck.power(card) == CardDeck.Power.NONE:
 			_check(cover < 0.05, "face %d has no power, so no power band" % card)

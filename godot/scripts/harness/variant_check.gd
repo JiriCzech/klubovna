@@ -380,6 +380,7 @@ func _save_overview(tiles: Array[Image]) -> void:
 	var sheet: Image = Image.create(per_row * TILE_SIZE.x, rows * TILE_SIZE.y, false, Image.FORMAT_RGB8)
 	sheet.fill(Color(0.085, 0.065, 0.055))
 	for i: int in range(tiles.size()):
+		@warning_ignore("integer_division")
 		var dst: Vector2i = Vector2i((i % per_row) * TILE_SIZE.x, (i / per_row) * TILE_SIZE.y)
 		sheet.blit_rect(tiles[i], Rect2i(Vector2i.ZERO, TILE_SIZE), dst)
 	sheet.save_png(_out_dir.path_join("godot_overview.png"))

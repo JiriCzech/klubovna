@@ -263,6 +263,7 @@ func _bone_offset(a: PackedVector3Array, b: PackedVector3Array) -> float:
 		var dist: float = a[i].distance_to(b[i])
 		if dist > worst:
 			worst = dist
+			@warning_ignore("integer_division")
 			_worst_bone = _bone_names[i / 4] if i / 4 < _bone_names.size() else ""
 	return worst
 
@@ -280,11 +281,14 @@ func _diff_share(a: Image, b: Image) -> float:
 		if absi(data_a[i] - data_b[i]) <= limit and absi(data_a[i + 1] - data_b[i + 1]) <= limit \
 				and absi(data_a[i + 2] - data_b[i + 2]) <= limit:
 			continue
+		@warning_ignore("integer_division")
 		var px: int = (i / 3) % width
+		@warning_ignore("integer_division")
 		var py: int = (i / 3) / width
 		if not _near_match(data_a, i, data_b, px, py, width, height, limit) \
 				or not _near_match(data_b, i, data_a, px, py, width, height, limit):
 			differing += 1
+	@warning_ignore("integer_division")
 	return float(differing) / float(data_a.size() / 3)
 
 
