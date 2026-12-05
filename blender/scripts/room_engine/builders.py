@@ -510,10 +510,10 @@ def _blankets(kit: Kit, cubby: Matrix, colors: Sequence[Color]) -> None:
 
 
 def _spare_deck(kit: Kit, cubby: Matrix) -> None:
-    # The clubhouse card game stands alone, face out, where the eye lands first.
+    # The clubhouse card game lies here flat, where the eye lands first.
     # The box itself is a loose prop (`props.py`); only the spare deck beside it is fixed.
-    kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), cubby @ place((0.14, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
-    kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), cubby @ place((0.14, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
+    kit.paint("Detail", mk.box(0.066, 0.092, 0.022, 0.003, 1), cubby @ place((0.15, -0.06, 0.011), rot_z_deg=14.0), (0.14, 0.24, 0.42))
+    kit.paint("Detail", mk.box(0.066, 0.092, 0.003, 0.0), cubby @ place((0.15, -0.06, 0.0235), rot_z_deg=14.0), L.CREAM)
 
 
 def shelf_cubby_matrix(row: int, col: int) -> Matrix:
@@ -926,7 +926,7 @@ def _text_outline_bm(text: str, height: float, radius: float) -> bmesh.types.BMe
 
 
 def build_neon(kit: Kit) -> List[Dict[str, Any]]:
-    """Neon signs; returns their centres for the fill lights."""
+    """Neon signs; returns their centres and the way they face, for the fill lights."""
     info = []
     r = L.NEON_TUBE_RADIUS
     for sign in L.NEON_SIGNS:
@@ -941,7 +941,7 @@ def build_neon(kit: Kit) -> List[Dict[str, Any]]:
             for outline in _shape_points(sign["kind"], sign["height"]):
                 kit.add("Emissive", mk.tube([(x, 0.0, z) for x, z in outline], r, 6, closed=True), matrix, "M_EmitNeon", sign["color"])
         info.append({"id": sign["id"], "position": L.wall_point(sign["wall"], sign["along"], sign["z"], 0.30),
-                     "color": sign["color"], "fill_energy": sign["fill_energy"]})
+                     "facing": L.wall_normal(sign["wall"]), "color": sign["color"], "fill_energy": sign["fill_energy"]})
     return info
 
 

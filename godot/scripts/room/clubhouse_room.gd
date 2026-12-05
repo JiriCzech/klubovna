@@ -35,7 +35,7 @@ var missing_materials: PackedStringArray = PackedStringArray()
 
 var _model: Node3D = null
 var _key_light: SpotLight3D = null
-var _fill_lights: Array[OmniLight3D] = []
+var _fill_lights: Array[Light3D] = []
 var _lit_materials: Array[ShaderMaterial] = []
 var _key_emitters: Dictionary[ShaderMaterial, float] = {}
 var _key_energy: float = 0.0
@@ -295,7 +295,7 @@ func _apply_fire(brightness: float) -> void:
 func set_fill_lights_enabled(enabled: bool) -> void:
 	if _fire_light != null:
 		_fire_light.visible = enabled and _fire_level > 0.001
-	for light: OmniLight3D in _fill_lights:
+	for light: Light3D in _fill_lights:
 		light.visible = enabled
 
 
@@ -458,13 +458,26 @@ func _build_lights() -> void:
 		_fire_light.light_cull_mask = LAYER_DYNAMIC
 		lights.add_child(_fire_light)
 	for fill: Dictionary in data.get("fill_lights", []):
-		var light: OmniLight3D = OmniLight3D.new()
+		# A fill with a direction (a neon sign on a wall) lights only what is in front of it.
+		var light: Light3D = null
+		if fill.has("direction"):
+			var spot: SpotLight3D = SpotLight3D.new()
+			spot.spot_range = float(fill["range"])
+			spot.spot_attenuation = 2.0
+			spot.spot_angle = float(fill.get("spot_angle", 65.0))
+			spot.spot_angle_attenuation = 0.6
+			light = spot
+		else:
+			var omni: OmniLight3D = OmniLight3D.new()
+			omni.omni_range = float(fill["range"])
+			omni.omni_attenuation = 2.0
+			light = omni
 		light.name = "Fill_%s" % fill["id"]
 		light.position = _vec(fill["position"])
+		if fill.has("direction"):
+			light.basis = Basis.looking_at(_vec(fill["direction"]), Vector3.UP)
 		light.light_color = _color(fill["color"])
 		light.light_energy = float(fill["energy"]) * RoomLook.FILL_LIGHT_SCALE
-		light.omni_range = float(fill["range"])
-		light.omni_attenuation = 2.0
 		light.shadow_enabled = false
 		light.light_specular = 0.3
 		light.light_cull_mask = LAYER_DYNAMIC

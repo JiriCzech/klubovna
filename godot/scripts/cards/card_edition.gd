@@ -22,6 +22,8 @@ var foil: Texture2D = null
 ## Tiling normal map of the paper finish.
 var linen: Texture2D = null
 var box_cover: Texture2D = null
+## The name on the sides of the box lid (optional).
+var box_side: Texture2D = null
 
 
 ## Reads an edition, or returns null (with an error) when its files are missing or broken.
@@ -45,6 +47,8 @@ static func load_edition(edition_id: String = DEFAULT_ID) -> CardEdition:
 	edition.foil = load(folder.path_join("atlas_foil.png")) as Texture2D
 	edition.linen = load(folder.path_join("linen.png")) as Texture2D
 	edition.box_cover = load(folder.path_join("box.png")) as Texture2D
+	if ResourceLoader.exists(folder.path_join("box_side.png")):
+		edition.box_side = load(folder.path_join("box_side.png")) as Texture2D
 	if edition.atlas == null or edition.foil == null or edition.linen == null:
 		push_error("CardEdition: edition '%s' is incomplete" % edition_id)
 		return null

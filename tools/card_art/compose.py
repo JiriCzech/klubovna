@@ -127,17 +127,40 @@ def back(ed: ModuleType, scale: float = 1.0) -> Image.Image:
     return render(back_plate(ed, scale), ed)
 
 
-def box_cover(ed: ModuleType, size: Tuple[int, int] = (360, 510), scale: float = 1.0) -> Image.Image:
-    """The edition's picture (a rainbow between two clouds) over the name of the game."""
+BOX_COVER_SIZE: Tuple[int, int] = (420, 504)     # the lid of the box, 0.20 x 0.24 m
+BOX_SIDE_SIZE: Tuple[int, int] = (960, 260)      # a long side of the lid, 0.24 x 0.065 m
+
+
+def box_cover(ed: ModuleType, size: Tuple[int, int] = BOX_COVER_SIZE, scale: float = 1.0) -> Image.Image:
+    """The edition's picture (a rainbow between two clouds) over the name of the game.
+
+    Drawn for a cover 360 px wide and placed in the middle of a cover of any size."""
     w, h = size
     p = Plate(w, h, scale)
-    cx, foot = w * 0.5, 250.0
-    P.rainbow(p, cx, foot, 113.0, 11.0, ed.RAINBOW, 0.9)
-    P.cloud(p, cx - 80.0, foot - 2.0, 62.0)
-    P.cloud(p, cx + 80.0, foot - 2.0, 62.0)
-    p.text(ed.GAME, cx, 332.0, 62.0, weight=0.18, gap=0.17)
-    p.line([(cx - 74.0, 420.0), (cx + 74.0, 420.0)], 1.4)
+    k = w / 360.0
+    cx, foot = w * 0.5, h * 0.45
+    P.rainbow(p, cx, foot, 113.0 * k, 11.0 * k, ed.RAINBOW, 0.9 * k)
+    P.cloud(p, cx - 80.0 * k, foot - 2.0 * k, 62.0 * k)
+    P.cloud(p, cx + 80.0 * k, foot - 2.0 * k, 62.0 * k)
+    p.text(ed.GAME, cx, foot + 82.0 * k, 62.0 * k, weight=0.18, gap=0.17)
+    p.line([(cx - 74.0 * k, foot + 168.0 * k), (cx + 74.0 * k, foot + 168.0 * k)], 1.4 * k)
     _frame(p, w, h)
+    return render(p, ed)
+
+
+def box_side(ed: ModuleType, size: Tuple[int, int] = BOX_SIDE_SIZE, scale: float = 1.0) -> Image.Image:
+    """A side of the lid: the name of the game between two short gold lines, so the box reads from
+    the shelf, where it lies flat. No frame: the game crops the middle of it for the short sides and
+    a little of its top and bottom for the long ones."""
+    w, h = size
+    p = Plate(w, h, scale)
+    cx, mid = w * 0.5, h * 0.5
+    height = h * 0.42
+    half = text_width(ed.GAME, height, 0.17) * 0.5
+    top = mid - height * 0.36             # a little low: the caron of Š rises above the letters
+    p.text(ed.GAME, cx, top, height, weight=0.18, gap=0.17)
+    for side in (-1.0, 1.0):
+        p.line([(cx + side * (half + 30.0), top + height * 0.5), (cx + side * (half + 110.0), top + height * 0.5)], 2.6)
     return render(p, ed)
 
 

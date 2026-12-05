@@ -16,6 +16,15 @@ const CARRY_GAIN: float = 18.0
 const CARRY_MAX_SPEED: float = 8.0
 const CARRY_TURN_GAIN: float = 12.0
 const CARRY_MAX_STRETCH: float = 1.1
+## A thing just picked up turns to the angle of the hands only slowly at first, so it slides out of a
+## shelf before it turns (seconds until it turns at full speed).
+const CARRY_TURN_DELAY: float = 0.3
+## Fastest turn of a carried thing (rad/s); faster turns knock it against shelves and tables.
+const CARRY_MAX_TURN_SPEED: float = 8.0
+## Friction of a thing lying around, and of a carried one: dragged out of a shelf with friction, a box
+## catches on the shelf with its bottom and tips over.
+const FRICTION: float = 0.9
+const CARRY_FRICTION: float = 0.0
 
 ## Labels for the prompt: "Vzít <label>".
 const LABELS: Dictionary[String, String] = {"log": "poleno", "vase": "vázu", "card_box": "karty"}
@@ -26,12 +35,17 @@ var kind: String = ""
 var breakable: bool = false
 ## Distance from the origin down to the surface the prop stands on when put down upright.
 var rest_offset: float = 0.0
+## Turn from "upright" (local Y up) to how the prop rests: a flat game box rests on its local -Z face.
+var rest_tilt: Basis = Basis.IDENTITY
+## Half the size of the prop's bounds: how much room it needs in the hands.
+var hold_radius: float = 0.1
 ## Mesh names of the pieces (one for a plain prop, all shards for a breakable one).
 var mesh_names: PackedStringArray = PackedStringArray()
 
 var _hold_point: Node3D = null
 var _carrier: PhysicsBody3D = null
 var _previous_velocity: Vector3 = Vector3.ZERO
+var _carry_time: float = 0.0
 var _broken: bool = false
 
 
@@ -51,7 +65,7 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	body.max_contacts_reported = 4
 	body.angular_damp = 1.2
 	var surface: PhysicsMaterial = PhysicsMaterial.new()
-	surface.friction = 0.9
+	surface.friction = FRICTION
 	surface.bounce = 0.08
 	body.physics_material_override = surface
 
@@ -66,6 +80,8 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 				hull = mesh.create_convex_shape(true, false)
 			shape.shape = hull
 			body.rest_offset = float(shape_info["rest_offset"])
+			if mesh != null:
+				body.hold_radius = mesh.get_aabb().size.length() * 0.5
 		"cylinder_y":
 			var upright: CylinderShape3D = CylinderShape3D.new()
 			upright.radius = float(shape_info["radius"])
@@ -73,12 +89,17 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 			shape.shape = upright
 			shape.position = Vector3(0.0, float(shape_info["center_y"]), 0.0)
 			body.rest_offset = upright.height * 0.5 - float(shape_info["center_y"])
+			body.hold_radius = Vector2(upright.radius * 2.0, upright.height).length() * 0.5
 		_:
 			var box: BoxShape3D = BoxShape3D.new()
 			var size: Array = shape_info["size"]
 			box.size = Vector3(float(size[0]), float(size[1]), float(size[2]))
 			shape.shape = box
 			body.rest_offset = box.size.y * 0.5
+			body.hold_radius = box.size.length() * 0.5
+			if String(shape_info.get("rest_axis", "y")) == "z":
+				body.rest_offset = box.size.z * 0.5
+				body.rest_tilt = Basis(Vector3.RIGHT, -PI * 0.5)
 	body.add_child(shape)
 	for mesh_name: String in body.mesh_names:
 		var visual: MeshInstance3D = room.make_prop_visual(mesh_name)
@@ -102,6 +123,8 @@ func is_carried() -> bool:
 func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 	_hold_point = hold_point
 	_carrier = carrier
+	_carry_time = 0.0
+	physics_material_override.friction = CARRY_FRICTION
 	sleeping = false
 	gravity_scale = 0.0
 	if _carrier != null:
@@ -114,6 +137,7 @@ func stop_carry(velocity: Vector3) -> void:
 		remove_collision_exception_with(_carrier)
 	_hold_point = null
 	_carrier = null
+	physics_material_override.friction = FRICTION
 	gravity_scale = 1.0
 	sleeping = false
 	linear_velocity = velocity
@@ -121,25 +145,39 @@ func stop_carry(velocity: Vector3) -> void:
 	_previous_velocity = velocity
 
 
-## Stand the prop on a surface point, upright, turned by `yaw`, at rest.
+## Stand the prop on a surface point the way it rests, turned by `yaw`, at rest.
 func put_on(surface_point: Vector3, yaw: float) -> void:
 	stop_carry(Vector3.ZERO)
-	global_transform = Transform3D(Basis(Vector3.UP, yaw), surface_point + Vector3.UP * (rest_offset + 0.004))
+	global_transform = Transform3D(Basis(Vector3.UP, yaw) * rest_tilt, surface_point + Vector3.UP * (rest_offset + 0.004))
 
 
-func _physics_process(_delta: float) -> void:
+## The prop's own axis that points up when it rests the way it should (`rest_tilt`).
+func rest_up() -> Vector3:
+	return (global_basis.orthonormalized() * rest_tilt.inverse()).y
+
+
+## 1 when the prop rests the way it should, less the more it leans, below 0 upside down.
+func uprightness() -> float:
+	return rest_up().y
+
+
+func _physics_process(delta: float) -> void:
 	if _hold_point == null:
 		return
+	_carry_time += delta
 	var to_hands: Vector3 = _hold_point.global_position - global_position
 	if to_hands.length() > CARRY_MAX_STRETCH:
 		pulled_away.emit(self)
 		return
 	linear_velocity = (to_hands * CARRY_GAIN).limit_length(CARRY_MAX_SPEED)
-	var turn: Quaternion = _hold_point.global_basis.get_rotation_quaternion() * global_basis.get_rotation_quaternion().inverse()
+	# Carried the way it rests (a flat box flat, cover up), turned with the hands.
+	var held: Basis = _hold_point.global_basis.orthonormalized() * rest_tilt
+	var turn: Quaternion = held.get_rotation_quaternion() * global_basis.get_rotation_quaternion().inverse()
 	var angle: float = turn.get_angle()
 	if angle > PI:
 		angle -= TAU
-	angular_velocity = turn.get_axis() * angle * CARRY_TURN_GAIN if absf(angle) > 0.001 else Vector3.ZERO
+	var gain: float = CARRY_TURN_GAIN * smoothstep(0.0, CARRY_TURN_DELAY, _carry_time)
+	angular_velocity = (turn.get_axis() * angle * gain).limit_length(CARRY_MAX_TURN_SPEED) if absf(angle) > 0.001 else Vector3.ZERO
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:

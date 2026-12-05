@@ -734,6 +734,7 @@ func _on_prop_picked(prop_id: String, participant: int) -> void:
 		return
 	body.start_carry(player.hands(), player)
 	player.set_aim_exclusions([body.get_rid()])
+	player.set_hold_clearance(body.hold_radius)
 
 
 func _on_prop_released(prop_id: String, participant: int, how: StringName) -> void:
@@ -759,6 +760,7 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		_:
 			body.stop_carry(player.velocity * 0.5)
 	player.set_aim_exclusions([])
+	player.set_hold_clearance(0.0)
 
 
 func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
@@ -1261,8 +1263,8 @@ func _table_things() -> Array[Dictionary]:
 		["deck", _card_table._pile_pos(true), CardArt.CARD_SIZE * 0.5],
 		["discard pile", _card_table._pile_pos(false), CardArt.CARD_SIZE * 0.5],
 		["bell", _card_table._bell.global_position, Vector2(0.040, 0.040)],
-		["score pad", _card_table._pad.global_position, Vector2(0.100, 0.125)],
-		["rules sheet", _card_table._sheet.global_position, Vector2(0.0525, 0.074)],
+		["score pad", _card_table._pad.global_position, CardTable.PAD_SIZE * 0.5],
+		["rules sheet", _card_table._sheet.global_position, CardTable.SHEET_SIZE * 0.5],
 	]
 	for thing: Array in flat:
 		var at: Vector3 = thing[1]
@@ -1305,7 +1307,7 @@ func _held_card_problems(seat: int) -> PackedStringArray:
 			problems.append("the card in the hand is not whole in the table view (corner at %s)" % corner)
 			break
 	# The pad with a margin of 1 cm around it.
-	var pad_quad: PackedVector2Array = _screen_quad(camera, _card_table._pad.global_transform, Vector2(0.110, 0.135))
+	var pad_quad: PackedVector2Array = _screen_quad(camera, _card_table._pad.global_transform, CardTable.PAD_SIZE * 0.5 + Vector2(0.01, 0.01))
 	if not Geometry2D.intersect_polygons(card_quad, pad_quad).is_empty():
 		problems.append("the card in the hand covers the score pad")
 	return problems
@@ -1471,10 +1473,28 @@ func _play_cards() -> Dictionary:
 	out["lid_steps_to_open"] = steps
 	await _seconds(0.5)
 	await _shot("e_lid_off", true)
-	# The deck out of the box: the other pieces appear and the open box is parked.
-	var lift: Dictionary = _card_table.target_of_kind("deck")
+	# The whole game lies in the open box (play test v03).
+	problems.append_array(_pieces_in_box_problems())
+	var box_middle: Vector3 = _card_table._box_look.global_position
+	await _test_zoom(box_middle, 4)
+	await _shot("b_box_open_with_game")
+	await _test_zoom(box_middle, -4)
+	# "Vyndat hru": the pieces leave the box one after another, then the open box is parked.
+	var lift: Dictionary = _card_table.target_of_kind("box")
 	if String(lift.get("act", "")) != "lift" or not _table_use(lift):
-		problems.append("the deck could not be taken out of the box")
+		problems.append("the game could not be taken out of the box")
+	var clips: PackedStringArray = PackedStringArray()
+	var out_of_box: Dictionary = {}
+	var unpack_wait: float = 0.0
+	var unpack_shots: PackedStringArray = PackedStringArray(["b_unpacking", "b_unpacking_deck"])
+	while (_card_table._deck_lifting() or _card_table._flying(_card_table._box)) and unpack_wait < 6.0:
+		await get_tree().process_frame
+		unpack_wait += get_process_delta_time()
+		_box_clips(out_of_box, clips, false)
+		if unpack_shots.size() == 2 and unpack_wait > 0.95 or unpack_shots.size() == 1 and unpack_wait > 1.5:
+			await _shot(unpack_shots[0])
+			unpack_shots.remove_at(0)
+	out["unpack_s"] = snappedf(unpack_wait, 0.1)
 	var rules: CardGameRules = _card_rules
 	var me: int = _card_table.local_seat
 	var brain: CardGameAI = CardGameAI.new(me, rules.seat_count, 99, {"call_at": 9, "max_unknown": 1, "patience": 2}, rules.config)
@@ -1495,10 +1515,11 @@ func _play_cards() -> Dictionary:
 					sets["local_penalty"] += 1)
 	var rigged: int = -1
 	var power_tests: int = 0
-	await _seconds(1.2)
+	await _seconds(0.2)
 	await _shot("17_game_laid_out", true)
 	if _card_table._deck_travel < 1.0 or not _card_table._bell.visible:
 		problems.append("the deck did not come out of the box")
+	problems.append_array(_pieces_home_problems())
 	await _hover_shot(_card_table.target_of_kind("box"), "h_hover_parked_box")
 	await _hover_shot(_card_table.target_of_kind("deck"), "h_hover_deck")
 	var parked: Dictionary = _parked_box()
@@ -1786,7 +1807,28 @@ func _play_cards() -> Dictionary:
 	var box: Dictionary = _card_table.target_of_kind("box")
 	if String(box.get("act", "")) != "pack" or not _table_use(box) or _card_table.is_open() or not _state.table_game_prop.is_empty():
 		problems.append("the game could not be packed away")
-	await _seconds(0.8)
+	# "Sklidit hru": the pieces go back into the box one after another, then the lid goes on.
+	var pack_wait: float = 0.0
+	var pack_shot: bool = false
+	var into_box: Dictionary = {}
+	while _card_table.packing() and pack_wait < 5.0:
+		await get_tree().process_frame
+		pack_wait += get_process_delta_time()
+		_box_clips(into_box, clips, true)
+		if not pack_shot and pack_wait > 0.7:
+			pack_shot = true
+			await _shot("b_packing")
+	out["pack_s"] = snappedf(pack_wait, 0.1)
+	out["box_clips"] = clips.size()
+	if not clips.is_empty():
+		problems.append("pieces went through the box: %s" % "; ".join(clips.slice(0, 4)))
+	if _card_table.packing():
+		problems.append("packing the game did not end")
+	for piece: Node3D in [_card_table._deck_stack, _card_table._deck_top, _card_table._discard_top, _card_table._bell,
+			_card_table._pad, _card_table._pencil, _card_table._sheet]:
+		if piece.visible:
+			problems.append("after packing %s is still out" % piece.name)
+	await _seconds(0.3)
 	await _shot("e_box_packed", true)
 	var packed_box: CardBox = _card_table._box_look
 	if packed_box != null and (not packed_box.lid.transform.is_equal_approx(packed_box.lid_closed()) or packed_box.global_basis.z.dot(Vector3.UP) < 0.95):
@@ -1839,6 +1881,85 @@ func _check_pencil(out: Dictionary) -> PackedStringArray:
 	out["pencil_home_mm"] = snappedf(home * 1000.0, 0.1)
 	if home > 0.002:
 		problems.append("the pencil did not come back (%.1f mm from home)" % (home * 1000.0))
+	return problems
+
+
+## Test helper: what is wrong with the game in the open box: every piece shown, inside the base
+## (the pad and the rules with all four corners) and not above its rim.
+func _pieces_in_box_problems() -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var look: CardBox = _card_table._box_look
+	if look == null:
+		problems.append("the box has no look of its edition")
+		return problems
+	var to_box: Transform3D = look.global_transform.affine_inverse()
+	var inside: Vector2 = look.cover_half() - Vector2.ONE * (2.0 * CardBox.WALL + CardBox.GAP)
+	var rim: float = look.depth() * 0.5 - CardBox.WALL - CardBox.GAP + 0.0015
+	var pieces: Array[Array] = [
+		[_card_table._sheet, CardTable.SHEET_SIZE * 0.5], [_card_table._pad, CardTable.PAD_SIZE * 0.5],
+		[_card_table._pencil, Vector2(CardTable.PENCIL_RADIUS, CardTable.PENCIL_HALF)], [_card_table._bell, Vector2(0.040, 0.040)],
+		[_card_table._deck_top, CardArt.CARD_SIZE * 0.5],
+	]
+	for piece: Array in pieces:
+		var node: Node3D = piece[0]
+		var half: Vector2 = piece[1]
+		if not node.visible:
+			problems.append("%s is not shown in the open box" % node.name)
+		for corner: Vector2 in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+			var at: Vector3 = to_box * (node.global_transform * Vector3(corner.x * half.x, 0.0, corner.y * half.y))
+			if absf(at.x) > inside.x + 0.0005 or absf(at.y) > inside.y + 0.0005 or at.z > rim:
+				problems.append("%s is not inside the open box (corner at %s)" % [node.name, at])
+				break
+	return problems
+
+
+## Test helper, called every frame while the game comes out of the box (`into` false) or goes back
+## (`into` true): no piece may be inside the lid without being inside the base; a piece that has left
+## the base (coming out) may not go back into it, one that is in it (going back) may not leave it.
+## `seen` keeps per piece whether it has crossed already; `clips` gets one line per new problem.
+func _box_clips(seen: Dictionary, clips: PackedStringArray, into: bool) -> void:
+	var look: CardBox = _card_table._box_look
+	if look == null:
+		return
+	var half: Vector3 = Vector3(look.cover_half().x, look.cover_half().y, look.depth() * 0.5) - Vector3.ONE * 0.001
+	var inner: Vector3 = half - Vector3(CardBox.WALL + CardBox.GAP, CardBox.WALL + CardBox.GAP, 0.0)
+	var lid_space: Transform3D = look.lid.global_transform.affine_inverse()
+	var base_space: Transform3D = look.base.global_transform.affine_inverse()
+	# Each piece by its middle (the origin of the pad, the rules and the bell is at their bottom).
+	var pieces: Array[Array] = [[_card_table._sheet, CardTable.SHEET_THICKNESS * 0.5], [_card_table._pad, CardTable.PAD_THICKNESS * 0.5],
+			[_card_table._pencil, 0.0], [_card_table._bell, 0.024], [_card_table._deck_top, 0.0]]
+	for entry: Array in pieces:
+		var piece: Node3D = entry[0]
+		if not piece.visible:
+			continue
+		var middle: Vector3 = piece.global_transform * Vector3(0.0, float(entry[1]), 0.0)
+		var in_lid: Vector3 = (lid_space * middle).abs()
+		var in_base: Vector3 = (base_space * middle).abs()
+		var inside_base: bool = in_base.x < inner.x and in_base.y < inner.y and in_base.z < inner.z
+		if in_lid.x < half.x and in_lid.y < half.y and in_lid.z < half.z and not inside_base:
+			clips.append("%s inside the lid" % piece.name)
+		var crossed: bool = inside_base if into else not inside_base
+		if crossed:
+			seen[piece] = true
+		elif seen.has(piece):
+			clips.append("%s %s the base again" % [piece.name, "left" if into else "entered"])
+			seen.erase(piece)
+
+
+## Test helper: what is wrong with the pieces once the game is out: each at its place on the table.
+func _pieces_home_problems() -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var homes: Array[Array] = [
+		[_card_table._sheet, _card_table._sheet_home()], [_card_table._pad, _card_table._pad_home()],
+		[_card_table._pencil, _card_table._pencil_home()], [_card_table._bell, _card_table._bell_rest()],
+	]
+	for home: Array in homes:
+		var node: Node3D = home[0]
+		var place: Transform3D = home[1]
+		if not node.visible or node.global_position.distance_to(place.origin) > 0.002:
+			problems.append("%s did not come to its place on the table" % node.name)
+	if not _card_table._pad_labels.visible:
+		problems.append("the score pad on the table is blank")
 	return problems
 
 
@@ -2058,7 +2179,23 @@ func _run_autotest() -> void:
 		await _shot("11_aim_at_cards", true)
 		if not _act(_player, VERB_PRIMARY) or _state.held_prop(who) != "card_game":
 			problems.append("the card game was not picked up")
-		await _seconds(0.5)
+		# Out of the shelf into the hands: quickly, without tipping over on the way (play test v03). On
+		# its way the box turns from lying in the shelf to lying in the hands; tipped over, it is far
+		# from both.
+		var reach_s: float = -1.0
+		var least_upright: float = 1.0
+		for frame: int in range(30):
+			await get_tree().physics_frame
+			var up: Vector3 = cards.rest_up()
+			least_upright = minf(least_upright, maxf(up.y, up.dot(_player.hands().global_basis.y)))
+			if reach_s < 0.0 and cards.global_position.distance_to(_player.hands().global_position) < 0.05:
+				reach_s = (frame + 1) / float(Engine.physics_ticks_per_second)
+		report["box_pick_reach_s"] = snappedf(reach_s, 0.01)
+		report["box_pick_least_upright"] = snappedf(least_upright, 0.01)
+		if reach_s < 0.0 or reach_s > 0.3:
+			problems.append("the card game took %.2f s from the shelf to the hands" % reach_s)
+		if least_upright < 0.8:
+			problems.append("the card game tipped over on its way out of the shelf (%.2f)" % least_upright)
 		var table: Vector3 = _room.table_center()
 		await _stand_and_look(table + Vector3(0.0, 0.0, 0.25), Vector3(0.0, 0.0, 1.0), 1.25)
 		await _seconds(0.3)
@@ -2069,7 +2206,7 @@ func _run_autotest() -> void:
 		report["cards_height"] = snappedf(on_table.y - table.y, 0.001)
 		if absf(on_table.y - table.y - cards.rest_offset) > 0.03 or Vector2(on_table.x - table.x, on_table.z - table.z).length() > 0.75:
 			problems.append("the card game is not on the table (%.2f, %.2f, %.2f)" % [on_table.x, on_table.y, on_table.z])
-		if cards.global_basis.y.y < 0.95:
+		if cards.uprightness() < 0.95:
 			problems.append("the card game fell over on the table")
 		await _shot("12_cards_on_table")
 

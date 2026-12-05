@@ -25,6 +25,10 @@ const EYE_FORWARD: float = 0.11
 ## The view pitches about the neck, this far below the eyes: looking down leans the eyes forward,
 ## past the chest, as a real head does.
 const NECK_DROP: float = 0.10
+## Where a carried thing is held, from the head: right, down, ahead.
+const HOLD_POINT: Vector3 = Vector3(0.22, NECK_DROP - 0.24, -0.72)
+## Nearest the hands come to the eyes when furniture is in the way (see `set_hold_clearance`).
+const HOLD_NEAREST: float = 0.25
 const PITCH_LIMIT: float = 1.45
 const SEATED_LOOK_LIMIT: float = 2.0
 ## The sitting clip keeps the hips this high and this far in front of the seat centre.
@@ -60,6 +64,8 @@ var _eye_height: float = 1.45
 var _hips_height: float = 0.85
 var _return_transform: Transform3D = Transform3D.IDENTITY
 var _aim_exclude: Array[RID] = []
+var _hold_probe: SphereShape3D = null
+var _hold_clearance: float = 0.0
 var _jump_wanted: bool = false
 
 
@@ -100,7 +106,7 @@ func _ready() -> void:
 	_head.add_child(_camera_first)
 	_hold_point = Node3D.new()
 	_hold_point.name = "Hands"
-	_hold_point.position = Vector3(0.22, NECK_DROP - 0.24, -0.72)
+	_hold_point.position = HOLD_POINT
 	_head.add_child(_hold_point)
 	_arm = SpringArm3D.new()
 	_arm.name = "ThirdPersonArm"
@@ -134,6 +140,7 @@ func _physics_process(delta: float) -> void:
 		return
 	rotation = Vector3(0.0, _yaw, 0.0)
 	_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_place_hands()
 	var wish: Vector3 = (global_basis.x * _move.x - global_basis.z * _move.y)
 	wish.y = 0.0
 	wish = wish.limit_length(1.0) * (RUN_SPEED if _running else WALK_SPEED)
@@ -153,6 +160,31 @@ func _physics_process(delta: float) -> void:
 	elif rig.get_current_anim() != CharacterRig.ANIM_IDLE_STAND:
 		rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.2)
 		rig.set_animation_speed(1.0)
+
+
+## The hands at `HOLD_POINT`, or nearer to the eyes when furniture is in the way (play test v03: a box
+## taken from close by stayed pressed into the shelf).
+func _place_hands() -> void:
+	_hold_point.position = HOLD_POINT
+	var from: Vector3 = eye_position()
+	var to: Vector3 = _hold_point.global_position
+	var reach: float = from.distance_to(to)
+	if reach < 0.001:
+		return
+	if _hold_clearance <= 0.0:
+		return
+	if _hold_probe == null:
+		_hold_probe = SphereShape3D.new()
+	_hold_probe.radius = _hold_clearance
+	var query: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
+	query.shape = _hold_probe
+	query.transform = Transform3D(Basis.IDENTITY, from)
+	query.motion = to - from
+	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	query.exclude = _aim_exclude
+	var safe: float = get_world_3d().direct_space_state.cast_motion(query)[0]
+	if safe < 1.0:
+		_hold_point.global_position = from + (to - from) * maxf(safe, HOLD_NEAREST / reach)
 
 
 ## Walking intent: x = right, y = forward (each -1..1), relative to where the participant looks.
@@ -299,6 +331,12 @@ func eye_position() -> Vector3:
 
 func view_direction() -> Vector3:
 	return -_head.global_basis.z
+
+
+## Radius of what the participant carries (0: nothing). With furniture between the eyes and the hands,
+## the hands come back until a ball of this radius fits, so the thing is not pressed into a shelf.
+func set_hold_clearance(radius: float) -> void:
+	_hold_clearance = radius
 
 
 ## Bodies the aim ray ignores besides the participant (the thing they carry).

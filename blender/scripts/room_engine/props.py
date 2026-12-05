@@ -25,7 +25,10 @@ LOG_LENGTH = 0.36
 LOG_SIDES = 10
 # A log is a prism, not a round cylinder: it rests on a flat side and does not roll away.
 LOG_FLAT_RADIUS = LOG_RADIUS * math.cos(math.pi / LOG_SIDES)
-CARD_BOX_SIZE = (0.15, 0.05, 0.21)
+# The card game's box: width, depth (lid height), length of the cover, built standing (cover towards -Y)
+# and laid flat, cover up, in the shelf. In Godot the edition's look (`CardBox`) replaces this block.
+CARD_BOX_SIZE = (0.20, 0.065, 0.24)
+CARD_BOX_SPOT = (-0.04, -0.06)                                     # in the compartment: x, y of the centre
 
 # Vase: outer profile (radius, height), wall thickness, glaze colour per profile segment.
 VASE_PROFILE: List[Tuple[float, float]] = [(0.050, 0.0), (0.064, 0.035), (0.078, 0.095), (0.070, 0.150), (0.044, 0.200), (0.037, 0.232), (0.050, 0.262)]
@@ -67,12 +70,11 @@ def _log_placements(kit: Kit) -> List[Matrix]:
 
 
 def _card_box(kit: Kit) -> None:
-    """The clubhouse card game: a red box standing upright, label towards local -Y, origin in its centre."""
+    """The clubhouse card game: a dark box built standing, cover towards local -Y, origin in its centre."""
     w, d, h = CARD_BOX_SIZE
-    red = (0.70, 0.13, 0.12)
-    kit.paint("Prop_CardBox", mk.box(w, d, h, 0.006, 2), IDENTITY, red)
-    kit.paint("Prop_CardBox", mk.box(0.11, 0.003, 0.15, 0.0), place((0.0, -d * 0.5 - 0.001, 0.003)), L.CREAM)
-    kit.paint("Prop_CardBox", mk.box(0.05, 0.003, 0.05, 0.0), place((0.0, -d * 0.5 - 0.003, 0.007), rot_y_deg=45.0), red)
+    dark = (0.165, 0.137, 0.129)                                    # the edition's card colour
+    kit.paint("Prop_CardBox", mk.box(w, d, h, 0.003, 2), IDENTITY, dark)
+    kit.paint("Prop_CardBox", mk.box(w - 0.03, 0.003, h * 0.42, 0.0), place((0.0, -d * 0.5 - 0.001, -h * 0.2)), L.CREAM)
 
 
 def _shard(profile: Sequence[Tuple[float, float]], glaze: Sequence[Color], angle0: float, angle1: float, steps: int
@@ -163,8 +165,8 @@ def build_props(kit: Kit) -> Dict[str, Any]:
     shelf = L.SHELF
     cubby = shelf_cubby_matrix(shelf["card_game_cell"][0], shelf["card_game_cell"][1])
     props.append({"id": "card_game", "kind": "card_box", "mesh": "Room_Prop_CardBox",
-                  "matrix": cubby @ place((0.0, -0.05, CARD_BOX_SIZE[2] * 0.5 + 0.001)),
-                  "shape": {"type": "box", "size": [CARD_BOX_SIZE[0], CARD_BOX_SIZE[2], CARD_BOX_SIZE[1]]}})
+                  "matrix": cubby @ place((CARD_BOX_SPOT[0], CARD_BOX_SPOT[1], CARD_BOX_SIZE[1] * 0.5 + 0.001), rot_x_deg=-90.0),
+                  "shape": {"type": "box", "size": [CARD_BOX_SIZE[0], CARD_BOX_SIZE[2], CARD_BOX_SIZE[1]], "rest_axis": "z"}})
 
     shard_count = _vase(kit)
     desk = L.DESK

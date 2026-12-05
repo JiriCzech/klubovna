@@ -5,7 +5,8 @@
     python tools/build_cards.py --edition duha --out <dir>            # the edition's files for the game
 
 The game's files (normally `--out godot/assets/cards/<edition>`): atlas.png (all faces, back, blank),
-atlas_foil.png (where the foil is), linen.png (paper finish), box.png (box cover), edition.json (names).
+atlas_foil.png (where the foil is), linen.png (paper finish), box.png (box cover), box_side.png (a side
+of the box lid), edition.json (names).
 """
 
 import argparse
@@ -42,6 +43,7 @@ def main() -> None:
         foil.save(os.path.join(args.out, "atlas_foil.png"))
         compose.linen().save(os.path.join(args.out, "linen.png"))
         compose.box_cover(edition).save(os.path.join(args.out, "box.png"))
+        compose.box_side(edition).save(os.path.join(args.out, "box_side.png"))
         data = {
             "id": edition.ID,
             "name": edition.NAME,

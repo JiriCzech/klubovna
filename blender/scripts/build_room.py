@@ -120,10 +120,12 @@ def main() -> None:
     )
 
     fill_lights = []
+    # A neon sign lights the room in front of it, not the shelf under it (a box in the shelf turned red).
     for sign in info["neon"]:
         if sign["fill_energy"] > 0.0:
             fill_lights.append({"id": sign["id"], "position": layout.to_godot(sign["position"]), "color": list(sign["color"]),
-                                "energy": sign["fill_energy"], "range": 3.2})
+                                "energy": sign["fill_energy"], "range": 3.2,
+                                "direction": layout.to_godot(sign["facing"]), "spot_angle": 65.0})
     fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
                         "energy": 0.8, "range": 2.6})
     fill_lights.append({"id": "crt", "position": layout.to_godot(info["crt_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),

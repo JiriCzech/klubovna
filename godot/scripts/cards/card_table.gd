@@ -33,18 +33,26 @@ const CARD_STEP: float = 0.0003         # height one card adds to a pile
 const SURFACE_GAP: float = 0.0009       # middle of a lying card above the table (half its thickness, its bow, a little air)
 const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near of the centre, between the piles and the own row
 const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
-const PENCIL_SPOT: Vector2 = Vector2(PAD_SPOT.x + 0.125, PAD_SPOT.y)   # pencil: right of the pad
+const PAD_SIZE: Vector2 = Vector2(0.145, 0.200)     # score pad: width and length (it fits into the box)
+const PAD_THICKNESS: float = 0.006
+const SHEET_SIZE: Vector2 = Vector2(0.135, 0.190)   # rules: a landscape sheet folded in half
+const SHEET_THICKNESS: float = 0.0024
+const PENCIL_SPOT: Vector2 = Vector2(PAD_SPOT.x + PAD_SIZE.x * 0.5 + 0.022, PAD_SPOT.y)   # pencil: right of the pad
 const PENCIL_RADIUS: float = 0.0045
 const PENCIL_HALF: float = 0.072        # half its length: body 0.130 and the sharpened end 0.014
 const PENCIL_TURN: float = 0.2          # at home the tip points away from the local seat, this far off straight
 const PENCIL_WRITE_TILT: float = 0.61   # over the pad the tip points down by about 35 degrees ...
 const PENCIL_WRITE_LIFT: float = 0.02   # ... and is this high above the pad's middle
-const BOX_PARK: Vector2 = Vector2(-0.42, -0.42)     # where the open box waits, its base in the upturned lid, while the game is on the table
+const BOX_PARK: Vector2 = Vector2(-0.40, -0.42)     # where the open box waits, its base in the upturned lid, while the game is on the table
 const BOX_FLAT_REACH: float = 0.50      # for the game the box lies down at most this far from the centre
 const LID_STICK: float = 0.05           # lid drag: over the first 5 cm of the pointer the lid sticks ...
 const LID_STICK_GAIN: float = 0.25      # ... and rises only by this share of the pointer
 const LID_OFF: float = 0.055            # lifted this high, the lid comes off by itself
-const DECK_LIFT_SEC: float = 0.45       # the deck from the box to its place on the table
+const DECK_LIFT_SEC: float = 0.5        # the deck from the parked box to its place on the table
+const PARK_SEC: float = 0.6             # the open box to its parking place
+const UNPACK_STEP: float = 0.14         # the pieces leave the box (and go back into it) one after another, this far apart
+const PIECE_SEC: float = 0.38           # one piece between the box and its place on the table
+const BOX_LIFT: float = 0.07            # a piece rises this high straight out of the box before it moves aside
 ## Where a seat holds the card it drew, measured from its right shoulder: x to its right, z towards
 ## the table, y above the table top. The local seat holds it higher, so the table view shows all of it.
 const HOLD_LOCAL: Vector3 = Vector3(0.10, 0.30, 0.36)
@@ -145,6 +153,10 @@ var _lid_grab: float = NAN                  # height on the lid's vertical where
 var _lid_off: bool = false                  # the lid is off the base (beside it or under the parked box)
 var _deck_travel: float = 1.0               # 0 = the deck lies in the box, 1 = at its place on the table
 var _deck_tween: Tween = null
+var _packing: bool = false                  # the pieces are going back into the box (`_pack`)
+var _pack_tween: Tween = null
+var _park_body: Transform3D = Transform3D.IDENTITY  # where `_park_box` takes the box ...
+var _park_lid: Transform3D = Transform3D.IDENTITY   # ... and its lid
 var _hover: Dictionary = {}
 var _selected_slot: int = -1
 var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
@@ -251,6 +263,8 @@ func focus_started(dir: Vector3) -> void:
 ## release, the lid is put on at once and the box is free again (it stays lying flat).
 func focus_ended() -> void:
 	_in_focus = false
+	if _packing:
+		_finish_pack()
 	if rules != null:
 		return
 	if _dragging:
@@ -268,7 +282,7 @@ func focus_ended() -> void:
 
 ## Press on the lid (view ray in): starts pulling it when the target under the pointer is the lid.
 func drag_start(origin: Vector3, direction: Vector3) -> bool:
-	if rules != null or _box_look == null or _lid_off or _dragging or _flying(_box):
+	if rules != null or _box_look == null or _lid_off or _dragging or _packing or _flying(_box):
 		return false
 	var target: Dictionary = _hover if bool(_hover.get("drag", false)) else pick(origin, direction)
 	if not bool(target.get("drag", false)):
@@ -366,16 +380,21 @@ func _lid_beside() -> Transform3D:
 	return Transform3D(at.basis, at.origin + side * (_box_look.cover_half().x * 2.0 + 0.02))
 
 
-## Takes the deck out of the box: the other pieces appear, the deck travels to its place, then the
-## box is parked.
-func _lift_deck() -> void:
-	_show_table_pieces(true)
+## Takes the game out of the box: the open box with the game in it moves to its parking place first
+## (the lid lying beside it covers the pad's place, the box may lie where the deck goes), then the
+## pieces leave it one after another for their places: the rules, the pad, the pencil, the bell, the deck.
+func _unpack() -> void:
+	_park_box()
+	_box_flight(_sheet, _sheet_home(), PARK_SEC, false)
+	_box_flight(_pad, _pad_home(), PARK_SEC + UNPACK_STEP, false, func() -> void: _pad_labels.visible = true)
+	_box_flight(_pencil, _pencil_home(), PARK_SEC + UNPACK_STEP * 2.0, false)
+	_box_flight(_bell, _bell_rest(), PARK_SEC + UNPACK_STEP * 3.0, false)
 	_deck_tween = create_tween()
+	_deck_tween.tween_interval((PARK_SEC + UNPACK_STEP * 4.0) / pace)
 	_deck_tween.tween_method(_step_deck, 0.0, 1.0, DECK_LIFT_SEC / pace)
 	_deck_tween.tween_callback(func() -> void:
 		_deck_travel = 1.0
-		_refresh_piles()
-		_park_box())
+		_refresh_piles())
 
 
 func _step_deck(amount: float) -> void:
@@ -383,8 +402,129 @@ func _step_deck(amount: float) -> void:
 	_refresh_piles()
 
 
+## True while the game comes out of the box (`_unpack`).
 func _deck_lifting() -> bool:
 	return _deck_tween != null and _deck_tween.is_running()
+
+
+## True while the game goes back into the box (`_pack`) and the lid goes on.
+func packing() -> bool:
+	return _packing
+
+
+## The pieces in the open box: the deck, the bell and the pencil in the insert, the pad on top of it
+## and the folded rules on the pad. The pad stays blank until it lies on the table.
+func _place_in_box() -> void:
+	var box: Transform3D = _box_look.global_transform
+	_bell.global_transform = box * _box_look.spot(&"bell")
+	_pencil.global_transform = _pencil_in_box()
+	_pad.global_transform = _pad_in_box()
+	_sheet.global_transform = _sheet_in_box()
+	_pad_labels.visible = false
+
+
+func _pencil_in_box() -> Transform3D:
+	return _box_look.global_transform * _box_look.spot(&"pencil") * Transform3D(Basis.IDENTITY, Vector3(0.0, PENCIL_RADIUS, 0.0))
+
+
+func _pad_in_box() -> Transform3D:
+	return _box_look.global_transform * _box_look.spot(&"top") * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, 0.004))
+
+
+## On the pad, a little askew (over the pad's binding strip, which stands 1 mm above the paper).
+func _sheet_in_box() -> Transform3D:
+	return _box_look.global_transform * _box_look.spot(&"top") \
+			* Transform3D(Basis(Vector3.UP, 0.05), Vector3(0.004, PAD_THICKNESS + 0.001, -0.004))
+
+
+## The pieces at their places on the table, the pad written on.
+func _place_at_home() -> void:
+	_bell.global_transform = _bell_rest()
+	_pad.global_transform = _pad_home()
+	_pencil.global_transform = _pencil_home()
+	_sheet.global_transform = _sheet_home()
+	_pad_labels.visible = true
+
+
+## Puts the game back into the parked box, one piece after another (the deck, the bell, the pencil,
+## the pad and the rules); then the lid goes on. `deck_from` is the bottom middle of the deck on the table.
+func _pack(deck_from: Vector3) -> void:
+	_packing = true
+	_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+	_box.freeze = true
+	var box: Transform3D = _box_look.global_transform
+	var shift: Vector3 = (box * _box_look.spot(&"deck")).origin - deck_from
+	_box_flight(_deck_stack, _deck_stack.global_transform.translated(shift), 0.0, true)
+	_box_flight(_deck_top, _deck_top.global_transform.translated(shift), 0.0, true)
+	_box_flight(_bell, box * _box_look.spot(&"bell"), UNPACK_STEP, true)
+	_box_flight(_pencil, _pencil_in_box(), UNPACK_STEP * 2.0, true)
+	_pad_labels.visible = false
+	_box_flight(_pad, _pad_in_box(), UNPACK_STEP * 3.0, true)
+	_box_flight(_sheet, _sheet_in_box(), UNPACK_STEP * 4.0, true)
+	_pack_tween = create_tween()
+	_pack_tween.tween_interval((UNPACK_STEP * 4.0 + PIECE_SEC) / pace)
+	_pack_tween.tween_callback(_close_lid)
+
+
+## The lid goes onto the base; once it is on, the pieces are out of sight and the box is free.
+func _close_lid() -> void:
+	_packing = true
+	_lid_off = false
+	var lid: Node3D = _box_look.lid
+	_fly(lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.06, _finish_pack)
+
+
+## Ends the packing at once: the pieces in the box out of sight, the lid on, the box free.
+func _finish_pack() -> void:
+	_packing = false
+	if _pack_tween != null and _pack_tween.is_valid():
+		_pack_tween.kill()
+	_pack_tween = null
+	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _pencil, _sheet]:
+		_stop_flight(piece)
+	_show_pieces(false)
+	if _box_look != null:
+		_stop_flight(_box_look.lid)
+		_box_look.lid.transform = _box_look.lid_closed()
+		_lid_off = false
+	if _box != null and is_instance_valid(_box):
+		_box.freeze = false
+		_box.sleeping = false
+
+
+## Moves a piece between the open box and the table after `delay` seconds: out of the box (to `to`)
+## it first rises straight up by `BOX_LIFT` and only then moves aside; into the box (`into`, to `to`
+## in the box) it comes from above and sinks straight in.
+func _box_flight(node: Node3D, to: Transform3D, delay: float, into: bool, then: Callable = Callable()) -> void:
+	_stop_flight(node)
+	var tween: Tween = node.create_tween()
+	node.set_meta(&"tween", tween)
+	if delay > 0.0:
+		tween.tween_interval(delay / pace)
+	var start: Array[Transform3D] = [node.global_transform]      # lambdas copy plain locals
+	tween.tween_callback(func() -> void: start[0] = node.global_transform)
+	tween.tween_method(func(amount: float) -> void:
+		node.global_transform = _box_between(to, start[0], 1.0 - amount) if into else _box_between(start[0], to, amount),
+			0.0, 1.0, PIECE_SEC / pace)
+	if then.is_valid():
+		tween.tween_callback(then)
+
+
+## The place `amount` (0..1) of the way from `in_box` to `outside` (see `_box_path`).
+static func _box_between(in_box: Transform3D, outside: Transform3D, amount: float) -> Transform3D:
+	var aside: float = smoothstep(0.2, 0.8, amount)
+	var turn: Quaternion = in_box.basis.orthonormalized().get_rotation_quaternion().slerp(outside.basis.orthonormalized().get_rotation_quaternion(), aside)
+	var scale_now: Vector3 = in_box.basis.get_scale().lerp(outside.basis.get_scale(), aside)
+	return Transform3D(Basis(turn).scaled_local(scale_now), _box_path(in_box.origin, outside.origin, amount, BOX_LIFT))
+
+
+## A point `amount` (0..1) of the way from a place in the box to one outside: over the first quarter
+## it rises straight up by `lift`, it moves aside at that height (over the lid lying beside the box)
+## and over the last quarter it comes straight down to the place outside.
+static func _box_path(in_box: Vector3, outside: Vector3, amount: float, lift: float) -> Vector3:
+	var aside: float = smoothstep(0.2, 0.8, amount)
+	var rise: float = smoothstep(0.0, 0.25, amount) * (1.0 - smoothstep(0.75, 1.0, amount))
+	return in_box.lerp(outside, aside) + Vector3.UP * (lift * rise)
 
 
 ## The open box waits at `BOX_PARK` while the game is on: the lid upside down on the table, the base
@@ -400,15 +540,18 @@ func _park_box() -> void:
 		_fly(_box, Transform3D(Basis(Vector3.UP, atan2(_local_dir.x, _local_dir.z) + 0.5), spot + Vector3.UP * _box.rest_offset), 0.5, 0.08)
 		return
 	var depth: float = _box_look.depth()
-	var turn: Basis = Basis(Vector3.UP, 0.5) * _flat_basis()
+	# Straight, as the pieces lie: a turned box would reach over the table's edge (play test v03).
+	var turn: Basis = _flat_basis()
 	var body_to: Transform3D = Transform3D(turn, spot + Vector3.UP * (depth * 0.5 + CardBox.WALL))
 	var lid: Node3D = _box_look.lid
 	var lid_to: Transform3D = Transform3D(turn * Basis(Vector3.UP, PI), spot + Vector3.UP * (depth * 0.5))
+	_park_body = body_to
+	_park_lid = lid_to
 	_stop_flight(_box)
 	_stop_flight(lid)
 	# One tween for both: the lid is a child of the box, so it is placed after the box in every step.
 	var tween: Tween = create_tween()
-	tween.tween_method(_step_park.bind(_box.global_transform, body_to, lid.global_transform, lid_to), 0.0, 0.6, 0.6 / pace)
+	tween.tween_method(_step_park.bind(_box.global_transform, body_to, lid.global_transform, lid_to), 0.0, 0.6, PARK_SEC / pace)
 	_box.set_meta(&"tween", tween)
 	lid.set_meta(&"tween", tween)
 
@@ -416,6 +559,10 @@ func _park_box() -> void:
 func _step_park(time: float, body_from: Transform3D, body_to: Transform3D, lid_from: Transform3D, lid_to: Transform3D) -> void:
 	_box.global_transform = _between(body_from, body_to, clampf((time - 0.1) / 0.5, 0.0, 1.0), 0.08)
 	_box_look.lid.global_transform = _between(lid_from, lid_to, clampf(time / 0.5, 0.0, 1.0), 0.08)
+	if rules != null and _deck_travel < 1.0:
+		# The game still lies in the box and goes along.
+		_place_in_box()
+		_refresh_piles()
 
 
 ## True while `_fly` (or the parking) moves `node`.
@@ -535,6 +682,8 @@ func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 ## Lays the game out. `seats` in playing order: {name, dir (from the table centre to the seat),
 ## eye (world), rig, npc}. `local` is the index of the local participant in `seats`, or -1.
 func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> void:
+	if _packing:
+		_finish_pack()
 	rules = new_rules
 	local_seat = local
 	_seats = seats
@@ -557,10 +706,6 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 	rules.secret.connect(_on_secret)
 	_selected_slot = -1
 	_gaze.global_position = _center
-	_bell.global_transform = _flat(_bell_home(), -_local_dir, true)
-	_pad.global_transform = _flat(_spot(PAD_SPOT.x, PAD_SPOT.y), -_local_dir, true)
-	_pencil.global_transform = _pencil_home()
-	_sheet.global_transform = _flat(_spot(SHEET_SPOT.x, SHEET_SPOT.y), -_local_dir, true)
 	var has_box: bool = _box != null and is_instance_valid(_box)
 	if has_box and _box_look != null and not _lid_off:
 		# Opened without the lid drag: the box lies down and the lid lies beside it at once.
@@ -572,20 +717,25 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 		_stop_flight(_box_look.lid)
 		_box_look.lid.global_transform = _lid_beside()
 		_lid_off = true
-	# The deck starts in the box; the other pieces come out with it (`activate`, act "lift").
+	# The whole game starts in the box and comes out piece by piece (`activate`, act "lift").
 	_deck_travel = 0.0 if has_box and _box_look != null else 1.0
 	_show_pieces(true)
-	_show_table_pieces(_deck_travel >= 1.0)
+	if _deck_travel < 1.0:
+		_place_in_box()
+	else:
+		_place_at_home()
 	_update_pad()
 	_refresh_piles()
 	if has_box and _deck_travel >= 1.0:
 		_park_box()
 
 
-## Puts everything back into the box.
+## Puts everything back into the box: piece by piece when the game was out on the table.
 func close() -> void:
 	if rules == null:
 		return
+	var unpacked: bool = _deck_travel >= 1.0 and not _deck_lifting()
+	var deck_from: Vector3 = _pile_pos(true)
 	rules.happened.disconnect(_on_event)
 	rules.secret.disconnect(_on_secret)
 	for index: int in range(_seats.size()):
@@ -600,7 +750,6 @@ func close() -> void:
 	_seats = []
 	_moods.clear()
 	_clear_cards()
-	_show_pieces(false)
 	_hover = {}
 	_hover_line.clear()
 	_clear_marks()
@@ -608,16 +757,27 @@ func close() -> void:
 		_deck_tween.kill()
 	_deck_tween = null
 	_deck_travel = 1.0
-	if _box != null and is_instance_valid(_box):
-		_stop_flight(_box)
-		_box.freeze = false
-		_box.sleeping = false
-		if _box_look != null:
-			# The lid goes back onto the base; the closed box stays lying flat.
-			_lid_off = false
-			var lid: Node3D = _box_look.lid
-			_fly(lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.06,
-					func() -> void: lid.transform = _box_look.lid_closed())
+	for piece: Node3D in [_deck_stack, _deck_top, _discard_stack, _discard_top, _bell, _pad, _pencil, _sheet]:
+		_stop_flight(piece)
+	_discard_stack.visible = false
+	_discard_top.visible = false
+	if _box == null or not is_instance_valid(_box) or _box_look == null:
+		_show_pieces(false)
+		if _box != null and is_instance_valid(_box):
+			_stop_flight(_box)
+			_box.freeze = false
+			_box.sleeping = false
+		return
+	if _stop_flight(_box):
+		# Still on its way to the parking place: there at once.
+		_box.global_transform = _park_body
+		_box_look.lid.global_transform = _park_lid
+	if unpacked:
+		_pack(deck_from)
+	else:
+		# Closed before the game came out: the pieces are in the box already; the closed box stays lying flat.
+		_show_pieces(false)
+		_close_lid()
 
 
 # --------------------------------------------------------------------------------------------
@@ -629,6 +789,8 @@ func close() -> void:
 func targets() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if not _ready_to_play:
+		return out
+	if _packing:
 		return out
 	if rules == null:
 		if not box_on_table():
@@ -643,14 +805,13 @@ func targets() -> Array[Dictionary]:
 					"act": "lid", "drag": true})
 		return out
 	if rules.phase == CardGameRules.Phase.BOXED and _deck_travel < 1.0:
-		# The deck still lies in the box: taking it out is the only thing to do.
-		if local_seat >= 0 and not _deck_lifting():
-			var lift: Dictionary = _pile_target("deck", "Vyndat karty", {})
-			lift.erase("cmd")
-			lift["act"] = "lift"
-			out.append(lift)
+		# The game still lies in its box: taking it out is the only thing to do.
+		if local_seat >= 0 and not _deck_lifting() and _box_look != null:
+			out.append({"kind": "box", "pos": _box_look.global_transform * Vector3(0.0, 0.0, _box_look.depth() * 0.5 - CardBox.WALL),
+					"toward": _box_toward(), "half": _box_look.cover_half(), "text": "Vyndat hru", "act": "lift"})
 		return out
-	out.append({"kind": "sheet", "pos": _on_top(_sheet.global_position), "toward": -_local_dir, "half": Vector2(0.056, 0.078),
+	out.append({"kind": "sheet", "pos": _on_top(_sheet.global_position), "toward": -_local_dir,
+			"half": SHEET_SIZE * 0.5 + Vector2(0.0035, 0.004),
 			"text": "Přečíst pravidla", "act": "sheet"})
 	if local_seat < 0:
 		return out
@@ -662,7 +823,7 @@ func targets() -> Array[Dictionary]:
 				var depth: float = _box_look.depth() if _box_look != null else 0.0
 				out.append({"kind": "box", "pos": _on_top(_box.global_position) + Vector3.UP * depth, "toward": _box_toward(),
 						"half": _box_look.cover_half() if _box_look != null else Vector2(0.09, 0.09),
-						"text": "Sklidit karty", "act": "pack"})
+						"text": "Sklidit hru", "act": "pack"})
 		CardGameRules.Phase.DEAL:
 			var deal: Dictionary = _pile_target("deck", "Rozdat kartu", {"cmd": "deal"})
 			deal["repeat"] = true
@@ -680,7 +841,7 @@ func targets() -> Array[Dictionary]:
 				if not rules.is_revealed(me, slot):
 					out.append(_slot_target(me, slot, "Otočit", {"cmd": "reveal", "slot": slot}))
 		CardGameRules.Phase.SCORE:
-			out.append({"kind": "pad", "pos": _on_top(_pad.global_position), "toward": -_local_dir, "half": Vector2(0.10, 0.125),
+			out.append({"kind": "pad", "pos": _on_top(_pad.global_position), "toward": -_local_dir, "half": PAD_SIZE * 0.5,
 					"text": "Zapsat skóre", "cmd": {"cmd": "write_score"}})
 		CardGameRules.Phase.ROUND_DONE, CardGameRules.Phase.GAME_OVER:
 			out.append(_pile_target("deck", "Sebrat karty", {"cmd": "collect"}))
@@ -807,6 +968,9 @@ func nodes_of(target: Dictionary) -> Array[Node3D]:
 		"box":
 			if _box_look != null:
 				out.append(_box_look)
+				if rules != null and _deck_travel < 1.0 and not _deck_lifting():
+					# The open box with the game in it: one thing.
+					out.append_array([_sheet, _pad, _pencil, _bell, _deck_stack, _deck_top])
 			elif _box != null and is_instance_valid(_box):
 				out.append(_box)
 		"pad":
@@ -859,7 +1023,7 @@ func activate(target: Dictionary) -> bool:
 			"lift":
 				if rules == null or _deck_travel >= 1.0 or _deck_lifting():
 					return false
-				_lift_deck()
+				_unpack()
 			"open":
 				open_requested.emit()
 			"pack":
@@ -1340,6 +1504,18 @@ func _bell_home() -> Vector3:
 	return _spot(0.0, -0.17)
 
 
+func _bell_rest() -> Transform3D:
+	return _flat(_bell_home(), -_local_dir, true)
+
+
+func _pad_home() -> Transform3D:
+	return _flat(_spot(PAD_SPOT.x, PAD_SPOT.y), -_local_dir, true)
+
+
+func _sheet_home() -> Transform3D:
+	return _flat(_spot(SHEET_SPOT.x, SHEET_SPOT.y), -_local_dir, true)
+
+
 ## The pencil at rest right of the pad: lying on the table, the tip away from the local seat.
 func _pencil_home() -> Transform3D:
 	return _flat(_spot(PENCIL_SPOT.x, PENCIL_SPOT.y) + Vector3.UP * PENCIL_RADIUS, (-_local_dir).rotated(Vector3.UP, PENCIL_TURN), true)
@@ -1353,13 +1529,13 @@ func _pencil_over_pad() -> Transform3D:
 	return Transform3D(tilted, tip - tilted * Vector3(0.0, 0.0, -PENCIL_HALF))
 
 
-## Bottom middle of a pile. The deck lies in the box until it is taken out (`_deck_travel`) and
-## rises over the box's edge on its way to the table.
+## Bottom middle of a pile. The deck lies in the box until it is taken out (`_deck_travel`): it rises
+## straight out of its well, then goes to its place on the table.
 func _pile_pos(is_deck: bool) -> Vector3:
 	var on_table: Vector3 = _spot(-PILE_OFFSET if is_deck else PILE_OFFSET, 0.0)
 	if not is_deck or _deck_travel >= 1.0 or _box_look == null:
 		return on_table
-	return _box_look.floor_point().lerp(on_table, _deck_travel) + Vector3.UP * (0.08 * sin(_deck_travel * PI))
+	return _box_path((_box_look.global_transform * _box_look.spot(&"deck")).origin, on_table, _deck_travel, BOX_LIFT)
 
 
 func _pile_top_xform(is_deck: bool) -> Transform3D:
@@ -1627,12 +1803,6 @@ func _show_pieces(shown: bool) -> void:
 	_mark_line.clear()
 
 
-## The pieces that do not come out of the box: they wait while the deck is still in it.
-func _show_table_pieces(shown: bool) -> void:
-	for piece: Node3D in [_bell, _pad, _pencil, _sheet]:
-		piece.visible = shown
-
-
 func _new_card(face: int) -> MeshInstance3D:
 	var card: MeshInstance3D = MeshInstance3D.new()
 	card.mesh = CardArt.card_mesh(face)
@@ -1702,18 +1872,19 @@ func _build_sheet() -> void:
 	_sheet = Node3D.new()
 	_sheet.name = "RulesSheet"
 	add_child(_sheet)
-	_make_box(Vector3(0.105, 0.0012, 0.148), PAPER, 0.9, _sheet, Vector3(0.0, 0.0006, 0.0))
-	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, 0.0016, -0.038), 44, edition.card_color)
+	_make_box(Vector3(SHEET_SIZE.x, SHEET_THICKNESS, SHEET_SIZE.y), PAPER, 0.9, _sheet, Vector3(0.0, SHEET_THICKNESS * 0.5, 0.0))
+	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, SHEET_THICKNESS + 0.0004, -0.048), 52, edition.card_color)
 	for line: int in range(5):
-		_make_box(Vector3(0.078, 0.0003, 0.004), Color(0.45, 0.43, 0.40), 0.9, _sheet, Vector3(0.0, 0.0014, 0.004 + float(line) * 0.013))
+		_make_box(Vector3(0.100, 0.0003, 0.004), Color(0.45, 0.43, 0.40), 0.9, _sheet, Vector3(0.0, SHEET_THICKNESS + 0.0002, 0.006 + float(line) * 0.016))
 
 
 func _build_pad() -> void:
 	_pad = Node3D.new()
 	_pad.name = "ScorePad"
 	add_child(_pad)
-	_make_box(Vector3(0.200, 0.006, 0.250), PAPER, 0.9, _pad, Vector3(0.0, 0.003, 0.0))
-	_make_box(Vector3(0.200, 0.007, 0.018), edition.card_color, 0.7, _pad, Vector3(0.0, 0.0035, -0.116))
+	_make_box(Vector3(PAD_SIZE.x, PAD_THICKNESS, PAD_SIZE.y), PAPER, 0.9, _pad, Vector3(0.0, PAD_THICKNESS * 0.5, 0.0))
+	_make_box(Vector3(PAD_SIZE.x, PAD_THICKNESS + 0.001, 0.016), edition.card_color, 0.7, _pad,
+			Vector3(0.0, (PAD_THICKNESS + 0.001) * 0.5, -PAD_SIZE.y * 0.5 + 0.008))
 	_pad_labels = Node3D.new()
 	_pad.add_child(_pad_labels)
 
@@ -1779,17 +1950,17 @@ func _update_pad() -> void:
 	if rules == null:
 		return
 	var count: int = _seats.size()
-	var column_step: float = 0.180 / float(count)
-	var y: float = 0.0066
+	var column_step: float = (PAD_SIZE.x - 0.020) / float(count)
+	var y: float = PAD_THICKNESS + 0.0006
 	var rows: Array[PackedInt32Array] = rules.history.slice(maxi(rules.history.size() - 5, 0))
 	for seat: int in range(count):
 		var x: float = (float(seat) - float(count - 1) * 0.5) * column_step
 		var won: bool = rules.winners.has(seat)
-		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.090), 30, WINNER if won else INK)
+		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.072), 26, WINNER if won else INK)
 		for row: int in range(rows.size()):
-			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.058 + float(row) * 0.025), 42, INK)
-		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.098), 54, WINNER if won else INK)
+			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.046 + float(row) * 0.020), 36, INK)
+		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.078), 46, WINNER if won else INK)
 		if _dropped.has(seat):
-			_text(_pad_labels, "ze 100", Vector3(x, y, 0.060), 32, WINNER)
-	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.074))
-	_make_box(Vector3(0.182, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.076))
+			_text(_pad_labels, "ze 100", Vector3(x, y, 0.048), 28, WINNER)
+	_make_box(Vector3(PAD_SIZE.x - 0.016, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.059))
+	_make_box(Vector3(PAD_SIZE.x - 0.016, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.061))
