@@ -35,7 +35,7 @@ const PAD_SPOT: Vector2 = Vector2(0.225, 0.226)     # score pad: right and near 
 const SHEET_SPOT: Vector2 = Vector2(-0.225, 0.226)  # rules sheet
 const PAD_SIZE: Vector2 = Vector2(0.145, 0.200)     # score pad: width and length (it fits into the box)
 const PAD_THICKNESS: float = 0.006
-const SHEET_SIZE: Vector2 = Vector2(0.135, 0.190)   # rules: a landscape sheet folded in half
+const SHEET_SIZE: Vector2 = Vector2(0.160, 0.180)   # rules: one page of a landscape sheet folded in half (the shape the text needs)
 const SHEET_THICKNESS: float = 0.0024
 const PENCIL_SPOT: Vector2 = Vector2(PAD_SPOT.x + PAD_SIZE.x * 0.5 + 0.022, PAD_SPOT.y)   # pencil: right of the pad
 const PENCIL_RADIUS: float = 0.0045
@@ -53,6 +53,22 @@ const PARK_SEC: float = 0.6             # the open box to its parking place
 const UNPACK_STEP: float = 0.14         # the pieces leave the box (and go back into it) one after another, this far apart
 const PIECE_SEC: float = 0.38           # one piece between the box and its place on the table
 const BOX_LIFT: float = 0.07            # a piece rises this high straight out of the box before it moves aside
+## The rules before the eyes (play test v03): read from the paper itself, no flat panel.
+const READ_LIFT_SEC: float = 0.35       # from the table to before the eyes ...
+const READ_OPEN_SEC: float = 0.4        # ... then the leaflet opens
+const READ_FILL: float = 0.95           # open, its nearest edges fill this share of the view's height (or width)
+const READ_PAGE_TILT: float = 0.07      # open, each page leans this far (rad) towards the eyes ...
+const READ_BOW: float = 0.003           # ... and its free edge curls this far towards them
+const READ_FOLD_SHADE: float = 0.3      # open, the paper is this much darker right at the fold
+const READ_TINT: Color = Color(1.0, 1.0, 1.0)  # paper brightness before the eyes (on the table: PAPER_DIM) ...
+const READ_GLOW: float = 0.25           # ... and a little light of its own: there the lamp is behind the paper
+const SHEET_SPRING: float = 0.02        # folded, the cover stands open this far (rad) at its free edge
+const PAGE_STRIPS: int = 16             # a page is cut in strips along the fold, so it can bow
+const PRINT_PAGE_PX: Vector2i = Vector2i(910, 1024)  # one printed page, the shape of SHEET_SIZE
+const PRINT_MARGIN: float = 1.4         # page margin of the printed rules, in font sizes
+const RULES_LEFT_PARAGRAPHS: int = 5    # paragraphs of the rules on the left inner page; the rest on the right
+const PAPER_TILE: float = 0.045         # one tile of the paper picture covers this many metres of paper
+const PAD_EDGE_TILE: float = 0.0016     # the sides of the pad show a line between sheets every half of this
 ## Where a seat holds the card it drew, measured from its right shoulder: x to its right, z towards
 ## the table, y above the table top. The local seat holds it higher, so the table view shows all of it.
 const HOLD_LOCAL: Vector3 = Vector3(0.10, 0.30, 0.36)
@@ -70,13 +86,50 @@ const LOOK_SPREAD: float = 1.18         # own cards lifted to the eyes stand thi
 const BOX_REACH: float = 0.72           # the box counts as "on the table" within this radius
 
 const INK: Color = Color(0.13, 0.16, 0.20)
-const PAPER: Color = Color(0.66, 0.635, 0.575)      # score pad and rules sheet (dimmed: the lamp hangs right above them)
+const PAPER_DIM: Color = Color(0.714, 0.704, 0.682)  # the paper picture dimmed: the lamp hangs right above the table (the old plain 0.66, 0.635, 0.575)
+const PAPER_PLAIN: Color = Color(0.925, 0.902, 0.843)  # paper when the edition has no paper picture
+const PENCIL: Color = Color(0.30, 0.30, 0.33)       # what the score pad is written with
+const PAD_PRINT: Color = Color(0.52, 0.58, 0.68)    # the printed lines of the score pad
+const TEXT_PIXEL: float = 0.0004        # one font pixel of the texts on the table, in metres
 const WINNER: Color = Color(0.76, 0.15, 0.13)
 ## Outline colours as they enter the tone mapper (above 1 = brighter than white paper under the lamp).
 const HILITE: Color = Color(1.5, 1.1, 0.45)             # thin outline of what the pointer is on
 const SELECTED: Color = Color(0.35, 0.95, 1.7)          # ... and of the marked or selected cards
 const HILITE_PX: float = 2.0            # line width in pixels of a 1080 px high picture
 const SELECTED_PX: float = 2.4
+## A page of the rules leaflet. Its mesh runs from the fold (x 0) to the free edge (x page_width);
+## `bow` curls the free edge along the page's up side, `fold_shade` darkens the paper by the fold.
+const PAGE_SHADER: String = """shader_type spatial;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D print_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform vec4 print_rect = vec4(0.0, 0.0, 1.0, 1.0);
+uniform float page_width = 0.16;
+uniform float bow = 0.0;
+uniform float fold_shade = 0.0;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float glow = 0.0;
+
+varying float along;
+
+void vertex() {
+	along = clamp(VERTEX.x / page_width, 0.0, 1.0);
+	float slope = 2.0 * bow * along / page_width;
+	VERTEX.y += bow * along * along;
+	NORMAL = normalize(NORMAL + vec3(-slope * NORMAL.y, 0.0, 0.0));
+}
+
+void fragment() {
+	vec3 printed = texture(print_tex, print_rect.xy + UV * print_rect.zw).rgb;
+	float shade = 1.0 - fold_shade * exp(-along * 12.0);
+	ALBEDO = printed * tint.rgb * shade;
+	ROUGHNESS = 0.9;
+	SPECULAR = 0.25;
+	EMISSION = printed * glow * shade;
+}
+"""
+
+static var _page_shader: Shader = null
 
 const RULES_TEXT: String = """Cíl: mít na konci kola co nejnižší součet svých karet.
 
@@ -138,8 +191,19 @@ var _discard_top: MeshInstance3D = null
 var _bell: Node3D = null
 var _pad: Node3D = null
 var _pad_labels: Node3D = null
+var _pad_print: Node3D = null               # the pad's printed lines (shown in the box too)
 var _pencil: Node3D = null
 var _sheet: Node3D = null
+var _sheet_base: Node3D = null              # the rules' bottom page, turning on the fold ...
+var _sheet_cover: Node3D = null             # ... and the cover page
+var _sheet_looks: Array[ShaderMaterial] = []   # bottom inside, bottom outside, cover outside, cover inside
+var _paper: Texture2D = null
+var _rules_columns: PackedStringArray = PackedStringArray()   # the text of the left and the right inner page
+var _rules_font_px: int = 0                 # font size of the printed rules, in pixels of PRINT_PAGE_PX
+var _read_state: int = 0                    # 0 = the rules lie on the table, 1 = taken up before the eyes, 2 = going back
+var _read_open: float = 0.0                 # 0 = folded, 1 = open
+var _read_light: float = 0.0                # 0 = lit as on the table, 1 = as before the eyes
+var _view_fov: float = FOCUS_FOV
 var _hover_line: ThingOutline = null      # outline of the target under the pointer
 var _mark_line: ThingOutline = null       # outline of the marked cards and of the card selected for a swap
 var _gaze: Node3D = null
@@ -177,6 +241,7 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	edition = card_edition
 	_rng.randomize()
 	CardArt.use(edition)
+	_paper = edition.paper if edition != null and edition.paper != null else _plain_paper()
 	_deck_stack = _make_pile()
 	_discard_stack = _make_pile()
 	_deck_top = _new_card(CardArt.BLANK)
@@ -263,6 +328,7 @@ func focus_started(dir: Vector3) -> void:
 ## release, the lid is put on at once and the box is free again (it stays lying flat).
 func focus_ended() -> void:
 	_in_focus = false
+	close_rules(true)
 	if _packing:
 		_finish_pack()
 	if rules != null:
@@ -671,6 +737,9 @@ static func hold_place(hold: CharacterCardHold, center: Vector3, dir: Vector3, l
 func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 	_view = view
 	_view_spread = sqrt(tan(deg_to_rad(fov) * 0.5) / tan(deg_to_rad(FOCUS_FOV) * 0.5))
+	_view_fov = fov
+	if _read_state == 1 and _read_light >= 1.0:
+		_sheet.global_transform = _read_pose()
 	# A card in the hand stays in the hand; only a local seat without a body holds it before the eyes.
 	if _held == null or rules == null or local_seat < 0 or rules.current_seat != local_seat or _hand(local_seat) != null:
 		return
@@ -682,6 +751,7 @@ func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 ## Lays the game out. `seats` in playing order: {name, dir (from the table centre to the seat),
 ## eye (world), rig, npc}. `local` is the index of the local participant in `seats`, or -1.
 func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> void:
+	close_rules(true)
 	if _packing:
 		_finish_pack()
 	rules = new_rules
@@ -734,6 +804,7 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 func close() -> void:
 	if rules == null:
 		return
+	close_rules(true)
 	var unpacked: bool = _deck_travel >= 1.0 and not _deck_lifting()
 	var deck_from: Vector3 = _pile_pos(true)
 	rules.happened.disconnect(_on_event)
@@ -790,7 +861,7 @@ func targets() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if not _ready_to_play:
 		return out
-	if _packing:
+	if _packing or _read_state != 0:
 		return out
 	if rules == null:
 		if not box_on_table():
@@ -1029,6 +1100,7 @@ func activate(target: Dictionary) -> bool:
 			"pack":
 				pack_requested.emit()
 			"sheet":
+				_read_rules()
 				rules_sheet_requested.emit()
 			"select":
 				_selected_slot = int(target["slot"])
@@ -1868,25 +1940,286 @@ func _build_bell() -> void:
 	_make_piece(knob, Color(0.12, 0.11, 0.10), 0.5, _bell, Vector3(0.0, 0.043, 0.0))
 
 
+## The rules: a landscape sheet folded in half, the fold on the left, lying with the cover up. The
+## node's origin is the middle of the folded leaflet's underside. Each page turns on the fold (see
+## `_set_sheet_open`); the print on both sides comes from `_print_sheet`.
 func _build_sheet() -> void:
 	_sheet = Node3D.new()
 	_sheet.name = "RulesSheet"
 	add_child(_sheet)
-	_make_box(Vector3(SHEET_SIZE.x, SHEET_THICKNESS, SHEET_SIZE.y), PAPER, 0.9, _sheet, Vector3(0.0, SHEET_THICKNESS * 0.5, 0.0))
-	_text(_sheet, "%s\npravidla" % CardDeck.GAME_NAME.to_upper(), Vector3(0.0, SHEET_THICKNESS + 0.0004, -0.048), 52, edition.card_color)
-	for line: int in range(5):
-		_make_box(Vector3(0.100, 0.0003, 0.004), Color(0.45, 0.43, 0.40), 0.9, _sheet, Vector3(0.0, SHEET_THICKNESS + 0.0002, 0.006 + float(line) * 0.016))
+	if _page_shader == null:
+		_page_shader = Shader.new()
+		_page_shader.code = PAGE_SHADER
+	var mesh: ArrayMesh = _page_mesh()
+	_sheet_looks.clear()
+	for index: int in range(4):
+		var look: ShaderMaterial = ShaderMaterial.new()
+		look.shader = _page_shader
+		look.set_shader_parameter("print_tex", _paper)
+		look.set_shader_parameter("page_width", SHEET_SIZE.x)
+		_sheet_looks.append(look)
+	_sheet_base = _sheet_page(mesh, SHEET_THICKNESS * 0.25, _sheet_looks[0], _sheet_looks[1])
+	_sheet_cover = _sheet_page(mesh, SHEET_THICKNESS * 0.5, _sheet_looks[2], _sheet_looks[3])
+	_set_sheet_open(0.0)
+	_set_read_light(0.0)
+	_print_sheet()
 
 
+## A page of the leaflet on its hinge at the fold, `height` above the leaflet's underside.
+func _sheet_page(mesh: ArrayMesh, height: float, up_look: ShaderMaterial, down_look: ShaderMaterial) -> Node3D:
+	var hinge: Node3D = Node3D.new()
+	_sheet.add_child(hinge)
+	hinge.position = Vector3(-SHEET_SIZE.x * 0.5, height, 0.0)
+	var page: MeshInstance3D = MeshInstance3D.new()
+	page.mesh = mesh
+	page.set_surface_override_material(0, up_look)
+	page.set_surface_override_material(1, down_look)
+	page.custom_aabb = AABB(Vector3(0.0, -0.01, -SHEET_SIZE.y * 0.5), Vector3(SHEET_SIZE.x, 0.02, SHEET_SIZE.y))
+	page.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	hinge.add_child(page)
+	return hinge
+
+
+## One page in its hinge's space: from the fold (x 0) to the free edge (x = page width), the top of
+## the page towards -Z, cut in strips along the fold. Surface 0 faces up, surface 1 down; each reads
+## the right way round from its own side.
+static func _page_mesh() -> ArrayMesh:
+	var half_length: float = SHEET_SIZE.y * 0.5
+	var mesh: ArrayMesh = ArrayMesh.new()
+	for side: int in range(2):
+		var up: float = 1.0 if side == 0 else -1.0
+		var vertices: PackedVector3Array = PackedVector3Array()
+		var normals: PackedVector3Array = PackedVector3Array()
+		var uvs: PackedVector2Array = PackedVector2Array()
+		var indices: PackedInt32Array = PackedInt32Array()
+		for column: int in range(PAGE_STRIPS + 1):
+			var u: float = float(column) / float(PAGE_STRIPS)
+			for far: int in range(2):
+				vertices.append(Vector3(u * SHEET_SIZE.x, 0.0, -half_length if far == 0 else half_length))
+				normals.append(Vector3.UP * up)
+				uvs.append(Vector2(u if side == 0 else 1.0 - u, 0.0 if far == 0 else 1.0))
+		for column: int in range(PAGE_STRIPS):
+			var a: int = column * 2         # far edge, this column
+			var b: int = a + 2              # far edge, next column
+			var c: int = a + 3              # near edge, next column
+			var d: int = a + 1              # near edge, this column
+			indices.append_array([a, b, c, a, c, d] if side == 0 else [a, c, b, a, d, c])
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = vertices
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
+		arrays[Mesh.ARRAY_INDEX] = indices
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+static func _plain_paper() -> Texture2D:
+	var image: Image = Image.create(4, 4, false, Image.FORMAT_RGB8)
+	image.fill(PAPER_PLAIN)
+	return ImageTexture.create_from_image(image)
+
+
+## Prints the leaflet: the inside (the rules in two columns, one per page, the letters as big as the
+## pages allow) and the outside (the cover with the title, the back plain). Each side is drawn once
+## in a 2D viewport; until then the pages show plain paper.
+func _print_sheet() -> void:
+	var font: Font = ThemeDB.fallback_font
+	var page: Vector2 = Vector2(PRINT_PAGE_PX)
+	var paragraphs: PackedStringArray = RULES_TEXT.replace("\r", "").split("\n\n")
+	_rules_columns = PackedStringArray(["\n\n".join(paragraphs.slice(0, RULES_LEFT_PARAGRAPHS)),
+			"\n\n".join(paragraphs.slice(RULES_LEFT_PARAGRAPHS))])
+	_rules_font_px = 48
+	while _rules_font_px > 10:
+		var margin: float = PRINT_MARGIN * _rules_font_px
+		var fits: bool = true
+		for column: String in _rules_columns:
+			var used: Vector2 = font.get_multiline_string_size(column, HORIZONTAL_ALIGNMENT_LEFT, page.x - 2.0 * margin, _rules_font_px)
+			fits = fits and used.y <= page.y - 2.0 * margin
+		if fits:
+			break
+		_rules_font_px -= 1
+	var inside: Texture2D = await _print_spread(_paint_inside)
+	var outside: Texture2D = await _print_spread(_paint_outside)
+	if inside == null or outside == null:
+		return
+	# Bottom page: the right inner page and the back; cover page: the cover and the left inner page.
+	var printed: Array[Texture2D] = [inside, outside, outside, inside]
+	var halves: PackedFloat32Array = PackedFloat32Array([0.5, 0.0, 0.5, 0.0])
+	for index: int in range(4):
+		_sheet_looks[index].set_shader_parameter("print_tex", printed[index])
+		_sheet_looks[index].set_shader_parameter("print_rect", Vector4(halves[index], 0.0, 0.5, 1.0))
+
+
+## Draws one side of the leaflet (both pages, PRINT_PAGE_PX each) on paper with `painter` and returns
+## it with mipmaps, or null where nothing is drawn (a run without a screen).
+func _print_spread(painter: Callable) -> Texture2D:
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = Vector2i(PRINT_PAGE_PX.x * 2, PRINT_PAGE_PX.y)
+	viewport.disable_3d = true
+	viewport.transparent_bg = false
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var canvas: Control = Control.new()
+	canvas.size = Vector2(viewport.size)
+	canvas.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	canvas.draw.connect(func() -> void:
+		canvas.draw_texture_rect(_paper, Rect2(Vector2.ZERO, canvas.size), true)
+		painter.call(canvas))
+	viewport.add_child(canvas)
+	add_child(viewport)
+	for frame: int in range(2):
+		await RenderingServer.frame_post_draw
+	var image: Image = viewport.get_texture().get_image()
+	viewport.queue_free()
+	if image == null or image.is_empty():
+		return null
+	image.convert(Image.FORMAT_RGB8)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
+
+
+## The inside of the leaflet: the rules, one column per page, and a faint crease.
+func _paint_inside(canvas: Control) -> void:
+	var font: Font = ThemeDB.fallback_font
+	var page: Vector2 = Vector2(PRINT_PAGE_PX)
+	var margin: float = PRINT_MARGIN * _rules_font_px
+	for index: int in range(2):
+		canvas.draw_multiline_string(font, Vector2(page.x * index + margin, margin + font.get_ascent(_rules_font_px)),
+				_rules_columns[index], HORIZONTAL_ALIGNMENT_LEFT, page.x - 2.0 * margin, _rules_font_px, -1, INK)
+	canvas.draw_line(Vector2(page.x, 0.0), Vector2(page.x, page.y), Color(0.0, 0.0, 0.0, 0.07), 2.0)
+
+
+## The outside of the leaflet: the back (left) plain, the cover (right) with the title.
+func _paint_outside(canvas: Control) -> void:
+	var font: Font = ThemeDB.fallback_font
+	var page: Vector2 = Vector2(PRINT_PAGE_PX)
+	var ink: Color = edition.card_color if edition != null else INK
+	canvas.draw_string(font, Vector2(page.x, page.y * 0.42), CardDeck.GAME_NAME.to_upper(), HORIZONTAL_ALIGNMENT_CENTER, page.x, 200, ink)
+	canvas.draw_rect(Rect2(page.x * 1.3, page.y * 0.475, page.x * 0.4, 5.0), ink)
+	canvas.draw_string(font, Vector2(page.x, page.y * 0.57), "pravidla", HORIZONTAL_ALIGNMENT_CENTER, page.x, 80, INK)
+
+
+## How far the leaflet is open (0 folded, 1 open before the eyes): both pages turn on the fold.
+func _set_sheet_open(amount: float) -> void:
+	_read_open = amount
+	var eased: float = smoothstep(0.0, 1.0, amount)
+	_sheet_base.rotation = Vector3(0.0, 0.0, READ_PAGE_TILT * eased)
+	_sheet_cover.rotation = Vector3(0.0, 0.0, lerpf(SHEET_SPRING, PI - READ_PAGE_TILT, eased))
+	for index: int in range(_sheet_looks.size()):
+		# The cover lies turned over: its free edge curls towards its down side.
+		_sheet_looks[index].set_shader_parameter("bow", READ_BOW * eased * (1.0 if index < 2 else -1.0))
+		_sheet_looks[index].set_shader_parameter("fold_shade", READ_FOLD_SHADE * eased)
+
+
+## How the leaflet is lit: 0 as on the table under the lamp, 1 before the eyes.
+func _set_read_light(amount: float) -> void:
+	_read_light = amount
+	for look: ShaderMaterial in _sheet_looks:
+		look.set_shader_parameter("tint", PAPER_DIM.lerp(READ_TINT, amount))
+		look.set_shader_parameter("glow", READ_GLOW * amount)
+
+
+## Where the open rules are read: square before the eyes, the fold in the middle of the view, as near
+## as lets the nearest edges (the pages lean and curl towards the eyes) fill READ_FILL of the view.
+func _read_pose() -> Transform3D:
+	var reach: float = tan(deg_to_rad(_view_fov) * 0.5) * READ_FILL
+	var view_size: Vector2 = get_viewport().get_visible_rect().size
+	var aspect: float = view_size.x / maxf(view_size.y, 1.0)
+	var nearest: float = maxf(SHEET_SIZE.y * 0.5 / reach, SHEET_SIZE.x * cos(READ_PAGE_TILT) / (reach * aspect))
+	var depth: float = nearest + SHEET_SIZE.x * sin(READ_PAGE_TILT) + READ_BOW
+	var right: Vector3 = _view.basis.x.normalized()
+	var toward_eyes: Vector3 = _view.basis.z.normalized()
+	var turn: Basis = Basis(right, toward_eyes, right.cross(toward_eyes))
+	return Transform3D(turn, _view.origin - toward_eyes * depth + right * (SHEET_SIZE.x * 0.5))
+
+
+## True while the rules are taken up before the eyes (on their way, open or going back).
+func rules_shown() -> bool:
+	return _read_state != 0
+
+
+## Font size of the printed rules, in pixels of a printed page (PRINT_PAGE_PX).
+func rules_font_px() -> int:
+	return _rules_font_px
+
+
+## Takes the rules up before the local player's eyes, then opens them.
+func _read_rules() -> void:
+	if _read_state != 0 or _sheet == null:
+		return
+	_read_state = 1
+	_stop_flight(_sheet)
+	var from: Transform3D = _sheet.global_transform
+	var tween: Tween = create_tween()
+	_sheet.set_meta(&"tween", tween)
+	tween.tween_method(func(amount: float) -> void:
+		_sheet.global_transform = _between(from, _read_pose(), amount, 0.0)
+		_set_read_light(amount), 0.0, 1.0, READ_LIFT_SEC)
+	tween.tween_method(_set_sheet_open, 0.0, 1.0, READ_OPEN_SEC)
+
+
+## Folds the rules and puts them back at their place on the table; `at_once`: there at once.
+func close_rules(at_once: bool = false) -> void:
+	if _read_state == 0 or (_read_state == 2 and not at_once) or _sheet == null:
+		return
+	_stop_flight(_sheet)
+	if at_once:
+		_read_state = 0
+		_set_sheet_open(0.0)
+		_set_read_light(0.0)
+		_sheet.global_transform = _sheet_home()
+		return
+	_read_state = 2
+	var tween: Tween = create_tween()
+	_sheet.set_meta(&"tween", tween)
+	tween.tween_method(_set_sheet_open, _read_open, 0.0, READ_OPEN_SEC * _read_open)
+	var start: Array = [_sheet.global_transform, _read_light]      # lambdas copy plain locals
+	tween.tween_callback(func() -> void:
+		start[0] = _sheet.global_transform
+		start[1] = _read_light)
+	tween.tween_method(func(amount: float) -> void:
+		_sheet.global_transform = _between(start[0], _sheet_home(), amount, 0.0)
+		_set_read_light(float(start[1]) * (1.0 - amount)), 0.0, 1.0, READ_LIFT_SEC)
+	tween.tween_callback(func() -> void: _read_state = 0)
+
+
+## The score pad: a block of paper (fine lines between the sheets on its sides), the top sheet with
+## its printed lines (`_update_pad`) and a binding strip at the far end.
 func _build_pad() -> void:
 	_pad = Node3D.new()
 	_pad.name = "ScorePad"
 	add_child(_pad)
-	_make_box(Vector3(PAD_SIZE.x, PAD_THICKNESS, PAD_SIZE.y), PAPER, 0.9, _pad, Vector3(0.0, PAD_THICKNESS * 0.5, 0.0))
+	var block_height: float = PAD_THICKNESS - 0.0004
+	var block: MeshInstance3D = _make_box(Vector3(PAD_SIZE.x - 0.0008, block_height, PAD_SIZE.y - 0.0008), PAPER_DIM, 0.9, _pad,
+			Vector3(0.0, block_height * 0.5, 0.0))
+	var edges: StandardMaterial3D = block.material_override
+	edges.albedo_texture = _sheet_edges()
+	edges.uv1_triplanar = true
+	edges.uv1_scale = Vector3(1.0, 1.0 / PAD_EDGE_TILE, 1.0)
+	var sheet: PlaneMesh = PlaneMesh.new()
+	sheet.size = PAD_SIZE
+	var top: MeshInstance3D = _make_piece(sheet, PAPER_DIM, 0.9, _pad, Vector3(0.0, PAD_THICKNESS, 0.0))
+	var paper: StandardMaterial3D = top.material_override
+	paper.albedo_texture = _paper
+	paper.uv1_scale = Vector3(PAD_SIZE.x / PAPER_TILE, PAD_SIZE.y / PAPER_TILE, 1.0)
+	paper.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_make_box(Vector3(PAD_SIZE.x, PAD_THICKNESS + 0.001, 0.016), edition.card_color, 0.7, _pad,
 			Vector3(0.0, (PAD_THICKNESS + 0.001) * 0.5, -PAD_SIZE.y * 0.5 + 0.008))
+	_pad_print = Node3D.new()
+	_pad.add_child(_pad_print)
 	_pad_labels = Node3D.new()
 	_pad.add_child(_pad_labels)
+
+
+## The side of a block of paper sheets: a fine darker line between two sheets, tiling up the side.
+static func _sheet_edges() -> Texture2D:
+	var image: Image = Image.create(2, 8, false, Image.FORMAT_RGB8)
+	for row: int in range(8):
+		var shade: float = 0.8 if row % 4 == 3 else 1.0
+		for column: int in range(2):
+			image.set_pixel(column, row, Color(PAPER_PLAIN.r * shade, PAPER_PLAIN.g * shade, PAPER_PLAIN.b * shade))
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
 
 
 ## A short yellow pencil. It lies along the node's -Z with the tip at the far end; the node's origin
@@ -1929,7 +2262,7 @@ func _text(parent: Node3D, text: String, at: Vector3, font_size: int, color: Col
 	var label: Label3D = Label3D.new()
 	label.text = text
 	label.font_size = font_size
-	label.pixel_size = 0.0004
+	label.pixel_size = TEXT_PIXEL
 	label.modulate = color
 	label.outline_size = 0
 	label.shaded = false
@@ -1943,24 +2276,41 @@ func _text(parent: Node3D, text: String, at: Vector3, font_size: int, color: Col
 	return label
 
 
-## Writes names, the last rounds and the totals on the pad.
+## Writes names, the last rounds and the totals on the pad in pencil, between its printed lines.
 func _update_pad() -> void:
-	for child: Node in _pad_labels.get_children():
-		child.queue_free()
+	for holder: Node3D in [_pad_labels, _pad_print]:
+		for child: Node in holder.get_children():
+			child.queue_free()
 	if rules == null:
 		return
 	var count: int = _seats.size()
 	var column_step: float = (PAD_SIZE.x - 0.020) / float(count)
+	var room: float = column_step - 0.004
 	var y: float = PAD_THICKNESS + 0.0006
 	var rows: Array[PackedInt32Array] = rules.history.slice(maxi(rules.history.size() - 5, 0))
 	for seat: int in range(count):
 		var x: float = (float(seat) - float(count - 1) * 0.5) * column_step
 		var won: bool = rules.winners.has(seat)
-		_text(_pad_labels, seat_name(seat).left(5), Vector3(x, y, -0.072), 26, WINNER if won else INK)
+		var name_text: String = seat_name(seat).left(5)
+		_text(_pad_labels, name_text, Vector3(x, y, -0.072), _fit_font(name_text, room, 24), WINNER if won else PENCIL)
 		for row: int in range(rows.size()):
-			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.046 + float(row) * 0.020), 36, INK)
-		_text(_pad_labels, str(rules.totals[seat]), Vector3(x, y, 0.078), 46, WINNER if won else INK)
+			_text(_pad_labels, str(rows[row][seat]), Vector3(x, y, -0.046 + float(row) * 0.020), _fit_font(str(rows[row][seat]), room, 36), PENCIL)
+		var total: String = str(rules.totals[seat])
+		_text(_pad_labels, total, Vector3(x, y, 0.078), _fit_font(total, room, 46), WINNER if won else PENCIL)
 		if _dropped.has(seat):
-			_text(_pad_labels, "ze 100", Vector3(x, y, 0.048), 28, WINNER)
-	_make_box(Vector3(PAD_SIZE.x - 0.016, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, -0.059))
-	_make_box(Vector3(PAD_SIZE.x - 0.016, 0.0004, 0.0018), INK, 0.9, _pad_labels, Vector3(0.0, y, 0.061))
+			_text(_pad_labels, "ze 100", Vector3(x, y, 0.048), _fit_font("ze 100", room, 28), WINNER)
+	# Printed on the sheet: a line under the names, one over the totals, one between two columns.
+	var print_y: float = PAD_THICKNESS + 0.0002
+	for line_z: float in [-0.059, 0.061]:
+		_make_box(Vector3(PAD_SIZE.x - 0.012, 0.0002, 0.0010), PAD_PRINT, 0.9, _pad_print, Vector3(0.0, print_y, line_z))
+	for gap: int in range(1, count):
+		_make_box(Vector3(0.0008, 0.0002, 0.172), PAD_PRINT, 0.9, _pad_print, Vector3((float(gap) - float(count) * 0.5) * column_step, print_y, 0.006))
+
+
+## The biggest font size up to `largest` at which `text` is at most `width` metres wide on the table.
+static func _fit_font(text: String, width: float, largest: int) -> int:
+	var font: Font = ThemeDB.fallback_font
+	var font_px: int = largest
+	while font_px > 10 and font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_px).x * TEXT_PIXEL > width:
+		font_px -= 1
+	return font_px

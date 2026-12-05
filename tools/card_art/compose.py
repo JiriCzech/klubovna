@@ -9,6 +9,7 @@ rank look the same: the game has no use for suits.
 from __future__ import annotations
 
 import math
+import random
 from types import ModuleType
 from typing import List, Optional, Tuple
 
@@ -194,6 +195,53 @@ def linen(size: int = 128, threads: int = 8) -> Image.Image:
             dy = (height(x, y + 1) - height(x, y - 1)) * 0.9
             length = math.sqrt(dx * dx + dy * dy + 1.0)
             pixels.append((round(127.5 - 127.5 * dx / length), round(127.5 - 127.5 * dy / length), round(127.5 + 127.5 / length)))
+    image = Image.new("RGB", (size, size))
+    image.putdata(pixels)
+    return image
+
+
+PAPER_TONE: Color = (238, 232, 217)     # plain paper of the score pad and the rules leaflet
+
+
+def _tiling_noise(rng: random.Random, size: int, cells: int) -> Image.Image:
+    """Smooth random values (L, around 128), `cells` blobs across, that tile without a seam."""
+    small = Image.new("L", (cells, cells))
+    small.putdata([rng.randint(0, 255) for _ in range(cells * cells)])
+    tiled = Image.new("L", (cells * 3, cells * 3))
+    for i in range(3):
+        for j in range(3):
+            tiled.paste(small, (i * cells, j * cells))
+    return tiled.resize((size * 3, size * 3), Image.BICUBIC).crop((size, size, size * 2, size * 2))
+
+
+def paper(size: int = 256, seed: int = 7) -> Image.Image:
+    """A tiling picture of plain paper: warm off-white, a little cloudy, with fine fibres and grain.
+    In full light; the game dims it where the lamp hangs right above."""
+    rng = random.Random(seed)
+    cloud = _tiling_noise(rng, size, 5)
+    mottle = _tiling_noise(rng, size, 22)
+    fibres = Image.new("L", (size, size), 128)
+    d = ImageDraw.Draw(fibres)
+    for _ in range(700):
+        x, y = rng.uniform(0, size), rng.uniform(0, size)
+        angle = rng.uniform(0.0, math.pi)
+        step = rng.uniform(1.5, 5.5)
+        bend = rng.uniform(-0.35, 0.35)
+        tone = 128 + rng.choice((-1, 1)) * rng.randint(18, 40)
+        points = [(x, y)]
+        for _k in range(3):
+            angle += bend
+            x, y = x + math.cos(angle) * step, y + math.sin(angle) * step
+            points.append((x, y))
+        for ox in (-size, 0, size):          # drawn once per neighbouring tile, so it tiles
+            for oy in (-size, 0, size):
+                d.line([(px + ox, py + oy) for px, py in points], fill=tone, width=1)
+    fibres = fibres.filter(ImageFilter.GaussianBlur(0.45))
+    pixels: List[Tuple[int, int, int]] = []
+    for c, m, f in zip(cloud.getdata(), mottle.getdata(), fibres.getdata()):
+        grain = rng.uniform(-1.0, 1.0) * 0.012
+        light = 1.0 + (c - 128) / 128.0 * 0.035 + (m - 128) / 128.0 * 0.02 + (f - 128) / 128.0 * 0.10 + grain
+        pixels.append(tuple(max(0, min(255, round(v * light))) for v in PAPER_TONE))
     image = Image.new("RGB", (size, size))
     image.putdata(pixels)
     return image

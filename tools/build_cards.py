@@ -6,7 +6,7 @@
 
 The game's files (normally `--out godot/assets/cards/<edition>`): atlas.png (all faces, back, blank),
 atlas_foil.png (where the foil is), linen.png (paper finish), box.png (box cover), box_side.png (a side
-of the box lid), edition.json (names).
+of the box lid), paper.png (the paper of the score pad and the rules), edition.json (names).
 """
 
 import argparse
@@ -44,6 +44,7 @@ def main() -> None:
         compose.linen().save(os.path.join(args.out, "linen.png"))
         compose.box_cover(edition).save(os.path.join(args.out, "box.png"))
         compose.box_side(edition).save(os.path.join(args.out, "box_side.png"))
+        compose.paper().save(os.path.join(args.out, "paper.png"))
         data = {
             "id": edition.ID,
             "name": edition.NAME,

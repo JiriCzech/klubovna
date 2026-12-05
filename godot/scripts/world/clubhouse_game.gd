@@ -41,7 +41,6 @@ const PROMPT_BOTTOM_FOCUS: float = -34.0
 const TEST_END_SCORE: int = 30
 ## The autotest grows the local card row to this many cards (the longest row the table is laid out for).
 const LONG_ROW: int = 8
-const RULES_LEFT_PARAGRAPHS: int = 5        # paragraphs of the rules text in the left column of the sheet
 ## Autotest: one rank of each kind of power (KUK, ŠPEH, VÝMĚNA).
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
@@ -59,8 +58,6 @@ var _shards: Array[RigidBody3D] = []
 var _curtain_amount: float = 0.0
 var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
-var _rules_panel: Control = null
-var _rules_texts: Array[Label] = []
 var _repeat_left: float = 0.0
 var _focus_dir: Vector3 = Vector3.BACK                  # focus mode: from the table centre to the own seat
 var _zoom: float = 0.0                                  # focus mode: how far the view is zoomed in right now (0..1)
@@ -250,9 +247,6 @@ func _build_card_table() -> void:
 	_card_table.set_box(_props.get(CARD_BOX_ID))
 	_card_table.open_requested.connect(func() -> void: _state.request_open_table_game(_player.participant_id, CARD_BOX_ID))
 	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_player.participant_id))
-	_card_table.rules_sheet_requested.connect(func() -> void:
-		_fit_rules_sheet()
-		_rules_panel.visible = not _rules_panel.visible)
 	_state.table_game_opened.connect(_on_table_game_opened)
 	_state.table_game_packed.connect(_on_table_game_packed)
 	_card_table.prepare(_room.table_center(), CardEdition.load_edition())
@@ -286,43 +280,6 @@ func _build_hud() -> void:
 	_hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hint.offset_bottom = -24.0
 	add_child(_hint)
-
-	_rules_panel = CenterContainer.new()
-	_rules_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_rules_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_rules_panel.visible = false
-	add_child(_rules_panel)
-	var sheet: PanelContainer = PanelContainer.new()
-	var sheet_style: StyleBoxFlat = StyleBoxFlat.new()
-	sheet_style.bg_color = Color(0.96, 0.93, 0.85, 0.98)
-	sheet_style.set_corner_radius_all(6)
-	sheet_style.set_content_margin_all(26.0)
-	sheet.add_theme_stylebox_override("panel", sheet_style)
-	sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_rules_panel.add_child(sheet)
-	var sheet_column: VBoxContainer = VBoxContainer.new()
-	sheet_column.add_theme_constant_override("separation", 12)
-	sheet.add_child(sheet_column)
-	var sheet_title: Label = Label.new()
-	sheet_title.text = CardDeck.GAME_NAME.to_upper()
-	sheet_title.add_theme_font_size_override("font_size", 30)
-	sheet_title.add_theme_color_override("font_color", Color(0.66, 0.12, 0.11))
-	sheet_column.add_child(sheet_title)
-	# The text stands in two columns of whole paragraphs. (A working copy with Windows line ends
-	# carries a carriage return in every line of the text; a Label would draw it as an empty line.)
-	var sheet_columns: HBoxContainer = HBoxContainer.new()
-	sheet_columns.add_theme_constant_override("separation", 36)
-	sheet_column.add_child(sheet_columns)
-	var paragraphs: PackedStringArray = CardTable.RULES_TEXT.replace("\r", "").split("\n\n")
-	for part: PackedStringArray in [paragraphs.slice(0, RULES_LEFT_PARAGRAPHS), paragraphs.slice(RULES_LEFT_PARAGRAPHS)]:
-		var sheet_text: Label = Label.new()
-		sheet_text.text = "\n\n".join(part)
-		sheet_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		sheet_text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		sheet_text.add_theme_color_override("font_color", Color(0.13, 0.16, 0.20))
-		sheet_columns.add_child(sheet_text)
-		_rules_texts.append(sheet_text)
-	_fit_rules_sheet()
 
 	_menu = Control.new()
 	_menu.theme = UiKit.theme()
@@ -384,8 +341,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_ESCAPE:
 			if _settings.visible:
 				_show_settings(false)
-			elif _rules_panel.visible:
-				_rules_panel.visible = false
+			elif _card_table.rules_shown():
+				_card_table.close_rules()
 			elif _player.is_focused():
 				_leave_focus()
 			else:
@@ -411,7 +368,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _player.is_focused():
 		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 			var button: MouseButton = (event as InputEventMouseButton).button_index
-			if (button == MOUSE_BUTTON_WHEEL_UP or button == MOUSE_BUTTON_WHEEL_DOWN) and not _rules_panel.visible:
+			if (button == MOUSE_BUTTON_WHEEL_UP or button == MOUSE_BUTTON_WHEEL_DOWN) and not _card_table.rules_shown():
 				_zoom_at(_container.get_local_mouse_position(), 1 if button == MOUSE_BUTTON_WHEEL_UP else -1)
 			else:
 				_focus_click(button)
@@ -530,7 +487,6 @@ func _leave_focus() -> void:
 	_player.leave_focus()
 	_card_table.clear_hover()
 	_card_table.focus_ended()
-	_rules_panel.visible = false
 	_crosshair.visible = true
 	_prompt.offset_bottom = PROMPT_BOTTOM
 	if _autotest_dir.is_empty():
@@ -580,8 +536,8 @@ func _update_zoom(delta: float) -> void:
 
 
 func _focus_click(button: MouseButton) -> void:
-	if _rules_panel.visible:
-		_rules_panel.visible = false
+	if _card_table.rules_shown():
+		_card_table.close_rules()
 	elif button == MOUSE_BUTTON_LEFT:
 		_update_table_hover()
 		if bool(_card_table.hovered().get("drag", false)):
@@ -599,6 +555,9 @@ func _focus_click(button: MouseButton) -> void:
 
 func _focus_prompt() -> String:
 	var parts: PackedStringArray = PackedStringArray([_card_table.status_text()])
+	if _card_table.rules_shown():
+		parts.append_array(["[LTM] Zavřít pravidla", "[F] Zpět"])
+		return "    ".join(parts)
 	var hovered: Dictionary = _card_table.hovered()
 	if not hovered.is_empty():
 		parts.append("[LTM] %s" % hovered["text"])
@@ -1533,16 +1492,29 @@ func _play_cards() -> Dictionary:
 		if reach > 0.74:
 			problems.append("the parked box reaches %.3f m from the table centre (at most 0.74)" % reach)
 
-	# The rules sheet: the whole text fits into the window.
-	_fit_rules_sheet()
-	_rules_panel.visible = true
-	await _frames(3)
-	var sheet_box: Control = _rules_panel.get_child(0)
-	if not Rect2(Vector2.ZERO, size).encloses(sheet_box.get_global_rect()):
-		problems.append("the rules sheet does not fit into the window (%s in %s)" % [sheet_box.get_global_rect(), size])
-	out["rules_sheet_px"] = sheet_box.get_global_rect().size
+	# The rules: a folded leaflet; a click takes it up before the eyes and opens it, it is read from
+	# the paper itself, and a click folds it and puts it back (play test v03).
+	var leaflet_home: Vector3 = _card_table._sheet.global_position
+	await _test_zoom(leaflet_home, 4)
+	await _shot("p_rules_folded")
+	await _test_zoom(leaflet_home, -4)
+	await _test_zoom(_card_table._pad.global_position, 4)
+	await _shot("p_pad_close")
+	await _test_zoom(_card_table._pad.global_position, -4)
+	if not _table_use(_card_table.target_of_kind("sheet")):
+		problems.append("the rules could not be taken up")
+	await _seconds(CardTable.READ_LIFT_SEC + CardTable.READ_OPEN_SEC * 0.4)
+	var opening: Tween = _card_table._sheet.get_meta(&"tween")      # held while the picture is taken
+	opening.pause()
+	await _shot("p_rules_opening")
+	opening.play()
+	await _seconds(CardTable.READ_OPEN_SEC * 0.6 + 0.3)
+	problems.append_array(_rules_reading_problems(out))
 	await _shot("p_rules_sheet", true)
-	_rules_panel.visible = false
+	_focus_click(MOUSE_BUTTON_LEFT)
+	await _seconds(CardTable.READ_OPEN_SEC + CardTable.READ_LIFT_SEC + 0.3)
+	if _card_table.rules_shown() or _card_table._sheet.global_position.distance_to(leaflet_home) > 0.002:
+		problems.append("the rules did not go back to their place on the table")
 
 	# Shuffle and deal, one card per click.
 	if not _table_do({"cmd": "shuffle"}):
@@ -1833,6 +1805,8 @@ func _play_cards() -> Dictionary:
 	var packed_box: CardBox = _card_table._box_look
 	if packed_box != null and (not packed_box.lid.transform.is_equal_approx(packed_box.lid_closed()) or packed_box.global_basis.z.dot(Vector3.UP) < 0.95):
 		problems.append("after packing the box is not closed and lying cover up")
+	if _card_table._box.freeze:
+		problems.append("after packing the box stays frozen: it could not be carried away")
 	return out
 
 
@@ -1975,12 +1949,40 @@ func _parked_box() -> Dictionary:
 			"along": Vector2(up_print.x, up_print.z).normalized(), "half": look.cover_half()}
 
 
-## The letters of the rules sheet follow the height of the window, so the whole text fits into it.
-func _fit_rules_sheet() -> void:
-	var font_size: int = clampi(int(size.y / 45.0), 13, 24)
-	for text: Label in _rules_texts:
-		text.add_theme_font_size_override("font_size", font_size)
-		text.custom_minimum_size.x = float(font_size) * 33.0
+## Test helper: what is wrong with the open rules before the eyes: all of the leaflet in the view and
+## its letters by the fold (where the page is farthest from the eyes) at least as big on the screen as
+## on the old flat sheet (font size: window height / 45, between 13 and 24).
+func _rules_reading_problems(out: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	if not _card_table.rules_shown() or _card_table._read_open < 1.0:
+		problems.append("the rules did not open before the eyes")
+		return problems
+	var camera: Camera3D = _player.active_camera()
+	var view: Vector2 = camera.get_viewport().get_visible_rect().size
+	var page: Vector2 = CardTable.SHEET_SIZE
+	var base: Transform3D = _card_table._sheet_base.global_transform
+	var cover: Transform3D = _card_table._sheet_cover.global_transform
+	var corners: Array[Vector3] = []
+	for side: float in [-0.5, 0.5]:
+		corners.append(base * Vector3(page.x, CardTable.READ_BOW, page.y * side))
+		corners.append(cover * Vector3(page.x, -CardTable.READ_BOW, page.y * side))
+	var spread: Rect2 = Rect2(camera.unproject_position(corners[0]), Vector2.ZERO)
+	for corner: Vector3 in corners:
+		if camera.is_position_behind(corner):
+			problems.append("a corner of the open rules is behind the eyes")
+		spread = spread.expand(camera.unproject_position(corner))
+	if not Rect2(Vector2.ZERO, view).encloses(spread):
+		problems.append("the open rules do not fit into the view (%s in %s)" % [spread, view])
+	var fold_px: float = camera.unproject_position(base * Vector3(0.0, 0.0, -page.y * 0.5)).distance_to(
+			camera.unproject_position(base * Vector3(0.0, 0.0, page.y * 0.5)))
+	var letters: float = float(_card_table.rules_font_px()) * fold_px / float(CardTable.PRINT_PAGE_PX.y) / view.y * 1080.0
+	var old_letters: float = float(clampi(int(size.y / 45.0), 13, 24)) / size.y * 1080.0
+	out["rules_spread_px"] = spread.size.round()
+	out["rules_font_px_1080"] = snappedf(letters, 0.1)
+	out["rules_old_font_px_1080"] = snappedf(old_letters, 0.1)
+	if letters < old_letters:
+		problems.append("the rules read smaller than on the old flat sheet (%.1f px, was %.1f px of 1080)" % [letters, old_letters])
+	return problems
 
 
 ## Test helper: sends real input events through the engine, the way the mouse does. The other test
