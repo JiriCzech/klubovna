@@ -98,6 +98,7 @@ ATLAS_RECTS: Dict[str, Tuple[int, int, int, int]] = {     # x, y, w, h
     "arcade_screen": (640, 1408, 384, 512),
     "arcade_marquee": (1024, 1408, 512, 128),
     "night": (1024, 1536, 1024, 512),
+    "snow": (1124, 1960, 800, 64),          # plain snow at the bottom of the night picture
 }
 
 # Board game boxes: cover cell (w, h) in pixels, the rows at its bottom that hold the title, and the box in metres.
@@ -132,7 +133,11 @@ DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74,
         "vase": (0.02, -0.36)}                                                     # west wall; the vase stands between the monitors
 ARCADE = {"center_x": 2.92, "width": 0.66}                                         # north wall, east corner
 COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
-DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02}                           # south wall
+# South wall. The leaf (a loose prop) hangs on the west jamb, `gap` clear of the linings, its room side
+# `inset` behind the wall, and opens into the room by `open_deg`. Outside: a porch of boards (width, depth,
+# height), then snow up to the night picture, `outside` metres beyond the linings.
+DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02, "reveal": 0.16, "leaf": 0.045, "gap": 0.003, "inset": 0.01,
+        "open_deg": 90.0, "porch": (1.70, 1.30, 2.35), "outside": 2.6}
 # East wall. The sill stands `sill_out` proud of the wall; the curtain rod hangs `rod_out` from the wall,
 # `rod_rise` above the window. A curtain is `curtain_open` wide when drawn back and starts `curtain_side`
 # beyond the window edge.
@@ -240,6 +245,12 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
         "curtains": {
             "closed_scale": (WINDOW["width"] * 0.5 + WINDOW["curtain_side"] + 0.02) / WINDOW["curtain_open"],
             "panels": [{"id": c["id"], "mesh": c["mesh"], "transform": matrix_to_godot(c["matrix"])} for c in loose["curtains"]],
+        },
+        "door": {
+            "center": to_godot(wall_point("south", DOOR["center_x"], 0.0, 0.0)),
+            "inward": to_godot(wall_normal("south")), "width": DOOR["width"], "height": DOOR["height"],
+            "open_deg": DOOR["open_deg"], "porch_depth": DOOR["reveal"] + DOOR["porch"][1],
+            "mesh": loose["door"]["mesh"], "transform": matrix_to_godot(loose["door"]["matrix"]),
         },
         "window": {
             "center": to_godot(wall_point("east", WINDOW["center_y"], (WINDOW["sill_z"] + WINDOW["top_z"]) * 0.5, 0.0)),

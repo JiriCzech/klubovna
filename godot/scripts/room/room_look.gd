@@ -37,6 +37,7 @@ const UNLIT: Dictionary[String, Dictionary] = {
 ## Materials of loose props (not lightmapped, lit like the characters): texture set and roughness.
 const DYNAMIC: Dictionary[String, Dictionary] = {
 	"M_Wood": {"set": "wood"},
+	"M_WallPlanks": {"set": "wall"},
 	"M_Fabric": {"set": "fabric", "double_sided": true},
 	"M_Paint": {"roughness": 0.82},
 	"M_Gloss": {"roughness": 0.30},

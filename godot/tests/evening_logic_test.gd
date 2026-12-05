@@ -1,8 +1,9 @@
 extends SceneTree
 ## Unit tests of the start of the evening (G3 slice B): `EveningPlan` and `data/social/evening.json`,
-## `MessageThreads.post`, and the paths of `FriendWalk` from the door to every chair. The paths are
-## also swept with a body-sized capsule against the room's real collision (the room is loaded, nothing
-## is drawn):
+## `MessageThreads.post`, and the paths of `FriendWalk` from the porch to every chair. The paths are
+## also swept with a body-sized capsule against the room's real collision, and the doorway is checked:
+## open for a friend, shut for the player, no gap in the wall around it (the room is loaded, nothing is
+## drawn):
 ##
 ##   godot --headless --path godot --script res://tests/evening_logic_test.gd
 ##
@@ -278,13 +279,17 @@ func _test_path_shape() -> void:
 func _test_paths_clear() -> void:
 	var space: PhysicsDirectSpaceState3D = _room.get_world_3d().direct_space_state
 	var door: Vector3 = _room.door_inside(FriendWalk.DOOR_DEPTH)
+	var porch: Vector3 = _room.door_outside(FriendWalk.PORCH_WAIT)
 	var seat_ids: PackedStringArray = _room.seat_ids()
 	_check(seat_ids.size() == 4, "the room has four chairs (%d)" % seat_ids.size())
 	_check(_blocked(space, _room.seat_transform("north").origin) != "", "a body on a chair touches the chair (the sweep sees furniture)")
 	_check(_blocked(space, door) == "", "the point inside the door is clear (%s)" % _blocked(space, door))
+	_check(_blocked(space, porch) == "", "the porch point is clear (%s)" % _blocked(space, porch))
+	_test_doorway(space)
 	for seat_id: String in seat_ids:
 		var path: PackedVector3Array = FriendWalk.path_to_seat(door, _room.table_center(), _room.seat_transform(seat_id))
-		var from: Vector3 = door
+		path.insert(0, door)
+		var from: Vector3 = porch
 		var hit: String = ""
 		for point: Vector3 in path:
 			var length: float = from.distance_to(point)
@@ -295,18 +300,46 @@ func _test_paths_clear() -> void:
 				if not what.is_empty() and hit.is_empty():
 					hit = "%s at (%.2f, %.2f)" % [what, at.x, at.z]
 			from = point
-		_check(hit.is_empty(), "the way from the door to %s is clear for a body (touches %s)" % [seat_id, hit])
+		_check(hit.is_empty(), "the way from the porch to %s is clear for a body (touches %s)" % [seat_id, hit])
+
+
+## The doorway lets a friend through and stops the player; the slabs behind the wall beside and above the
+## door leave no gap. The small balls sit where only those slabs are (clear of the wall, the linings and
+## the porch).
+func _test_doorway(space: PhysicsDirectSpaceState3D) -> void:
+	var sill: Vector3 = _room.door_outside(0.12)
+	_check(_blocked(space, sill) == "", "the doorway is open for a friend (%s)" % _blocked(space, sill))
+	var player_hit: String = _blocked(space, sill, ClubhouseRoom.PHYSICS_DOORWAY)
+	_check(player_hit == "Doorway", "the doorway stops the player ('%s')" % player_hit)
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	var along: Vector3 = Vector3.UP.cross(outward).normalized()
+	for side: float in [-1.0, 1.0]:
+		var beside: Vector3 = _room.door_outside(0.3) + along * side * (_room.door_width() * 0.5 + 0.19) + Vector3.UP * 1.0
+		_check(_touches(space, beside, 0.1) != "", "the wall beside the door is closed at (%.2f, %.2f)" % [beside.x, beside.z])
+	var above: Vector3 = _room.door_outside(0.3) + Vector3.UP * (_room.door_height() + 0.15)
+	_check(_touches(space, above, 0.08) != "", "the wall above the door is closed")
 
 
 ## What a standing body at floor point `at` touches, or "".
-func _blocked(space: PhysicsDirectSpaceState3D, at: Vector3) -> String:
+func _blocked(space: PhysicsDirectSpaceState3D, at: Vector3, mask: int = ClubhouseRoom.PHYSICS_WORLD) -> String:
 	var capsule: CapsuleShape3D = CapsuleShape3D.new()
 	capsule.radius = BODY_RADIUS
 	capsule.height = BODY_HEIGHT
+	return _hit_name(space, capsule, Vector3(at.x, BODY_LIFT + BODY_HEIGHT * 0.5, at.z), mask)
+
+
+## What a ball of `radius` at `at` touches, or "".
+func _touches(space: PhysicsDirectSpaceState3D, at: Vector3, radius: float, mask: int = ClubhouseRoom.PHYSICS_WORLD) -> String:
+	var ball: SphereShape3D = SphereShape3D.new()
+	ball.radius = radius
+	return _hit_name(space, ball, at, mask)
+
+
+func _hit_name(space: PhysicsDirectSpaceState3D, shape: Shape3D, at: Vector3, mask: int) -> String:
 	var query: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
-	query.shape = capsule
-	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
-	query.transform = Transform3D(Basis.IDENTITY, Vector3(at.x, BODY_LIFT + BODY_HEIGHT * 0.5, at.z))
+	query.shape = shape
+	query.collision_mask = mask
+	query.transform = Transform3D(Basis.IDENTITY, at)
 	var hits: Array[Dictionary] = space.intersect_shape(query, 1)
 	if hits.is_empty():
 		return ""

@@ -69,9 +69,14 @@ var _hold_clearance: float = 0.0
 var _jump_wanted: bool = false
 
 
+## What the body bumps into while it walks: the room and the doorway. A friend who comes in through the
+## door walks with `PHYSICS_WORLD` alone.
+var world_mask: int = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY
+
+
 func _ready() -> void:
 	collision_layer = ClubhouseRoom.PHYSICS_PLAYER
-	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	collision_mask = world_mask
 	floor_snap_length = 0.12
 	floor_max_angle = deg_to_rad(50.0)
 	var capsule: CapsuleShape3D = CapsuleShape3D.new()
@@ -113,7 +118,7 @@ func _ready() -> void:
 	_arm.position = Vector3(0.48, NECK_DROP + 0.22, 0.0)
 	_arm.spring_length = THIRD_PERSON_DISTANCE
 	_arm.margin = 0.12
-	_arm.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	_arm.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY
 	_arm.add_excluded_object(get_rid())
 	_head.add_child(_arm)
 	_camera_third = Camera3D.new()
@@ -180,7 +185,7 @@ func _place_hands() -> void:
 	query.shape = _hold_probe
 	query.transform = Transform3D(Basis.IDENTITY, from)
 	query.motion = to - from
-	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY
 	query.exclude = _aim_exclude
 	var safe: float = get_world_3d().direct_space_state.cast_motion(query)[0]
 	if safe < 1.0:
@@ -401,4 +406,4 @@ func stand() -> void:
 	_head.position = Vector3(0.0, _eye_height - NECK_DROP, 0.0)
 	_head.rotation = Vector3.ZERO
 	collision_layer = ClubhouseRoom.PHYSICS_PLAYER
-	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	collision_mask = world_mask

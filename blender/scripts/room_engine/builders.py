@@ -1,12 +1,12 @@
 """Clubhouse geometry: shell, furniture and dressing. Everything is built from `layout.py` data.
 
 Groups (one exported object each):
-    Shell      walls, floor, ceiling, beams, trim, door, window, rugs, hearth, posters  (lightmapped, casts no shadow)
+    Shell      walls, floor, ceiling, beams, trim, door frame, porch, window, rugs, hearth, posters  (lightmapped, casts no shadow)
     Furniture  table, chairs, shelves, desk, arcade, couch, stove, lamp shade       (lightmapped, casts shadows)
     Detail     games on the shelf, monitors, buttons and other small things (lightmapped at low density, casts shadows)
     Emissive   neon tubes, screens, lamp bulbs and shades, fire, cord     (unlit)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
-    Backdrop   the night outside the window                               (unlit, hidden while baking)
+    Backdrop   the night outside the window and the door, snow outside    (unlit, hidden while baking)
     Prop_*     loose things the game moves: see `props.py`                (not lightmapped, hidden while baking)
 
 Wall-mounted things are built in a local frame that stands against the north wall: X to the right,
@@ -48,6 +48,14 @@ def atlas_quad(name: str, corners: Sequence[Sequence[float]]) -> bmesh.types.BMe
     return mk.quad(corners, [(u0, vb), (u1, vb), (u1, vt), (u0, vt)])
 
 
+def _board(kit: Kit, rng: random.Random, size: Sequence[float], matrix: Matrix, color: Color, bevel: float = 0.006,
+           material: str = "M_Wood", group: str = "Shell") -> bpy.types.Object:
+    """`Kit.wood` with its own random numbers: a new board does not move the grain of everything built after it."""
+    bm = mk.box(size[0], size[1], size[2], bevel)
+    mk.uv_grain(bm, 1.0, max(range(3), key=lambda a: size[a]), (rng.random(), rng.random()))
+    return kit.add(group, bm, matrix, material, color)
+
+
 def shade(color: Color, factor: float) -> Color:
     return (min(color[0] * factor, 1.0), min(color[1] * factor, 1.0), min(color[2] * factor, 1.0))
 
@@ -83,10 +91,19 @@ def build_shell(kit: Kit) -> None:
     kit.add("Shell", mk.quad(ceiling, [(c[1] / t + 0.37, c[0] / t + 0.21) for c in ceiling]), IDENTITY, "M_WallPlanks",
             L.CEILING_TINT, smooth=False)
 
-    # Walls: wood panelling below, wallpaper above. The east wall leaves a hole for the window.
+    # Walls: wood panelling below, wallpaper above. Holes for the window (east) and the door (south).
     win = L.WINDOW
     w0, w1 = win["center_y"] - win["width"] * 0.5, win["center_y"] + win["width"] * 0.5
+    door = L.DOOR
+    d0, d1 = door["center_x"] - door["width"] * 0.5, door["center_x"] + door["width"] * 0.5
+    own = random.Random(733)        # boards that came with the door opening
     for wall, half in (("north", hx), ("south", hx), ("east", hy), ("west", hy)):
+        if wall == "south":
+            for a0, a1 in ((-half, d0), (d1, half)):
+                _wall_piece(kit, wall, a0, a1, 0.0, L.WAINSCOT_Z, "M_WallPlanks", L.WAINSCOT_TINT)
+                _wall_piece(kit, wall, a0, a1, L.WAINSCOT_Z, h, "M_Wallpaper")
+            _wall_piece(kit, wall, d0, d1, door["height"], h, "M_Wallpaper")
+            continue
         _wall_piece(kit, wall, -half, half, 0.0, L.WAINSCOT_Z, "M_WallPlanks", L.WAINSCOT_TINT)
         if wall != "east":
             _wall_piece(kit, wall, -half, half, L.WAINSCOT_Z, h, "M_Wallpaper")
@@ -104,24 +121,34 @@ def build_shell(kit: Kit) -> None:
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             kit.wood("Shell", (p, p, h), place((sx * (hx - p * 0.5), sy * (hy - p * 0.5), h * 0.5)), color=L.WOOD_TINT_BEAM, bevel=0.01)
+    casing = door["width"] * 0.5 + 0.095        # outer edge of the door casing, from the door's centre
     for z, height, depth in ((0.045, 0.09, 0.018), (L.WAINSCOT_Z, 0.055, 0.03), (h - 0.035, 0.07, 0.018)):
         for sy in (-1.0, 1.0):
+            if sy < 0.0 and z < door["height"]:
+                # South wall: the skirting and the rail stop at the door casing.
+                west, east = (-hx + p, door["center_x"] - casing), (door["center_x"] + casing, hx - p)
+                kit.wood("Shell", (west[1] - west[0], depth, height), place(((west[0] + west[1]) * 0.5, sy * (hy - depth * 0.5), z)),
+                         color=L.WOOD_TINT_TRIM, bevel=0.004)
+                _board(kit, own, (east[1] - east[0], depth, height), place(((east[0] + east[1]) * 0.5, sy * (hy - depth * 0.5), z)),
+                       L.WOOD_TINT_TRIM, 0.004)
+                continue
             kit.wood("Shell", (2.0 * hx - 2.0 * p, depth, height), place((0.0, sy * (hy - depth * 0.5), z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
         for sx in (-1.0, 1.0):
             kit.wood("Shell", (depth, 2.0 * hy - 2.0 * p, height), place((sx * (hx - depth * 0.5), 0.0, z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
 
-    # Door (south wall): vertical planks, frame and handle.
-    door = wall_matrix("south", L.DOOR["center_x"])
-    dw, dh = L.DOOR["width"], L.DOOR["height"]
-    slab = mk.box(dw, 0.045, dh, 0.006)
-    mk.uv_grain(slab, L.PLANK_TILE, 2, kit.rand_offset())
-    kit.add("Shell", slab, door @ place((0.0, -0.03, dh * 0.5)), "M_WallPlanks", (0.92, 0.84, 0.78))
+    # Door (south wall): casing, linings through the wall and a threshold. The leaf is a loose prop
+    # (`props.py`) that the game opens. Outside: a porch of boards, open to the south.
+    frame = wall_matrix("south", door["center_x"])     # local: X along the wall, -Y into the room, +Y outside
+    dw, dh, reveal = door["width"], door["height"], door["reveal"]
+    kit.rand_offset()       # the leaf used to be built here: everything after it keeps its random numbers
     for sx in (-1.0, 1.0):
-        kit.wood("Shell", (0.09, 0.07, dh + 0.05), door @ place((sx * (dw * 0.5 + 0.05), -0.035, (dh + 0.05) * 0.5)), color=L.WOOD_TINT_BEAM)
-    kit.wood("Shell", (dw + 0.28, 0.07, 0.10), door @ place((0.0, -0.035, dh + 0.05)), color=L.WOOD_TINT_BEAM)
-    kit.paint("Shell", mk.box(0.045, 0.012, 0.16, 0.004), door @ place((dw * 0.5 - 0.09, -0.058, 1.02)), (0.50, 0.40, 0.20), "M_Gloss")
-    kit.paint("Shell", mk.cylinder(0.022, 0.05, 12, 0.006), door @ place((dw * 0.5 - 0.09, -0.085, 1.02), rot_x_deg=90.0),
-              (0.62, 0.50, 0.24), "M_Gloss")
+        kit.wood("Shell", (0.09, 0.07, dh + 0.05), frame @ place((sx * (dw * 0.5 + 0.05), -0.035, (dh + 0.05) * 0.5)), color=L.WOOD_TINT_BEAM)
+    kit.wood("Shell", (dw + 0.28, 0.07, 0.10), frame @ place((0.0, -0.035, dh + 0.05)), color=L.WOOD_TINT_BEAM)
+    for sx in (-1.0, 1.0):
+        _board(kit, own, (0.03, reveal, dh), frame @ place((sx * (dw * 0.5 + 0.015), reveal * 0.5, dh * 0.5)), L.WOOD_TINT_TRIM, 0.003)
+    _board(kit, own, (dw + 0.06, reveal, 0.03), frame @ place((0.0, reveal * 0.5, dh + 0.015)), L.WOOD_TINT_TRIM, 0.003)
+    _board(kit, own, (dw, reveal, 0.012), frame @ place((0.0, reveal * 0.5, 0.006)), L.WOOD_TINT_DARK, 0.002)
+    build_porch(kit, frame)
 
     # Framed posters.
     for poster in L.POSTERS:
@@ -136,6 +163,41 @@ def build_shell(kit: Kit) -> None:
             kit.wood("Shell", (w + 2.0 * rim, 0.02, rim), frame @ place((0.0, -0.01, sz * (ph + rim) * 0.5)), color=L.WOOD_TINT_FRAME, bevel=0.004)
         for sx in (-1.0, 1.0):
             kit.wood("Shell", (rim, 0.02, ph), frame @ place((sx * (w + rim) * 0.5, -0.01, 0.0)), color=L.WOOD_TINT_FRAME, bevel=0.004)
+
+
+def build_porch(kit: Kit, frame: Matrix) -> None:
+    """Outside the door (`frame`: the door's wall frame, +Y outside): floor, sides and roof of boards, open
+    to the south; snow from there to the night picture. Seen only through the open door."""
+    door = L.DOOR
+    pw, pd, ph = door["porch"]
+    t = L.PLANK_TILE
+    x0, x1, y0, y1 = -pw * 0.5, pw * 0.5, door["reveal"], door["reveal"] + pd
+    faces = [
+        # floor (boards run outwards), roof (boards run across), the two sides (boards stand upright)
+        ([(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)], lambda c: (c[1] / t, c[0] / t), L.WOOD_TINT_DARK),
+        ([(x0, y0, ph), (x0, y1, ph), (x1, y1, ph), (x1, y0, ph)], lambda c: (c[0] / t + 0.4, c[1] / t), L.WOOD_TINT_BEAM),
+        ([(x1, y1, 0.0), (x1, y0, 0.0), (x1, y0, ph), (x1, y1, ph)], lambda c: (c[2] / t + 0.2, c[1] / t), L.WAINSCOT_TINT),
+        ([(x0, y0, 0.0), (x0, y1, 0.0), (x0, y1, ph), (x0, y0, ph)], lambda c: (c[2] / t + 0.6, c[1] / t), L.WAINSCOT_TINT),
+    ]
+    for corners, uv, tint in faces:
+        kit.add("Shell", mk.quad(corners, [uv(c) for c in corners]), frame, "M_WallPlanks", tint, smooth=False)
+    # Snow blown onto the floor boards (which carry the walking): the bake leaves the porch dark, so without
+    # it the floor is a black hole under the night picture. A little darker than the snow outside.
+    u0, vt, u1, vb = atlas_uv("snow")
+    dusting = [(x0, y0, 0.004), (x1, y0, 0.004), (x1, y1, 0.004), (x0, y1, 0.004)]
+    kit.add("Backdrop", mk.quad(dusting, [(u0, vb), (u1, vb), (u1, vt), (u0, vt)]), frame, "M_Backdrop", (0.55, 0.55, 0.60), smooth=False)
+    # A beam along the roof's open edge and a post at each front corner.
+    rng = random.Random(737)
+    _board(kit, rng, (pw, 0.10, 0.12), frame @ place((0.0, y1 - 0.05, ph - 0.06)), L.WOOD_TINT_BEAM, 0.008)
+    for sx in (-1.0, 1.0):
+        _board(kit, rng, (0.10, 0.10, ph - 0.12), frame @ place((sx * (pw * 0.5 - 0.05), y1 - 0.05, (ph - 0.12) * 0.5)), L.WOOD_TINT_BEAM, 0.008)
+    # Snow up to the night picture.
+    far = door["reveal"] + door["outside"]
+    snow = [(-3.5, y1, -0.005), (3.5, y1, -0.005), (3.5, far, -0.005), (-3.5, far, -0.005)]
+    kit.add("Backdrop", mk.quad(snow, [(u0, vb), (u1, vb), (u1, vt), (u0, vt)]), frame, "M_Backdrop", smooth=False)
+    bw, bh = 6.4, 3.2
+    night = [(-bw * 0.5, far, -0.5), (bw * 0.5, far, -0.5), (bw * 0.5, far, bh - 0.5), (-bw * 0.5, far, bh - 0.5)]
+    kit.add("Backdrop", atlas_quad("night", night), frame, "M_Backdrop", smooth=False)
 
 
 def build_window(kit: Kit) -> None:

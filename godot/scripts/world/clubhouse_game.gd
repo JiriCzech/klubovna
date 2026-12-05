@@ -64,9 +64,13 @@ const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge
 const REACTIONS_ABOVE_PROMPT: float = 34.0    # ... to the reaction keys (the subtitle then goes above them)
 const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers a reaction
 ## The start of the evening (G3 slice B, `EveningPlan`): the autotest lets everything come this many times sooner.
-const EVENING_TEST_SPEED: float = 12.0
-const KNOCK_TO_ENTER_SEC: float = 1.6         # from the knock until the friend is inside
-const ENTER_TO_CLOSE_SEC: float = 0.8         # ... and until the door is shut behind
+## At 4 the knocks come 6.25 s apart, longer than one door cycle: each friend gets the door opened and shut.
+const EVENING_TEST_SPEED: float = 4.0
+const KNOCK_TO_OPEN_SEC: float = 1.6          # from the knock until the door starts to open
+const DOOR_SWING_SEC: float = 0.7             # the leaf swings open or shut in this time
+const ENTER_AT_OPEN: float = 0.75             # a friend steps in once the door is this far open
+const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend is this far past the leaf's reach
+const DOOR_SHUT_LATEST_SEC: float = 6.0       # ... or this long after the friend stepped in
 const GREETING_SEC: float = 3.2               # a greeting stays this long as a subtitle
 const ALL_SEATED_DELAY_SEC: float = 1.2       # after the last friend sits, somebody says so
 const OUTSIDE: Vector3 = Vector3(0.0, -20.0, 0.0)    # where friends wait before they come (out of sight)
@@ -130,7 +134,7 @@ var _friend_order: Array[int] = []           # the friends' participants in the 
 var _seat_wish: Dictionary[int, String] = {}     # participant -> the seat it likes
 var _seat_goal: Dictionary[int, String] = {}     # participant -> the seat it walks to
 var _outside: Array[int] = []                # friends who have not come in yet
-var _entries: Array[Dictionary] = []         # {participant, left, inside}: knocked, coming in
+var _entries: Array[Dictionary] = []         # {participant, phase, left}: knocked, waiting at the door, walking in
 var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair
 var _evening_line: Dictionary = {}           # {name, color, text, left}: a line said outside the card game
 var _all_seated_left: float = -1.0           # counts down to the "everybody here" line
@@ -138,7 +142,8 @@ var _objectives_over: bool = false           # the objective line ends for good 
 var _objective: Label = null                 # the first thing still to do, top left
 var _door_sound: AudioStreamPlayer3D = null
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
-var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": ""}
+var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
+		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
 
 
 func _ready() -> void:
@@ -300,6 +305,7 @@ func _build_friends() -> void:
 		friend.name = "Friend_%s" % seats[index]
 		friend.participant_id = participant
 		friend.has_view = false
+		friend.world_mask = ClubhouseRoom.PHYSICS_WORLD        # friends walk in through the doorway
 		friend.appearance = looks[index]
 		_world.add_child(friend)
 		_participants[participant] = friend
@@ -370,37 +376,74 @@ func _on_friend_knocked(friend: int) -> void:
 		return
 	_play_door(&"door_knock")
 	(_arrival_log["knock_s"] as Array).append(snappedf(_evening.clock, 0.01))
-	_entries.append({"participant": _friend_order[friend], "left": KNOCK_TO_ENTER_SEC, "inside": false})
+	_entries.append({"participant": _friend_order[friend], "phase": &"knocked", "left": KNOCK_TO_OPEN_SEC})
 
 
-## After a knock: the door opens and the friend is inside, greets and sets off; then the door shuts.
+## After a knock: the door opens; once it is open far enough the friend steps in from the porch, greets
+## and sets off. The door shuts when nobody is in its way any more.
 func _tick_entries(delta: float) -> void:
 	for index: int in range(_entries.size() - 1, -1, -1):
 		var entry: Dictionary = _entries[index]
 		entry["left"] = float(entry["left"]) - delta
-		if float(entry["left"]) > 0.0:
-			continue
-		if not bool(entry["inside"]):
-			_friend_comes_in(int(entry["participant"]))
-			entry["inside"] = true
-			entry["left"] = ENTER_TO_CLOSE_SEC
-		else:
-			_play_door(&"door_close")
+		var phase: StringName = entry["phase"]
+		if phase == &"knocked":
+			if float(entry["left"]) <= 0.0:
+				entry["phase"] = &"waiting"
+		elif phase == &"waiting":
+			if _room.get_door_open() >= ENTER_AT_OPEN:
+				_friend_comes_in(int(entry["participant"]))
+				entry["phase"] = &"walking"
+				entry["left"] = DOOR_SHUT_LATEST_SEC
+		elif float(entry["left"]) <= 0.0 or _clear_of_door(_participants[int(entry["participant"])]):
 			_entries.remove_at(index)
+	_tick_door(delta)
+
+
+## A friend who came in is out of the leaf's way: inside, and farther from the hinge than the leaf reaches.
+func _clear_of_door(friend: PlayerController) -> bool:
+	var hinge: Vector3 = _room.door_hinge()
+	var flat: Vector3 = Vector3(friend.global_position.x - hinge.x, 0.0, friend.global_position.z - hinge.z)
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	return flat.length() > _room.door_width() + DOOR_CLEAR_MARGIN and (friend.global_position - _room.door_outside(0.0)).dot(outward) < 0.0
+
+
+## The door swings open while somebody waits at it or walks in, else shut; it creaks as it starts to
+## open and thuds as it shuts.
+func _tick_door(delta: float) -> void:
+	var want_open: bool = false
+	for entry: Dictionary in _entries:
+		want_open = want_open or entry["phase"] != &"knocked"
+	var before: float = _room.get_door_open()
+	var now: float = move_toward(before, 1.0 if want_open else 0.0, delta / DOOR_SWING_SEC)
+	if now == before:
+		return
+	if before == 0.0:
+		_play_door(&"door_open")
+		_arrival_log["door_opens"] = int(_arrival_log["door_opens"]) + 1
+	_room.set_door_open(now)
+	_arrival_log["door_most"] = maxf(float(_arrival_log["door_most"]), now)
+	_arrival_log["leaf_most_deg"] = maxf(float(_arrival_log["leaf_most_deg"]), _room.door_leaf_angle_deg())
+	if now == 0.0:
+		_play_door(&"door_close")
+		_arrival_log["door_shuts"] = int(_arrival_log["door_shuts"]) + 1
 
 
 func _friend_comes_in(participant: int) -> void:
 	var friend: PlayerController = _participants[participant]
 	var seat_id: String = _free_seat_for(participant)
 	var door: Vector3 = _door_inside()
+	var porch: Vector3 = _room.door_outside(FriendWalk.PORCH_WAIT)
 	var path: PackedVector3Array = FriendWalk.path_to_seat(door, _room.table_center(), _room.seat_transform(seat_id)) \
 			if not seat_id.is_empty() else PackedVector3Array([door + Vector3(0.0, 0.0, -0.8)])
-	_play_door(&"door_open")
+	path.insert(0, door)
 	friend.process_mode = Node.PROCESS_MODE_INHERIT
 	friend.visible = true
 	friend.collision_layer = ClubhouseRoom.PHYSICS_PLAYER
-	friend.collision_mask = ClubhouseRoom.PHYSICS_WORLD
-	friend.place_at(door, path[0] - door)
+	friend.collision_mask = friend.world_mask
+	friend.place_at(porch, door - porch)
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	(_arrival_log["came_from_m"] as Array).append(snappedf((friend.global_position - _room.door_outside(0.0)).dot(outward), 0.01))
+	(_arrival_log["door_at_entry"] as Array).append(snappedf(_room.get_door_open(), 0.01))
 	_outside.erase(participant)
 	_seat_goal[participant] = seat_id
 	_walks[participant] = FriendWalk.new(friend, path)
@@ -1151,7 +1194,7 @@ func _on_prop_broke(prop_id: String) -> void:
 		shard.name = "%s_shard_%d" % [prop_id, _shards.size()]
 		shard.mass = SHARD_MASS
 		shard.collision_layer = ClubhouseRoom.PHYSICS_PROPS
-		shard.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER
+		shard.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER | ClubhouseRoom.PHYSICS_DOORWAY
 		shard.angular_damp = 0.8
 		var shape: CollisionShape3D = CollisionShape3D.new()
 		shape.shape = visual.mesh.create_convex_shape(true, false)
@@ -2896,7 +2939,7 @@ func _test_arrival(out: Dictionary) -> PackedStringArray:
 						greeting_shown = "%s %s" % [(_subtitle.get_child(0) as Label).text, (_subtitle.get_child(1) as Label).text]
 					break
 		if _outside.is_empty() and _entries.is_empty() and _walks.is_empty() and _all_friends_seated() \
-				and not String(_arrival_log["all_seated_line"]).is_empty():
+				and not String(_arrival_log["all_seated_line"]).is_empty() and _room.get_door_open() == 0.0:
 			break
 	out["seconds"] = snappedf(waited, 0.1)
 	out["knock_s"] = _arrival_log["knock_s"]
@@ -2957,6 +3000,61 @@ func _test_arrival(out: Dictionary) -> PackedStringArray:
 			var want: Dictionary = expected[index]
 			if String(got["from"]) != String(want["from"]) or String(got["text"]) != String(want["text"]):
 				problems.append("message %d is '%s: %s', not '%s: %s'" % [index, got["from"], got["text"], want["from"], want["text"]])
+	# The door opened all the way for the friends and is shut again; every friend stepped in from the porch.
+	var open_deg: float = float(_room.data.get("door", {}).get("open_deg", 90.0))
+	var came_from: Array = _arrival_log["came_from_m"]
+	out["door"] = {"opens": _arrival_log["door_opens"], "shuts": _arrival_log["door_shuts"], "most": snappedf(float(_arrival_log["door_most"]), 0.01),
+			"leaf_most_deg": snappedf(float(_arrival_log["leaf_most_deg"]), 0.1), "end": snappedf(_room.get_door_open(), 0.01),
+			"leaf_end_deg": snappedf(_room.door_leaf_angle_deg(), 0.1)}
+	out["came_from_m"] = came_from
+	if int(_arrival_log["door_opens"]) != _friend_order.size() or int(_arrival_log["door_shuts"]) != _friend_order.size():
+		problems.append("the door opened %d times and shut %d times (once each for each of %d friends)" % [int(_arrival_log["door_opens"]), int(_arrival_log["door_shuts"]), _friend_order.size()])
+	if float(_arrival_log["door_most"]) < 0.99 or float(_arrival_log["leaf_most_deg"]) < open_deg - 1.0:
+		problems.append("the door opened only %.2f of the way, its leaf turned %.1f° (%.0f° expected)" % [float(_arrival_log["door_most"]), float(_arrival_log["leaf_most_deg"]), open_deg])
+	if _room.get_door_open() > 0.0 or _room.door_leaf_angle_deg() > 0.5:
+		problems.append("the door is not shut at the end (%.2f, leaf %.1f°)" % [_room.get_door_open(), _room.door_leaf_angle_deg()])
+	if came_from.size() != _friend_order.size():
+		problems.append("%d friends stepped in from the porch (%d expected)" % [came_from.size(), _friend_order.size()])
+	for index: int in range(came_from.size()):
+		if float(came_from[index]) < FriendWalk.PORCH_WAIT - 0.1:
+			problems.append("friend %d stepped in %.2f m outside the wall, not from the porch" % [index, float(came_from[index])])
+	var door_at_entry: Array = _arrival_log["door_at_entry"]
+	out["door_at_entry"] = door_at_entry
+	for index: int in range(door_at_entry.size()):
+		if float(door_at_entry[index]) < ENTER_AT_OPEN - 0.01:
+			problems.append("the door was only %.2f open when friend %d stepped in" % [float(door_at_entry[index]), index])
+	# Open the door and look out: the porch, the snow and the night. Then walk at it: the doorway stops
+	# the player, the open door too.
+	var inside: Vector3 = _room.door_inside(1.7)
+	_player.place_at(inside, _room.door_outside(1.0) - inside)
+	_player.look_at_point(_room.door_outside(2.5) + Vector3.UP * 1.1)
+	await _physics_frames(4)
+	await _shot("00c_door_shut", true)
+	_room.set_door_open(1.0)
+	await _physics_frames(4)
+	await _shot("00d_door_open", true)
+	_player.set_move(Vector2(0.0, 1.0))
+	await _seconds(2.0)
+	_player.set_move(Vector2.ZERO)
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	var past_wall: float = (_player.global_position - _room.door_outside(0.0)).dot(outward)
+	out["walk_out_past_wall_m"] = snappedf(past_wall, 0.01)
+	if past_wall > 0.03 - PlayerController.BODY_RADIUS:
+		problems.append("the player walked out through the open door (%.2f m past the wall)" % past_wall)
+	_room.set_door_open(0.0)
+	# In third person with the back to the shut door, the camera stays in the room: the doorway stops the
+	# camera arm (it starts at the right shoulder, so the player stands that far left of the door's middle).
+	# With a camera on it the arm puts the camera at the contact itself (no margin): at the wall plane.
+	var inward: Vector3 = -outward
+	_player.place_at(_room.door_inside(0.32) - inward.cross(Vector3.UP).normalized() * 0.48, inward)
+	_player.set_first_person(false)
+	await _physics_frames(8)
+	var camera_past_wall: float = (_player.active_camera().global_position - _room.door_outside(0.0)).dot(outward)
+	out["third_person_camera_past_wall_m"] = snappedf(camera_past_wall, 0.001)
+	if camera_past_wall > 0.02:
+		problems.append("the third-person camera went out through the shut door (%.2f m past the wall)" % camera_past_wall)
+	await _shot("00e_third_person_at_door", true)
+	_player.set_first_person(true)
 	var spawn_at: Transform3D = _room.spawn_transform()
 	_player.place_at(spawn_at.origin, spawn_at.basis.z)
 	_player.look_at_point(_room.table_center() + Vector3.UP * 0.25)

@@ -26,6 +26,8 @@ const PHYSICS_WORLD: int = 1
 const PHYSICS_PROPS: int = 2
 const PHYSICS_PLAYER: int = 4
 const PHYSICS_INTERACT: int = 8
+## The doorway: it stops the player, the camera and thrown things, not the friends who come in.
+const PHYSICS_DOORWAY: int = 16
 
 ## Parsed `room.json`: seats, spawn, lights, camera shots (Godot coordinates).
 var data: Dictionary = {}
@@ -54,6 +56,9 @@ var fire_flicker_enabled: bool = true
 var spawn_static_props: bool = true
 
 var _prop_meshes: Dictionary[String, Mesh] = {}
+var _door_leaf: MeshInstance3D = null
+var _door_rest: Transform3D = Transform3D.IDENTITY
+var _door_amount: float = 0.0
 var _dynamic_materials: Dictionary[String, BaseMaterial3D] = {}
 var _curtains: Array[MeshInstance3D] = []
 var _curtain_rest: Array[Transform3D] = []
@@ -86,6 +91,7 @@ func _ready() -> void:
 	data = parsed
 	_build_model()
 	_build_curtains()
+	_build_door()
 	if spawn_static_props:
 		_build_static_props()
 	_build_lights()
@@ -121,11 +127,56 @@ func seat_ids() -> PackedStringArray:
 	return ids
 
 
-## The floor point `depth` metres inside the door, where somebody coming in stands first. The door is
-## in the south wall; the room build puts the player's spawn in front of it.
+## The floor point `depth` metres inside the door, where somebody coming in stands first.
 func door_inside(depth: float) -> Vector3:
-	var half_z: float = float(data.get("room", {}).get("half_z", 3.0))
-	return Vector3(spawn_transform().origin.x, 0.0, half_z - depth)
+	return _door_point(-depth)
+
+
+## The floor point `depth` metres outside the door's wall, on the porch.
+func door_outside(depth: float) -> Vector3:
+	return _door_point(depth)
+
+
+func door_width() -> float:
+	return float(data.get("door", {}).get("width", 0.9))
+
+
+func door_height() -> float:
+	return float(data.get("door", {}).get("height", 2.0))
+
+
+## The floor point of the leaf's hinge.
+func door_hinge() -> Vector3:
+	return Vector3(_door_rest.origin.x, 0.0, _door_rest.origin.z)
+
+
+func get_door_open() -> float:
+	return _door_amount
+
+
+## 0 = the door is shut, 1 = open (`open_deg` into the room). The leaf turns on its hinge, eased at both ends.
+func set_door_open(amount: float) -> void:
+	_door_amount = clampf(amount, 0.0, 1.0)
+	if _door_leaf != null:
+		var angle: float = deg_to_rad(float(data.get("door", {}).get("open_deg", 90.0))) * smoothstep(0.0, 1.0, _door_amount)
+		_door_leaf.transform = _door_rest.rotated_local(Vector3.UP, angle)
+
+
+## How far the leaf stands turned from shut, in degrees.
+func door_leaf_angle_deg() -> float:
+	if _door_leaf == null:
+		return 0.0
+	return rad_to_deg(_door_rest.basis.x.angle_to(_door_leaf.transform.basis.x))
+
+
+## A floor point on the line through the door's middle, `outward` metres out from the wall (negative: inside).
+## The door is in the south wall; without a door entry the spawn stands in front of it.
+func _door_point(outward: float) -> Vector3:
+	var door: Dictionary = data.get("door", {})
+	if not door.has("center"):
+		return Vector3(spawn_transform().origin.x, 0.0, float(data.get("room", {}).get("half_z", 3.0)) + outward)
+	var center: Vector3 = _vec(door["center"])
+	return Vector3(center.x, 0.0, center.z) - _vec(door["inward"]) * outward
 
 
 func spawn_transform() -> Transform3D:
@@ -225,9 +276,28 @@ func build_collision() -> StaticBody3D:
 		[Vector3(0.0, height + t * 0.5, 0.0), Vector3(2.0 * hx + 2.0 * t, t, 2.0 * hz + 2.0 * t)],
 		[Vector3(hx + t * 0.5, height * 0.5, 0.0), Vector3(t, height, 2.0 * hz + 2.0 * t)],
 		[Vector3(-hx - t * 0.5, height * 0.5, 0.0), Vector3(t, height, 2.0 * hz + 2.0 * t)],
-		[Vector3(0.0, height * 0.5, hz + t * 0.5), Vector3(2.0 * hx, height, t)],
 		[Vector3(0.0, height * 0.5, -hz - t * 0.5), Vector3(2.0 * hx, height, t)],
 	]
+	# The south wall's slab leaves the doorway open; the doorway gets a body of its own (PHYSICS_DOORWAY).
+	var door: Dictionary = data.get("door", {})
+	var x0: float = _vec(door["center"]).x - door_width() * 0.5 if door.has("center") else hx
+	var x1: float = x0 + door_width() if door.has("center") else hx
+	slabs.append([Vector3((-hx + x0) * 0.5, height * 0.5, hz + t * 0.5), Vector3(x0 + hx, height, t)])
+	if door.has("center"):
+		slabs.append([Vector3((x1 + hx) * 0.5, height * 0.5, hz + t * 0.5), Vector3(hx - x1, height, t)])
+		slabs.append([Vector3((x0 + x1) * 0.5, (door_height() + height) * 0.5, hz + t * 0.5), Vector3(x1 - x0, height - door_height(), t)])
+		var doorway: StaticBody3D = StaticBody3D.new()
+		doorway.name = "Doorway"
+		doorway.collision_layer = PHYSICS_DOORWAY
+		doorway.collision_mask = 0
+		body.add_child(doorway)
+		var gap: BoxShape3D = BoxShape3D.new()
+		gap.size = Vector3(x1 - x0, door_height(), t)
+		var gap_shape: CollisionShape3D = CollisionShape3D.new()
+		gap_shape.name = "Doorway"
+		gap_shape.shape = gap
+		gap_shape.position = Vector3((x0 + x1) * 0.5, door_height() * 0.5, hz + t * 0.5)
+		doorway.add_child(gap_shape)
 	for slab: Array in slabs:
 		var box: BoxShape3D = BoxShape3D.new()
 		box.size = slab[1]
@@ -415,6 +485,20 @@ func _build_curtains() -> void:
 		add_child(visual)
 		_curtains.append(visual)
 		_curtain_rest.append(visual.transform)
+
+
+## The door leaf (a loose prop of the room build), shut on its hinge.
+func _build_door() -> void:
+	var door: Dictionary = data.get("door", {})
+	if not door.has("mesh"):
+		return
+	_door_leaf = make_prop_visual(String(door["mesh"]))
+	if _door_leaf == null:
+		return
+	_door_leaf.name = "DoorLeaf"
+	_door_rest = transform_from(door["transform"])
+	_door_leaf.transform = _door_rest
+	add_child(_door_leaf)
 
 
 func _build_static_props() -> void:

@@ -1,14 +1,17 @@
 class_name FriendWalk
 extends RefCounted
-## A friend walks from just inside the door to a chair at the card table (G3 slice B). The path is fixed
-## geometry (`path_to_seat`, a pure function the logic test checks against the furniture): to a ring
-## around the table, along the ring the shorter way, then behind the chair. `step` turns the friend's
+## A friend walks from just inside the door to a chair at the card table (G3 slice B); the game puts it on
+## the porch first, with the point inside the door as its first point. The path is fixed geometry
+## (`path_to_seat`, a pure function the logic test checks against the furniture): to a ring around the
+## table, along the ring the shorter way, then behind the chair. `step` turns the friend's
 ## body towards the next point and walks it there through its own walking intent, like a player.
 ## Bodies of friends do not collide with the player or the loose props, so nothing blocks them; a body
 ## that makes no progress for STUCK_SEC is put on its next point, and that is counted (`rescues`).
 
 ## A friend comes in to this far from the door's wall (`ClubhouseRoom.door_inside`).
 const DOOR_DEPTH: float = 0.45
+## A friend waits this far out on the porch (`ClubhouseRoom.door_outside`) until the door opens.
+const PORCH_WAIT: float = 0.9
 ## Around the table centre, clear of the chairs: their backs end about 1.3 m from the centre.
 const RING_RADIUS: float = 1.75
 const RING_STEP: float = PI / 6.0

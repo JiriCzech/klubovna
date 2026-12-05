@@ -59,7 +59,7 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	body.mesh_names = room.prop_mesh_names(definition)
 	body.mass = MASSES.get(body.kind, 0.5)
 	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
-	body.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER
+	body.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER | ClubhouseRoom.PHYSICS_DOORWAY
 	body.continuous_cd = true
 	body.contact_monitor = true
 	body.max_contacts_reported = 4

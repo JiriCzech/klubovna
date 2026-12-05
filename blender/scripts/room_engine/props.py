@@ -1,4 +1,4 @@
-"""Loose things in the clubhouse: logs, the card game box, the vase and the curtains.
+"""Loose things in the clubhouse: logs, the card game box, the vase, the curtains and the door leaf.
 
 Every prop is built around its own origin in its own group (`Prop_<Name>`), so the room build exports
 it as a separate object (`Room_Prop_<Name>`) in the same GLB. Where each one stands goes to room.json.
@@ -8,6 +8,7 @@ Props are not lightmapped and are hidden during the light bake: the game moves t
 from __future__ import annotations
 
 import math
+import random
 from typing import Any, Dict, List, Sequence, Tuple
 
 import bmesh
@@ -152,8 +153,47 @@ def _curtain(kit: Kit) -> None:
     kit.add("Prop_Curtain", bm, IDENTITY, "M_Fabric", L.CURTAIN)
 
 
+DOOR_TINT: Color = (0.92, 0.84, 0.78)
+DOOR_LEDGE_TINT: Color = (0.78, 0.70, 0.64)
+DOOR_LEDGES = (0.22, 0.80, 1.78)            # heights of the ledges on the room side
+DOOR_HANDLE_Z = 1.02
+DOOR_BOTTOM = 0.015                          # clear of the threshold
+
+
+def _door(kit: Kit) -> None:
+    """The door leaf, hanging from its hinge at the local origin: it reaches towards -X, its room side at
+    Y = 0 facing -Y, its outside towards +Y. Ledges and braces on the room side, a knob on both sides.
+    Turned about +Z it opens into the room."""
+    d = L.DOOR
+    w, t = d["width"] - 2.0 * d["gap"], d["leaf"]
+    h = d["height"] - d["gap"] - DOOR_BOTTOM
+    rng = random.Random(907)
+    slab = mk.box(w, t, h, 0.004)
+    mk.uv_grain(slab, L.PLANK_TILE, 2, (rng.random(), rng.random()))
+    kit.add("Prop_Door", slab, place((-w * 0.5, t * 0.5, DOOR_BOTTOM + h * 0.5)), "M_WallPlanks", DOOR_TINT)
+    ledge = 0.13
+    for z in DOOR_LEDGES:
+        board = mk.box(w - 0.08, 0.025, ledge, 0.004)
+        mk.uv_grain(board, 1.0, 0, (rng.random(), rng.random()))
+        kit.add("Prop_Door", board, place((-w * 0.5, -0.0125, z)), "M_Wood", DOOR_LEDGE_TINT)
+    # Braces climb from the hinge side to the free side, between the ledges.
+    for low, high in zip(DOOR_LEDGES, DOOR_LEDGES[1:]):
+        x0, x1, z0, z1 = -0.07, -w + 0.07, low + ledge * 0.5, high - ledge * 0.5
+        board = mk.box(math.hypot(x1 - x0, z1 - z0), 0.022, 0.11, 0.004)
+        mk.uv_grain(board, 1.0, 0, (rng.random(), rng.random()))
+        kit.add("Prop_Door", board, place(((x0 + x1) * 0.5, -0.011, (z0 + z1) * 0.5), rot_y_deg=math.degrees(math.atan2(z1 - z0, x0 - x1))),
+                "M_Wood", DOOR_LEDGE_TINT)
+    for y_plate, y_knob in ((-0.005, -0.035), (t + 0.005, t + 0.035)):
+        kit.paint("Prop_Door", mk.box(0.045, 0.01, 0.16, 0.003), place((-w + 0.075, y_plate, DOOR_HANDLE_Z)), (0.50, 0.40, 0.20), "M_Gloss")
+        kit.paint("Prop_Door", mk.cylinder(0.022, 0.05, 12, 0.006), place((-w + 0.075, y_knob, DOOR_HANDLE_Z), rot_x_deg=90.0),
+                  (0.62, 0.50, 0.24), "M_Gloss")
+    for z in (0.32, 1.70):
+        kit.paint("Prop_Door", mk.cylinder(0.012, 0.11, 8, 0.002), place((0.0, 0.0, z)), (0.18, 0.17, 0.16), "M_Gloss")
+
+
 def build_props(kit: Kit) -> Dict[str, Any]:
-    """Build the prop meshes. Returns `props` (things with physics) and `curtains`, each with its world matrix."""
+    """Build the prop meshes. Returns `props` (things with physics), `curtains` and the `door` leaf, each with
+    its world matrix."""
     props: List[Dict[str, Any]] = []
 
     _log(kit)
@@ -183,4 +223,7 @@ def build_props(kit: Kit) -> Dict[str, Any]:
         {"id": "curtain_left", "mesh": "Room_Prop_Curtain", "matrix": base @ place((-outer, -win["rod_out"], 0.0))},
         {"id": "curtain_right", "mesh": "Room_Prop_Curtain", "matrix": base @ place((outer, -win["rod_out"], 0.0), rot_z_deg=180.0)},
     ]
-    return {"props": props, "curtains": curtains}
+    _door(kit)
+    d = L.DOOR
+    hinge = wall_matrix("south", d["center_x"]) @ place((d["width"] * 0.5 - d["gap"], d["inset"], 0.0))
+    return {"props": props, "curtains": curtains, "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
