@@ -725,12 +725,16 @@ func _test_ai_games() -> Dictionary:
 	var longest_row: int = 0
 	var shortest_row: int = 99
 	var wins: PackedInt32Array = PackedInt32Array([0, 0, 0, 0])
+	# Seats 2 and 3 sit only at the bigger tables, so wins by seat alone are no measure of strength.
+	var played: PackedInt32Array = PackedInt32Array([0, 0, 0, 0])
+	var wins_by_size: Dictionary = {2: [0, 0], 3: [0, 0, 0], 4: [0, 0, 0, 0]}
 	for game: int in range(120):
 		var seats: int = 2 + game % 3
 		var rules: CardGameRules = CardGameRules.new(seats, 1000 + game)
 		var brains: Array[CardGameAI] = []
 		for seat: int in range(seats):
 			brains.append(CardGameAI.new(seat, seats, 50 + game * 7 + seat, profiles[(seat + game) % profiles.size()], rules.config))
+			played[seat] += 1
 		rules.happened.connect(func(event: Dictionary) -> void:
 			for brain: CardGameAI in brains:
 				brain.observe(event)
@@ -763,6 +767,7 @@ func _test_ai_games() -> Dictionary:
 					finished = true
 					for winner: int in rules.winners:
 						wins[winner] += 1
+						wins_by_size[seats][winner] += 1
 				_:
 					var acted: bool = false
 					for seat: int in range(seats):
@@ -809,4 +814,5 @@ func _test_ai_games() -> Dictionary:
 	_check(counted["failed_sets"] == 0, "an NPC never names cards it is not sure are equal (%d failed sets)" % counted["failed_sets"])
 	return {"games": games, "rounds_per_game": snappedf(float(rounds) / 120.0, 0.1), "turns_per_round": snappedf(per_round, 0.1),
 			"caller_penalty_share": snappedf(float(counted["penalties"]) / float(maxi(rounds, 1)), 0.01), "wins_by_seat": wins,
+			"games_by_seat": played, "wins_by_size": wins_by_size,
 			"sets": counted["sets"], "takes_from_discard": counted["takes"], "shortest_row": shortest_row, "longest_row": longest_row}
