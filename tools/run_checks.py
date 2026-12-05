@@ -1,0 +1,111 @@
+"""Runs the project's checks and writes their logs to an output folder.
+
+    python tools/run_checks.py --out DIR [--mode MODE] [--godot PATH]
+
+Every mode first compiles all game scripts with the debugger (tests/script_warnings_test.gd) and
+fails on any GDScript warning; the windowed autotests do not show warnings. Then, by MODE:
+    warnings  nothing more
+    headless  card rules, card art and rule invariant tests (no window)
+    game      the game autotest (window)
+    window    card hold look-check, game autotest, room look-check, wardrobe line-up (window)
+    all       headless and window (default)
+
+Writes one log per step and summary.txt into DIR (pictures of the window steps into subfolders).
+The last line of summary.txt is CHECKS_OK (exit code 0) or CHECKS_FAIL (exit code 1). It fails on a
+non-zero exit or a timeout of any step, on any _FAIL, FAILED, SCRIPT ERROR or ERROR line in the
+logs, and when the warnings test did not report SCRIPT_WARNINGS_OK.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROJECT = ROOT / "godot"
+DEFAULT_GODOT = ROOT.parent.parent / "Godot" / "Godot_v4.7.2-stable_win64_console.exe"
+WINDOW = ["--resolution", "1280x720"]
+
+# name: (timeout in seconds, Godot arguments after --path; "{out}" is the step's picture folder)
+STEPS: dict[str, tuple[int, list[str]]] = {
+    # -d: only a run with the debugger reports GDScript warnings.
+    "warnings": (170, ["--headless", "-d", "--script", "res://tests/script_warnings_test.gd"]),
+    "rules": (170, ["--headless", "--script", "res://tests/card_rules_test.gd"]),
+    "art": (170, ["--headless", "--script", "res://tests/card_art_test.gd"]),
+    "invariants": (300, ["--headless", "--script", "res://tests/card_rules_invariants_test.gd"]),
+    "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
+    "auto": (500, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
+    "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
+    "wardrobe": (300, ["res://scenes/harness/wardrobe_lineup.tscn", *WINDOW, "--", "--out={out}"]),
+}
+MODES: dict[str, list[str]] = {
+    "warnings": ["warnings"],
+    "headless": ["warnings", "rules", "art", "invariants"],
+    "game": ["warnings", "auto"],
+    "window": ["warnings", "hold", "auto", "lookdev", "wardrobe"],
+    "all": ["warnings", "rules", "art", "invariants", "hold", "auto", "lookdev", "wardrobe"],
+}
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe"}
+RESULT_LINE = re.compile(
+    r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
+    r"|WARDROBE_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
+FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
+
+
+def run_step(godot: Path, name: str, out: Path) -> tuple[str, list[str]]:
+    """Runs one step; returns its exit code as text ("timeout" after the time limit) and its result lines."""
+    timeout, args = STEPS[name]
+    pictures = out / name
+    if name in WITH_PICTURES:
+        pictures.mkdir(parents=True, exist_ok=True)
+    args = [arg.replace("{out}", pictures.as_posix()) for arg in args]
+    log = out / f"{name}.log"
+    with log.open("wb") as sink:
+        try:
+            # The "q" answers the -d debugger prompt after a compile error, which would otherwise wait
+            # for input forever; the other steps get no input.
+            done = subprocess.run([str(godot), "--path", str(PROJECT), *args], stdout=sink,
+                                  stderr=subprocess.STDOUT, input=b"q\n" if name == "warnings" else b"",
+                                  timeout=timeout)
+            code = str(done.returncode)
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    return code, [line.rstrip() for line in lines if RESULT_LINE.search(line)]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=Path, required=True, help="folder for the logs and pictures")
+    parser.add_argument("--mode", choices=sorted(MODES), default="all")
+    parser.add_argument("--godot", type=Path, default=DEFAULT_GODOT)
+    args = parser.parse_args()
+    if not args.godot.is_file():
+        print(f"CHECKS_FAIL Godot not found: {args.godot}")
+        return 1
+    out: Path = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    summary: list[str] = []
+    results: list[str] = []
+    failed = False
+    for name in MODES[args.mode]:
+        code, lines = run_step(args.godot, name, out)
+        summary.append(f"{name} exit {code}")
+        print(summary[-1], flush=True)
+        results.extend(lines)
+        failed = failed or code != "0" or any(FAULT_LINE.search(line) for line in lines)
+    failed = failed or not any(line.startswith("SCRIPT_WARNINGS_OK") for line in results)
+    verdict = "CHECKS_FAIL" if failed else "CHECKS_OK"
+    summary += results + [f"done {args.mode}", verdict]
+    (out / "summary.txt").write_text("\n".join(summary) + "\n", encoding="utf-8")
+    for line in results:
+        print(line)
+    print(verdict)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
