@@ -34,6 +34,9 @@ func _ready() -> void:
 			# The exported game cannot be started on another scene; this is how its game test runs.
 			get_tree().change_scene_to_file.call_deferred(App.CLUBHOUSE_SCENE)
 			return
+		elif arg.begins_with("--finale-test=") or arg.begins_with("--finale-look="):
+			get_tree().change_scene_to_file.call_deferred(App.FINALE_SCENE)
+			return
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	theme = UiKit.theme()
 	App.set_ui_base()
@@ -145,6 +148,9 @@ func _build_menu() -> void:
 
 	_first_item = UiKit.menu_item("Hrát", _play)
 	_menu.add_child(_first_item)
+	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
+		ZombieFinale.start_outside = false
+		App.go_to(App.FINALE_SCENE)))
 	_menu.add_child(UiKit.menu_item("Postava", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
 	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))

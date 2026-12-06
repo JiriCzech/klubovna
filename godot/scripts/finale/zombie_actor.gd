@@ -1,0 +1,510 @@
+class_name ZombieActor
+extends CharacterBody3D
+## One of the dead in the finale: a generated character drawn dead (`CharacterZombie`), with hit boxes on its bones,
+## a navigation agent and the moves of `CharacterAction`. It stands, shambles after the living, lunges, holds and bites,
+## staggers when hit and falls dead. The rules (health, grabs, bites) are `FinaleState`'s; this is the body.
+## `ZombieFinale` picks its target and tells it what the state decided.
+
+signal fell(actor: ZombieActor)
+
+enum Mode { IDLE, CHASE, LUNGE, RECOVER, HOLD, FEED, STAGGER, DOWN, RISE }
+
+const BODY_RADIUS: float = 0.26
+const BODY_HEIGHT: float = 1.62
+const TURN_RATE: float = 4.0
+const GRAVITY: float = 9.8
+## How far in front of the one it holds the zombie stands.
+const HOLD_DISTANCE: float = 0.5
+const FALL_SECONDS: float = 0.75
+const RISE_SECONDS: float = 2.6
+const REPATH_SECONDS: float = 0.35
+## Hit boxes: bone -> [part, shape radius, share of the bone's length (0 = a ball on the joint)].
+const HIT_BOXES: Dictionary[String, Array] = {
+	"Head": [FinaleState.PART_HEAD, 0.115, 0.0],
+	"Chest": [FinaleState.PART_BODY, 0.17, 1.0],
+	"Spine": [FinaleState.PART_BODY, 0.16, 1.0],
+	"Hips": [FinaleState.PART_BODY, 0.165, 1.0],
+	"LeftUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0],
+	"RightUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0],
+	"LeftLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0],
+	"RightLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0],
+	"LeftUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0],
+	"RightUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0],
+	"LeftLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0],
+	"RightLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0],
+}
+
+## The id of this zombie in `FinaleState`.
+var zombie_id: int = 0
+var appearance: CharacterAppearance = null
+var config: FinaleConfig = null
+var rig: CharacterRig = null
+var action: CharacterAction = null
+var mode: Mode = Mode.IDLE
+## Who it goes for (a `PlayerController`) and that one's survivor id.
+var target: Node3D = null
+var target_id: int = 0
+var speed: float = 0.8
+var runner: bool = false
+## Decay of the look (0..1) and the seed of its patterns.
+var decay: float = 1.0
+var look_seed: int = 0
+## Where it heard something (a shot) when it has nobody to go for.
+var lure: Vector3 = Vector3.INF
+var audio: FinaleAudio = null
+
+var _agent: NavigationAgent3D = null
+var _hitboxes: Array[Area3D] = []
+var _mode_left: float = 0.0
+var _push: Vector3 = Vector3.ZERO
+var _yaw: float = 0.0
+var _repath_left: float = 0.0
+var _fall_direction: Vector3 = Vector3.FORWARD
+var _fall: float = 0.0
+var _hold_offset: Vector3 = Vector3.ZERO
+var _victim: Node3D = null
+var _groan_left: float = 0.0
+var _safe_velocity: Vector3 = Vector3.ZERO
+var _has_safe: bool = false
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	_rng.seed = look_seed + 17
+	collision_layer = FinaleArena.PHYSICS_ZOMBIE
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
+	floor_snap_length = 0.3
+	floor_max_angle = deg_to_rad(50.0)
+	var capsule: CapsuleShape3D = CapsuleShape3D.new()
+	capsule.radius = BODY_RADIUS
+	capsule.height = BODY_HEIGHT
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	shape.name = "Body"
+	shape.shape = capsule
+	shape.position = Vector3(0.0, BODY_HEIGHT * 0.5, 0.0)
+	add_child(shape)
+	rig = CharacterRig.new()
+	rig.name = "Character"
+	rig.appearance = appearance if appearance != null else CharacterAppearance.new()
+	rig.initial_animation = CharacterRig.ANIM_IDLE_STAND
+	rig.auto_blink_enabled = false
+	add_child(rig)
+	ClubhouseRoom.mark_dynamic(rig)
+	CharacterZombie.apply(rig, decay, look_seed)
+	action = rig.action()
+	if action != null:
+		action.quirk = 1.0 if _rng.randf() < 0.5 else -1.0
+		action.shamble = 0.65
+	rig.set_expression(CharacterRig.ExpressionState.SHOCK)
+	rig.set_eye_tracking_enabled(false)
+	_build_hitboxes()
+	_agent = NavigationAgent3D.new()
+	_agent.name = "Agent"
+	_agent.path_desired_distance = 0.6
+	_agent.target_desired_distance = 0.5
+	_agent.radius = 0.34
+	_agent.height = BODY_HEIGHT
+	_agent.avoidance_enabled = true
+	_agent.neighbor_distance = 3.0
+	_agent.max_neighbors = 8
+	_agent.time_horizon_agents = 0.8
+	_agent.max_speed = 4.0
+	_agent.velocity_computed.connect(_on_velocity_computed)
+	add_child(_agent)
+	_groan_left = _rng.randf_range(1.0, 6.0)
+
+
+## Puts the zombie on a floor point, looking along `facing`.
+func place(point: Vector3, facing: Vector3) -> void:
+	global_position = point
+	velocity = Vector3.ZERO
+	_yaw = atan2(facing.x, facing.z)
+	rotation = Vector3(0.0, _yaw, 0.0)
+
+
+func is_down() -> bool:
+	return mode == Mode.DOWN
+
+
+func is_active() -> bool:
+	return mode != Mode.DOWN and mode != Mode.RISE
+
+
+func is_holding() -> bool:
+	return mode == Mode.HOLD
+
+
+## Goes after a survivor (a `PlayerController`).
+func hunt(target_node: Node3D, survivor_id: int) -> void:
+	if not is_active() or mode == Mode.HOLD or mode == Mode.FEED:
+		return
+	target = target_node
+	target_id = survivor_id
+	if mode == Mode.IDLE:
+		_set_mode(Mode.CHASE)
+
+
+## Goes where it heard something, when it has nobody.
+func hear(point: Vector3) -> void:
+	if is_active() and target == null:
+		lure = point
+		if mode == Mode.IDLE:
+			_set_mode(Mode.CHASE)
+
+
+## The middle of the chest and the head in the world (where the friends aim).
+func chest_point() -> Vector3:
+	return _bone_world("Chest", Vector3.UP * 1.25)
+
+
+func head_point() -> Vector3:
+	return _bone_world("Head", Vector3.UP * 1.55) + Vector3.UP * 0.07
+
+
+## A hit that `FinaleState` has already counted: the body's answer. `direction` is the way the bullet travelled.
+func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool) -> void:
+	if not is_active():
+		return
+	var head: bool = part == FinaleState.PART_HEAD
+	if rig != null:
+		CharacterWounds.add(rig, point, normal, CharacterWounds.Kind.CUT if part == FinaleState.PART_HATCHET else CharacterWounds.Kind.BULLET)
+	CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
+	if action != null:
+		action.impulse(direction, 1.6 if head else (1.0 if part != FinaleState.PART_LIMB else 0.5), head)
+	if killed:
+		die(direction)
+		return
+	if part == FinaleState.PART_LIMB:
+		_push = Vector3(direction.x, 0.0, direction.z).normalized() * 0.6
+		if mode != Mode.HOLD:
+			_set_mode(Mode.STAGGER, config.stagger_limb)
+		return
+	_push = Vector3(direction.x, 0.0, direction.z).normalized() * 1.4
+	_set_mode(Mode.STAGGER, config.stagger_body)
+
+
+## Takes hold of `victim` (the state said yes): stands in front of them, `distance` away, and bites.
+func hold(victim: Node3D, distance: float = HOLD_DISTANCE) -> void:
+	_victim = victim
+	var away: Vector3 = global_position - victim.global_position
+	away.y = 0.0
+	_hold_offset = (away.normalized() if away.length() > 0.05 else -victim.global_basis.z) * distance
+	_set_mode(Mode.HOLD)
+
+
+## The one it held is free (shoved off, or the zombie was hit): it stumbles back.
+func let_go(shoved: bool) -> void:
+	_victim = null
+	if mode != Mode.HOLD and mode != Mode.FEED:
+		return
+	if shoved:
+		_push = _hold_offset.normalized() * 1.6
+		_set_mode(Mode.STAGGER, 0.8)
+	else:
+		_set_mode(Mode.RECOVER, 0.5)
+
+
+## The one it held died: it stays over them a while, then goes for someone else.
+func feed() -> void:
+	if mode == Mode.HOLD:
+		_set_mode(Mode.FEED, _rng.randf_range(3.0, 6.0))
+
+
+## Falls dead towards `direction` (world).
+func die(direction: Vector3) -> void:
+	if mode == Mode.DOWN:
+		return
+	_victim = null
+	_fall_direction = direction
+	_fall = 0.0
+	_set_mode(Mode.DOWN)
+	collision_layer = 0
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	for area: Area3D in _hitboxes:
+		area.collision_layer = 0
+	_agent.avoidance_enabled = false
+	if action != null:
+		action.shamble = 0.0
+		action.reach = 0.0
+		action.bite = 0.0
+		action.slack = 1.0
+	if audio != null:
+		audio.play_at(&"body_fall", global_position, -4.0, _rng.randf_range(0.9, 1.1))
+	rig.set_animation_speed(1.0)
+	rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.3)
+	CharacterWounds.stain(get_parent(), global_position + direction.normalized() * 0.6, _rng.randf_range(0.7, 1.1))
+	fell.emit(self)
+
+
+## Starts lying where a friend fell and gets up as one of the dead, turning over `RISE_SECONDS`.
+func rise(fall_direction: Vector3) -> void:
+	_fall_direction = fall_direction
+	_fall = 1.0
+	decay = 0.0
+	CharacterZombie.apply(rig, 0.0, look_seed)
+	if action != null:
+		action.slack = 1.0
+		action.shamble = 0.0
+		action.snap()
+	_apply_fall()
+	_set_mode(Mode.RISE, RISE_SECONDS)
+
+
+## Ready to be used again for a new zombie (the director's pool).
+func recycle() -> void:
+	mode = Mode.IDLE
+	target = null
+	target_id = 0
+	_victim = null
+	lure = Vector3.INF
+	_fall = 0.0
+	_apply_fall()
+	collision_layer = FinaleArena.PHYSICS_ZOMBIE
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
+	for area: Area3D in _hitboxes:
+		area.collision_layer = FinaleArena.PHYSICS_HITBOX
+	_agent.avoidance_enabled = true
+	if action != null:
+		action.slack = 0.0
+		action.shamble = 0.65
+		action.snap()
+
+
+func _set_mode(new_mode: Mode, seconds: float = 0.0) -> void:
+	mode = new_mode
+	_mode_left = seconds
+	if action == null:
+		return
+	action.reach = 1.0 if new_mode == Mode.LUNGE or new_mode == Mode.HOLD else 0.0
+	action.bite = 0.0
+	action.shamble = 0.0 if new_mode == Mode.DOWN or new_mode == Mode.RISE else (0.35 if new_mode == Mode.HOLD else 0.85)
+
+
+func _physics_process(delta: float) -> void:
+	_mode_left -= delta
+	var wish: Vector3 = Vector3.ZERO
+	match mode:
+		Mode.IDLE:
+			pass
+		Mode.CHASE:
+			wish = _chase(delta)
+		Mode.LUNGE:
+			wish = _lunge()
+		Mode.RECOVER:
+			if _mode_left <= 0.0:
+				_set_mode(Mode.CHASE)
+		Mode.STAGGER:
+			wish = _push
+			_push = _push.move_toward(Vector3.ZERO, 3.5 * delta)
+			if _mode_left <= 0.0:
+				_set_mode(Mode.CHASE)
+		Mode.HOLD:
+			_holding(delta)
+			return
+		Mode.FEED:
+			if action != null:
+				action.bite = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006)
+				action.bite_point = global_position + global_basis.z * 0.6 + Vector3.UP * 0.4
+			if _mode_left <= 0.0:
+				target = null
+				_set_mode(Mode.CHASE)
+		Mode.DOWN:
+			if _fall < 1.0:
+				_fall = minf(_fall + delta / FALL_SECONDS, 1.0)
+				_apply_fall()
+		Mode.RISE:
+			var progress: float = clampf(1.0 - _mode_left / RISE_SECONDS, 0.0, 1.0)
+			_fall = 1.0 - smoothstep(0.35, 1.0, progress)
+			_apply_fall()
+			CharacterZombie.apply(rig, smoothstep(0.0, 0.7, progress), look_seed)
+			if action != null:
+				action.slack = 1.0 - smoothstep(0.3, 0.8, progress)
+				action.shamble = smoothstep(0.6, 1.0, progress) * 0.85
+			if _mode_left <= 0.0:
+				decay = 1.0
+				recycle()
+				_set_mode(Mode.CHASE)
+	_move(wish, delta)
+	_groan(delta)
+
+
+func _chase(delta: float) -> Vector3:
+	var goal: Vector3 = Vector3.INF
+	if target != null and is_instance_valid(target):
+		goal = target.global_position
+	elif lure != Vector3.INF:
+		goal = lure
+		if Vector2(goal.x - global_position.x, goal.z - global_position.z).length() < 1.5:
+			lure = Vector3.INF
+	if goal == Vector3.INF:
+		return Vector3.ZERO
+	_repath_left -= delta
+	if _repath_left <= 0.0:
+		_repath_left = REPATH_SECONDS
+		_agent.target_position = goal
+	var flat: Vector3 = Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z)
+	if target != null and flat.length() < config.lunge_distance and absf(goal.y - global_position.y) < 1.0:
+		_set_mode(Mode.LUNGE, config.lunge_seconds)
+		if audio != null:
+			audio.play_at(&"zombie_attack", global_position + Vector3.UP * 1.5, 0.0, _rng.randf_range(0.9, 1.15))
+		return flat.normalized() * config.lunge_speed
+	var next: Vector3 = _agent.get_next_path_position() if not _agent.is_navigation_finished() else goal
+	var step: Vector3 = Vector3(next.x - global_position.x, 0.0, next.z - global_position.z)
+	if step.length() < 0.05:
+		step = flat
+	return step.normalized() * speed if step.length() > 0.01 else Vector3.ZERO
+
+
+func _lunge() -> Vector3:
+	if target == null or not is_instance_valid(target):
+		_set_mode(Mode.RECOVER, 0.4)
+		return Vector3.ZERO
+	var flat: Vector3 = Vector3(target.global_position.x - global_position.x, 0.0, target.global_position.z - global_position.z)
+	if action != null:
+		action.reach_point = target.global_position + Vector3.UP * 1.3
+	if _mode_left <= 0.0:
+		_set_mode(Mode.RECOVER, 0.7)
+		return Vector3.ZERO
+	return flat.normalized() * config.lunge_speed if flat.length() > 0.4 else Vector3.ZERO
+
+
+## Where the lunge stands now: near enough to take hold of its target?
+func in_grab_reach() -> bool:
+	if mode != Mode.LUNGE or target == null or not is_instance_valid(target):
+		return false
+	var flat: Vector3 = Vector3(target.global_position.x - global_position.x, 0.0, target.global_position.z - global_position.z)
+	return flat.length() <= config.grab_reach
+
+
+func _holding(_delta: float) -> void:
+	if _victim == null or not is_instance_valid(_victim):
+		_set_mode(Mode.RECOVER, 0.5)
+		return
+	global_position = global_position.lerp(_victim.global_position + _hold_offset, 0.25)
+	var look: Vector3 = _victim.global_position - global_position
+	_yaw = lerp_angle(_yaw, atan2(look.x, look.z), 0.3)
+	rotation = Vector3(0.0, _yaw, 0.0)
+	velocity = Vector3.ZERO
+	if action != null:
+		var neck: Vector3 = _victim.global_position + Vector3.UP * 1.42
+		action.reach_point = _victim.global_position + Vector3.UP * 1.28
+		action.bite_point = neck
+	_groan(get_physics_process_delta_time())
+
+
+## A bite lands now: the head goes in.
+func bite_now() -> void:
+	if action == null:
+		return
+	action.bite = 1.0
+	var tween: Tween = create_tween()
+	tween.tween_interval(0.35)
+	tween.tween_callback(func() -> void:
+		if action != null and mode == Mode.HOLD:
+			action.bite = 0.25)
+
+
+func _move(wish: Vector3, delta: float) -> void:
+	if mode == Mode.DOWN or mode == Mode.RISE:
+		velocity = Vector3(0.0, velocity.y - GRAVITY * delta, 0.0) if not is_on_floor() else Vector3.ZERO
+		move_and_slide()
+		return
+	var horizontal: Vector3 = wish
+	if _agent.avoidance_enabled and mode == Mode.CHASE:
+		_agent.velocity = wish
+		if _has_safe:
+			horizontal = _safe_velocity
+	var vertical: float = 0.0 if is_on_floor() else velocity.y - GRAVITY * delta
+	velocity = Vector3(horizontal.x, vertical, horizontal.z)
+	move_and_slide()
+	var flat_speed: float = Vector2(velocity.x, velocity.z).length()
+	var facing: Vector3 = wish if wish.length() > 0.05 else Vector3.ZERO
+	if mode == Mode.STAGGER:
+		facing = Vector3.ZERO
+	elif target != null and is_instance_valid(target) and (mode == Mode.LUNGE or flat_speed < 0.2):
+		facing = target.global_position - global_position
+	if facing.length() > 0.05:
+		_yaw = lerp_angle(_yaw, atan2(facing.x, facing.z), 1.0 - exp(-TURN_RATE * delta))
+		rotation = Vector3(0.0, _yaw, 0.0)
+	if flat_speed > 0.2:
+		if rig.get_current_anim() != CharacterRig.ANIM_WALK_LOOP:
+			rig.play_anim(CharacterRig.ANIM_WALK_LOOP, 0.25)
+		rig.set_animation_speed(clampf(flat_speed / (PlayerController.WALK_CLIP_SPEED * rig.stride_scale()), 0.4, 2.2))
+	elif rig.get_current_anim() != CharacterRig.ANIM_IDLE_STAND:
+		rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.3)
+		rig.set_animation_speed(0.7)
+
+
+func _on_velocity_computed(safe: Vector3) -> void:
+	_safe_velocity = safe
+	_has_safe = true
+
+
+func _groan(delta: float) -> void:
+	_groan_left -= delta
+	if _groan_left > 0.0 or audio == null:
+		return
+	_groan_left = _rng.randf_range(3.0, 8.0) if mode != Mode.HOLD else _rng.randf_range(1.2, 2.2)
+	var sound: StringName = StringName("zombie_groan_%d" % _rng.randi_range(1, 3))
+	audio.play_at(sound, global_position + Vector3.UP * 1.5, -2.0, _rng.randf_range(0.82, 1.12))
+
+
+func _apply_fall() -> void:
+	if rig == null:
+		return
+	var local_direction: Vector3 = global_basis.inverse() * _fall_direction
+	rig.transform = CharacterAction.fall_transform(Transform3D.IDENTITY, local_direction, _fall)
+
+
+func _bone_world(bone_name: String, fallback: Vector3) -> Vector3:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return global_position + fallback
+	var bone: int = skel.find_bone(bone_name)
+	if bone < 0:
+		return global_position + fallback
+	return skel.global_transform * skel.get_bone_global_pose(bone).origin
+
+
+func _build_hitboxes() -> void:
+	var skel: Skeleton3D = rig.get_skeleton()
+	if skel == null:
+		return
+	for bone_name: String in HIT_BOXES:
+		var bone: int = skel.find_bone(bone_name)
+		if bone < 0:
+			continue
+		var cfg: Array = HIT_BOXES[bone_name]
+		var holder: BoneAttachment3D = BoneAttachment3D.new()
+		holder.name = "Hit_" + bone_name
+		holder.bone_idx = bone
+		skel.add_child(holder)
+		var area: Area3D = Area3D.new()
+		area.name = "HitBox"
+		area.collision_layer = FinaleArena.PHYSICS_HITBOX
+		area.collision_mask = 0
+		area.monitoring = false
+		area.monitorable = true
+		area.set_meta(&"actor", self)
+		area.set_meta(&"part", cfg[0])
+		area.set_meta(&"bone", bone_name)
+		holder.add_child(area)
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		var radius: float = float(cfg[1])
+		var children: PackedInt32Array = skel.get_bone_children(bone)
+		var length: float = 0.0
+		if float(cfg[2]) > 0.0 and not children.is_empty():
+			length = skel.get_bone_global_rest(bone).origin.distance_to(skel.get_bone_global_rest(children[0]).origin) * float(cfg[2])
+		if length > radius * 2.0:
+			var capsule: CapsuleShape3D = CapsuleShape3D.new()
+			capsule.radius = radius
+			capsule.height = length + radius
+			shape.shape = capsule
+			shape.position = Vector3(0.0, length * 0.5, 0.0)
+		else:
+			var ball: SphereShape3D = SphereShape3D.new()
+			ball.radius = radius
+			shape.shape = ball
+			shape.position = Vector3(0.0, 0.08 if bone_name == "Head" else 0.0, 0.0)
+		area.add_child(shape)
+		_hitboxes.append(area)

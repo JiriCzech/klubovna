@@ -2,7 +2,7 @@ extends Node
 ## Autoload `App`: what lives across scenes. It applies the player's settings, draws the fps counter and
 ## the fade between scenes, and owns the scene changes.
 ##
-## Under a test (`--autotest=`, `--phone-test=`, `--arrival-test=`, `--out=`, `--baked=`) it does nothing: tests size their
+## Under a test (`--autotest=`, `--phone-test=`, `--arrival-test=`, `--out=`, `--baked=`, `--finale-test=`, `--finale-look=`) it does nothing: tests size their
 ## own windows and must not touch the player's settings. `--shots=<dir>` (menu screenshots) keeps the
 ## window as started. Under both, a window that stays minimized ends the run with TEST_FAIL: Godot draws
 ## nothing while minimized, so a test waiting for a frame would wait for ever.
@@ -12,6 +12,7 @@ signal settings_changed
 const TITLE_SCENE: String = "res://scenes/menu/title_screen.tscn"
 const CREATOR_SCENE: String = "res://scenes/creator/character_creator.tscn"
 const CLUBHOUSE_SCENE: String = "res://scenes/game/clubhouse.tscn"
+const FINALE_SCENE: String = "res://scenes/finale/zombie_finale.tscn"
 ## Menus and the HUD are laid out for this size and scale with the window.
 const UI_BASE: Vector2i = Vector2i(1920, 1080)
 const FADE_SEC: float = 0.28
@@ -36,7 +37,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest=") or arg.begins_with("--phone-test=") or arg.begins_with("--arrival-test=") \
-				or arg.begins_with("--out=") or arg.begins_with("--baked="):
+				or arg.begins_with("--out=") or arg.begins_with("--baked=") or arg.begins_with("--finale-test=") or arg.begins_with("--finale-look="):
 			testing = true
 		elif arg.begins_with("--shots="):
 			taking_shots = true
