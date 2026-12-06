@@ -330,10 +330,11 @@ def _snow_against_walls(kit: Kit, rng: random.Random) -> None:
             a = -length * 0.5 + length * (i + 0.5) / steps
             if wall == "south" and PORCH_X0 - 0.2 < a < PORCH_X1 + 0.2:
                 continue
-            out = (OY if horizontal else OX) + 0.18
+            # The inner edge stays inside the logs (the room's walls are 0.16 m in): the drift must not show indoors.
+            out = (OY if horizontal else OX) + 0.30
             px, py = (a, sign * out) if horizontal else (sign * out, a)
             bm = ex._icosphere(1.0, 1)
-            bmesh.ops.scale(bm, vec=Vector((rng.uniform(0.45, 0.7), rng.uniform(0.35, 0.5), rng.uniform(0.16, 0.26))), verts=bm.verts)
+            bmesh.ops.scale(bm, vec=Vector((rng.uniform(0.45, 0.7), rng.uniform(0.28, 0.35), rng.uniform(0.16, 0.26))), verts=bm.verts)
             kit.add(HOUSE, bm, place((px, py, -0.04), rot_z_deg=0.0 if horizontal else 90.0), MAT, SNOW, smooth=False)
 
 
