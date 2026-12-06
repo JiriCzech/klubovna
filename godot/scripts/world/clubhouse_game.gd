@@ -1369,6 +1369,55 @@ func _hover_shot(target: Dictionary, shot_name: String) -> void:
 	_card_table.clear_hover()
 
 
+## Test (F4 of the v10 play test): a marked card stays recognisable under the pointer. Marked cards lie
+## higher than the rest of the row; with the pointer on a marked card, what the pointer changes in the
+## picture is in the mark's colours (more blue than red), not in the pointer's orange, and it changes
+## enough to be seen.
+func _marked_under_pointer(me: int, slots: Array, out: Dictionary) -> PackedStringArray:
+	const LIFT_LEAST: float = 0.012         # a lift that shows from the seat
+	const CHANGED_LEAST: int = 20           # pixels the pointer has to change on the marked card
+	var problems: PackedStringArray = PackedStringArray()
+	var named: Array[int] = []
+	for slot_value: Variant in slots:
+		named.append(int(slot_value))
+	var card: Node3D = _card_table.nodes_of({"kind": "slot", "seat": me, "slot": named[0]})[0]
+	var plain_y: float = INF
+	for slot: int in range(_card_table.rules.row_size(me)):
+		if not named.has(slot):
+			plain_y = minf(plain_y, _card_table.nodes_of({"kind": "slot", "seat": me, "slot": slot})[0].global_position.y)
+	var lift: float = card.global_position.y - plain_y
+	out["marked_lift_m"] = snappedf(lift, 0.0001)
+	if lift < LIFT_LEAST:
+		problems.append("a marked card lies %.4f m above the unmarked ones (at least %.3f)" % [lift, LIFT_LEAST])
+	var camera: Camera3D = _player.active_camera()
+	var pixel: Vector2 = camera.unproject_position(_aim_of(_markable(me, named[0])))
+	_card_table.clear_hover()
+	var without_pointer: Image = await _world_picture()
+	_card_table.hover_ray(camera.project_ray_origin(pixel), camera.project_ray_normal(pixel))
+	var with_pointer: Image = await _world_picture()
+	_card_table.clear_hover()
+	var box: Rect2 = Rect2(camera.unproject_position(card.global_position), Vector2.ZERO)
+	for corner: Vector2 in _screen_quad(camera, card.global_transform, CardArt.CARD_SIZE * 0.5):
+		box = box.expand(corner)
+	box = box.grow(12.0).intersection(Rect2(Vector2.ZERO, Vector2(with_pointer.get_size())))
+	var changed: int = 0
+	var blue_over_red: float = 0.0
+	for y: int in range(int(box.position.y), int(box.end.y)):
+		for x: int in range(int(box.position.x), int(box.end.x)):
+			var now: Color = with_pointer.get_pixel(x, y)
+			var before: Color = without_pointer.get_pixel(x, y)
+			if absf(now.r - before.r) + absf(now.g - before.g) + absf(now.b - before.b) > 0.3:
+				changed += 1
+				blue_over_red += now.b - now.r
+	var mean: float = blue_over_red / float(maxi(changed, 1))
+	out["marked_hover_px"] = changed
+	out["marked_hover_blue_over_red"] = snappedf(mean, 0.001)
+	if changed < CHANGED_LEAST:
+		problems.append("the pointer on a marked card does not show (%d pixels change)" % changed)
+	elif mean <= 0.0:
+		problems.append("the pointer on a marked card shows in its own orange, not in the mark's colour (blue over red %.3f)" % mean)
+	return problems
+
 ## Test helper: where the pointer goes on a table target (a row card: the part of it that shows).
 func _aim_of(target: Dictionary) -> Vector3:
 	return target.get("aim", target["pos"])
@@ -2285,6 +2334,7 @@ func _play_cards() -> Dictionary:
 							await _seconds(0.3)
 							await _shot("25_cards_marked", true)
 							await _hover_shot(_markable(me, int((command["slots"] as Array)[0])), "h_marks_and_hover")
+							problems.append_array(await _marked_under_pointer(me, command["slots"], out))
 					var done: bool = _card_table.secondary() if cmd == "skip_power" else _table_do(command)
 					if not done:
 						problems.append("the local seat could not play %s (%s)" % [JSON.stringify(command), rules.last_error])
@@ -3116,6 +3166,7 @@ func _play_phone() -> Dictionary:
 		problems.append("a point of the view lands %.2f px off on the screen" % mapping)
 	if _phone.pixel_at(Vector2(5.0, 5.0)).x >= 0.0:
 		problems.append("the corner of the view counts as the phone screen")
+	problems.append_array(await _phone_screen_light(out))
 	await _shot("p01_phone_home", true)
 
 	# Snake: opened by a click on its icon, started by a click on an arrow, then steered with the keys.
@@ -3365,6 +3416,108 @@ func _phone_view_problems(tag: String, out: Dictionary) -> PackedStringArray:
 		problems.append("%s: the screen does not face the eyes (%.3f)" % [tag, facing])
 	return problems
 
+
+## Test (F1 of the v10 play test, "telefon přesvícený"): how the phone screen comes out in the view. A
+## pattern laid over the screen shows patches of white, the page colour, mid grey and three colours of the
+## phone's look, read back from the rendered view; then the whole screen white and the whole screen
+## black, with the phone's frame just above the glass read both times (a glow of the screen lights it up).
+func _phone_screen_light(out: Dictionary) -> PackedStringArray:
+	const WHITE_MOST: float = 0.88          # white reads below this: not burnt out
+	const WHITE_LEAST: float = 0.72         # and above this: still the brightest thing in the hand
+	const GREY_OFF_MOST: float = 0.05       # mid grey (0.5) comes out as drawn, within this
+	const SPILL_MOST: float = 0.02          # how much a white screen may light up the frame above the glass
+	const HUE_MOST: float = 0.04            # a colour keeps its hue within this share of a full turn
+	const SATURATION_LEAST: float = 0.75    # and this share of its saturation
+	var problems: PackedStringArray = PackedStringArray()
+	var device: PhoneDevice = _phone.device
+	var camera: Camera3D = _player.active_camera()
+	var patches: Array[Color] = [Color.WHITE, PhoneUi.COL_PAGE, Color(0.5, 0.5, 0.5), PhoneUi.COL_BUBBLE_MINE,
+			PhoneUi.AVATAR_COLORS[0], PhoneUi.AVATAR_COLORS[1]]
+	var centers: Array[Vector2] = [Vector2(117.0, 198.0), Vector2(315.0, 198.0), Vector2(117.0, 450.0),
+			Vector2(315.0, 450.0), Vector2(117.0, 702.0), Vector2(315.0, 702.0)]
+	var fill: Array[Color] = []             # empty: the patches on black; one colour: the whole screen in it
+	var layer: CanvasLayer = CanvasLayer.new()
+	layer.name = "LightTest"
+	layer.layer = 100
+	var pattern: Control = Control.new()
+	pattern.size = PhoneUi.SCREEN
+	pattern.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pattern.draw.connect(func() -> void:
+		pattern.draw_rect(Rect2(Vector2.ZERO, PhoneUi.SCREEN), Color.BLACK if fill.is_empty() else fill[0])
+		if fill.is_empty():
+			for index: int in range(patches.size()):
+				pattern.draw_rect(Rect2(centers[index] - Vector2(80.0, 80.0), Vector2(160.0, 160.0)), patches[index]))
+	layer.add_child(pattern)
+	device.screen_viewport.add_child(layer)
+	var frame: Array[Vector2] = []
+	for along: float in [0.3, 0.5, 0.7]:
+		frame.append(camera.unproject_position(device.world_of(Vector2(PhoneUi.SCREEN.x * along, -14.0))))
+
+	var shown: Image = await _world_picture()
+	var seen: Array[Color] = []
+	for center: Vector2 in centers:
+		seen.append(_mean_color(shown, camera.unproject_position(device.world_of(center))))
+	fill.assign([Color.WHITE])
+	pattern.queue_redraw()
+	var lit: Image = await _world_picture()
+	fill.assign([Color.BLACK])
+	pattern.queue_redraw()
+	var dark: Image = await _world_picture()
+	var spill: float = 0.0
+	for point: Vector2 in frame:
+		spill = maxf(spill, _luma(_mean_color(lit, point)) - _luma(_mean_color(dark, point)))
+	layer.queue_free()
+
+	var white: float = maxf(seen[0].r, maxf(seen[0].g, seen[0].b))
+	var grey: float = (seen[2].r + seen[2].g + seen[2].b) / 3.0
+	out["screen_white"] = snappedf(white, 0.001)
+	out["screen_page"] = snappedf(maxf(seen[1].r, maxf(seen[1].g, seen[1].b)), 0.001)
+	out["screen_grey"] = snappedf(grey, 0.001)
+	out["screen_spill"] = snappedf(spill, 0.001)
+	if white > WHITE_MOST or white < WHITE_LEAST:
+		problems.append("the phone's white reads %.3f in the view (%.2f to %.2f)" % [white, WHITE_LEAST, WHITE_MOST])
+	if absf(grey - 0.5) > GREY_OFF_MOST:
+		problems.append("the phone's mid grey (0.5) reads %.3f in the view" % grey)
+	if spill > SPILL_MOST:
+		problems.append("a white phone screen lights up its frame by %.3f (a glow; at most %.2f)" % [spill, SPILL_MOST])
+	var kept: Array[String] = []
+	for index: int in range(3, patches.size()):
+		var source: Color = patches[index]
+		var turn: float = absf(seen[index].h - source.h)
+		turn = minf(turn, 1.0 - turn)
+		var share: float = seen[index].s / maxf(source.s, 0.001)
+		kept.append("%.0f deg %.2f" % [turn * 360.0, share])
+		if turn > HUE_MOST or share < SATURATION_LEAST:
+			problems.append("a colour of the phone comes out %.0f degrees off with %.2f of its saturation" % [turn * 360.0, share])
+	out["screen_colors"] = kept
+	return problems
+
+
+## Test helper: the next picture of the world view, once it is drawn.
+func _world_picture() -> Image:
+	await _frames(3)
+	await RenderingServer.frame_post_draw
+	return _world.get_texture().get_image()
+
+
+## Test helper: the mean colour of a small square of a picture around a point.
+static func _mean_color(image: Image, point: Vector2, radius: int = 2) -> Color:
+	var sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+	var count: int = 0
+	var middle: Vector2i = Vector2i(point.round())
+	for dy: int in range(-radius, radius + 1):
+		for dx: int in range(-radius, radius + 1):
+			var at: Vector2i = middle + Vector2i(dx, dy)
+			if at.x >= 0 and at.y >= 0 and at.x < image.get_width() and at.y < image.get_height():
+				var pixel: Color = image.get_pixelv(at)
+				sum += Color(pixel.r, pixel.g, pixel.b, 1.0)
+				count += 1
+	return sum / float(maxi(count, 1))
+
+
+## Test helper: the brightness of a picture colour (Rec. 709 weights on the stored values).
+static func _luma(color: Color) -> float:
+	return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
 
 ## Test helper: how far the phone is from where the grip puts it in the hand (m), read after the
 ## skeleton's modifiers of one frame.

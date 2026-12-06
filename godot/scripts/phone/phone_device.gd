@@ -10,6 +10,11 @@ const SIZE: Vector3 = Vector3(0.074, 0.152, 0.009)       # the grip preset's pho
 const CORNER: float = 0.0095
 const SCREEN_SIZE: Vector2 = Vector2(0.0676, 0.1408)       # the 432 × 900 px screen, 0.156 mm a pixel
 const SCREEN_LIFT: float = 0.0003                           # the glass lies this far in front of the body
+## How bright the screen's white enters the tone mapper, the room's exposure included: below the room's
+## glow threshold (`RoomLook.GLOW_THRESHOLD`), so the phone does not bloom, and low enough on the tone
+## mapper's curve that the screen's mid grey comes out as drawn (v10 play test: "telefon přesvícený";
+## measured by the phone autotest).
+const SCREEN_LEVEL: float = 1.1
 const SOUNDS: Dictionary = {
 	&"phone_tap": preload("res://assets/sounds/phone_tap.wav"),
 	&"phone_ding": preload("res://assets/sounds/phone_ding.wav"),
@@ -73,6 +78,8 @@ func setup(names: Dictionary[String, String], data_dir: String = "user://") -> v
 	var glass: StandardMaterial3D = StandardMaterial3D.new()
 	glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	glass.albedo_texture = screen_viewport.get_texture()
+	var level: float = SCREEN_LEVEL / RoomLook.EXPOSURE
+	glass.albedo_color = Color(level, level, level).linear_to_srgb()      # the material takes sRGB
 	glass.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 	_screen.material_override = glass
 	add_child(_screen)

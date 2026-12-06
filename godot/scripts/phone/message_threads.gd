@@ -161,9 +161,11 @@ func choose(thread_id: String, index: int) -> bool:
 	if index < 0 or index >= options.size():
 		return false
 	var choice: Dictionary = options[index]
-	_add(found, _message("me", String(choice.get("text", ""))))
+	# The thread moves on before the reply is announced: whoever redraws on `message_added` must already
+	# see the next node (no choices while answers are on their way), not the choices just used.
 	found["node"] = String(choice.get("next", ""))
 	_queue_incoming(found)
+	_add(found, _message("me", String(choice.get("text", ""))))
 	return true
 
 

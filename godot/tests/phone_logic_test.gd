@@ -22,6 +22,7 @@ func _init() -> void:
 	_test_messages_bad_content()
 	_test_feed()
 	_test_feed_bad_entries()
+	_test_screen_level()
 	if _failures.is_empty():
 		print("PHONE_LOGIC_OK %d checks" % _checks)
 	else:
@@ -214,9 +215,18 @@ func _test_messages_flow() -> void:
 	var typing: Array[String] = []
 	threads.message_added.connect(func(_thread_id: String, message: Dictionary) -> void: added.append(message))
 	threads.typing_changed.connect(func(_thread_id: String, who: String) -> void: typing.append(who))
+	# What a screen that redraws on `message_added` sees when the player's reply is announced (a weak
+	# reference: a lambda holding the threads on their own signal would keep them alive past the test).
+	var offered_at_reply: Array[int] = []
+	var weak_threads: WeakRef = weakref(threads)
+	threads.message_added.connect(func(thread_id: String, message: Dictionary) -> void:
+		var live: MessageThreads = weak_threads.get_ref() as MessageThreads
+		if live != null and bool(message["mine"]):
+			offered_at_reply.append(live.choices(thread_id).size()))
 	var before: int = threads.messages("parta").size()
 	_check(not threads.choose("parta", 9), "a reply that does not exist is refused")
 	_check(threads.choose("parta", 0), "the first reply is sent")
+	_check(offered_at_reply.size() == 1 and offered_at_reply[0] == 0, "when the reply is announced, the used replies are already gone (offered then: %s)" % [offered_at_reply])
 	_check(added.size() == 1 and bool(added[0]["mine"]) and String(added[0]["text"]) == "Klidně rozdám já.", "the sent reply is the player's message")
 	_check(threads.choices("parta").is_empty(), "no replies while the friends write")
 	_check(not threads.choose("parta", 0), "no reply can be sent while the friends write")
@@ -318,6 +328,17 @@ func _test_feed_bad_entries() -> void:
 	for file_name: String in ["good.ogv", "clip.mp4", "feed.json"]:
 		DirAccess.remove_absolute(folder.path_join(file_name))
 	DirAccess.remove_absolute(folder)
+
+
+# --------------------------------------------------------------------------------------------
+# The screen in the room
+# --------------------------------------------------------------------------------------------
+
+## The screen's white stays below the room's glow threshold: a white screen above it blooms (v10 play
+## test, "telefon přesvícený"). The phone autotest measures the picture itself.
+func _test_screen_level() -> void:
+	_check(PhoneDevice.SCREEN_LEVEL < RoomLook.GLOW_THRESHOLD, "the screen's white enters the tone mapper at %.2f, not below the glow threshold %.2f"
+			% [PhoneDevice.SCREEN_LEVEL, RoomLook.GLOW_THRESHOLD])
 
 
 ## Writes a text file and closes it at once, so the next read sees all of it.

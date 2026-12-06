@@ -97,6 +97,15 @@ const HILITE: Color = Color(1.5, 1.1, 0.45)             # thin outline of what t
 const SELECTED: Color = Color(0.35, 0.95, 1.7)          # ... and of the marked or selected cards
 const HILITE_PX: float = 2.0            # line width in pixels of a 1080 px high picture
 const SELECTED_PX: float = 2.4
+## The pointer on a marked or selected own card: the mark's colour, brighter and wider, so the card
+## still reads as marked (v10 play test).
+const MARK_HOVER: Color = Color(0.75, 1.55, 2.5)
+const MARK_HOVER_PX: float = 3.2
+## A marked own card and the one selected for a swap lie this much higher, rising or settling back in
+## MARK_SEC; not in a squeezed row, where the cards lie over each other and a lifted card would cover
+## its neighbours.
+const MARK_LIFT: float = 0.018
+const MARK_SEC: float = 0.12
 ## A page of the rules leaflet. Its mesh runs from the fold (x 0) to the free edge (x page_width);
 ## `bow` curls the free edge along the page's up side, `fold_shade` darkens the paper by the fold.
 const PAGE_SHADER: String = """shader_type spatial;
@@ -225,6 +234,7 @@ var _read_light: float = 0.0                # 0 = lit as on the table, 1 = as be
 var _view_fov: float = FOCUS_FOV
 var _hover_line: ThingOutline = null      # outline of the target under the pointer
 var _mark_line: ThingOutline = null       # outline of the marked cards and of the card selected for a swap
+var _mark_hover_line: ThingOutline = null # outline of a marked or selected own card under the pointer
 var _gaze: Node3D = null
 var _box: PropBody = null
 var _box_look: CardBox = null               # the box's look from the edition, a child of `_box`
@@ -272,6 +282,7 @@ func prepare(center: Vector3, card_edition: CardEdition) -> void:
 	_discard_top = _new_card(CardArt.BLANK)
 	_hover_line = ThingOutline.new(HILITE, HILITE_PX, RoomLook.EXPOSURE, -1)
 	_mark_line = ThingOutline.new(SELECTED, SELECTED_PX, RoomLook.EXPOSURE)
+	_mark_hover_line = ThingOutline.new(MARK_HOVER, MARK_HOVER_PX, RoomLook.EXPOSURE, -1)
 	_gaze = Node3D.new()
 	_gaze.name = "Gaze"
 	add_child(_gaze)
@@ -1010,7 +1021,8 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 
 
 func _slot_target(seat: int, slot: int, text: String, command: Dictionary) -> Dictionary:
-	return {"kind": "slot", "seat": seat, "slot": slot, "pos": _slot_pos(seat, slot), "aim": slot_aim(seat, slot),
+	var lift: Vector3 = Vector3.UP * _mark_lift(seat, slot)
+	return {"kind": "slot", "seat": seat, "slot": slot, "pos": _slot_pos(seat, slot) + lift, "aim": slot_aim(seat, slot) + lift,
 			"toward": -(_seats[seat]["dir"] as Vector3),
 			"half": CardArt.CARD_SIZE * 0.5 + Vector2(0.004, 0.004), "text": text, "cmd": command}
 
@@ -1021,8 +1033,9 @@ func _pile_target(kind: String, text: String, command: Dictionary) -> Dictionary
 
 
 ## The target under a view ray, or {}. Each target is hit in the level plane at its own height
-## (the table for most, the cover for the closed box). A hit on a row card finds that card; where the
-## cards of a squeezed row overlap, the later card lies on top (`OVERLAP_LIFT`) and is found.
+## (the table for most, the cover for the closed box). A hit on a row card finds that card; where cards
+## overlap, the one lying on top is found (the later card of a squeezed row, `OVERLAP_LIFT`, and a
+## marked card, `MARK_LIFT`).
 ## Otherwise the target with the nearest middle (targets reach a little past their thing).
 func pick(origin: Vector3, direction: Vector3) -> Dictionary:
 	if absf(direction.y) < 0.0001:
@@ -1045,7 +1058,7 @@ func pick(origin: Vector3, direction: Vector3) -> Dictionary:
 			continue
 		var on_card: bool = String(target["kind"]) == "slot" and absf(across) <= CardArt.CARD_SIZE.x * 0.5 \
 				and absf(along) <= CardArt.CARD_SIZE.y * 0.5
-		var score: float = float(target["slot"]) if on_card else -offset.length()
+		var score: float = pos.y if on_card else -offset.length()
 		if (on_card and not best_on_card) or (on_card == best_on_card and score > best_score):
 			best = target
 			best_on_card = on_card
@@ -1064,7 +1077,11 @@ func clear_hover() -> void:
 
 func _set_hover(target: Dictionary) -> void:
 	_hover = target
-	_hover_line.show_on(nodes_of(target))
+	var nodes: Array[Node3D] = nodes_of(target)
+	var none: Array[Node3D] = []
+	var on_mark: bool = String(target.get("kind", "")) == "slot" and _is_marked(int(target["seat"]), int(target["slot"]))
+	_hover_line.show_on(none if on_mark else nodes)
+	_mark_hover_line.show_on(nodes if on_mark else none)
 
 
 ## The nodes a target stands for (what its outline goes around); none for an empty target.
@@ -1099,7 +1116,8 @@ func nodes_of(target: Dictionary) -> Array[Node3D]:
 
 ## What the outline under the pointer goes around now (for tests).
 func hover_outlined() -> Array[Node3D]:
-	return _hover_line.shown_nodes()
+	var shown: Array[Node3D] = _hover_line.shown_nodes()
+	return shown if not shown.is_empty() else _mark_hover_line.shown_nodes()
 
 
 ## The first usable target that carries this rules command (for tests and for a held button).
@@ -1629,7 +1647,7 @@ func _show_slot(seat: int, slot: int, viewer: int) -> void:
 	var card: MeshInstance3D = _cards[seat][slot]
 	if card == null:
 		return
-	var home: Transform3D = _row_xform(seat, slot)
+	var home: Transform3D = _rest_xform(seat, slot)
 	var shown: Transform3D
 	if viewer == local_seat:
 		# An own card rises above its place in the row, so two cards looked at one after the other
@@ -1791,6 +1809,8 @@ func _clear_marks() -> void:
 	_marked.clear()
 	_selected_slot = -1
 	_mark_line.clear()
+	_lift_marked()
+	_set_hover(_hover)
 
 
 ## The selection outline around every marked own card and the own card selected for a swap.
@@ -1802,6 +1822,42 @@ func _show_marks() -> void:
 	for slot: Variant in slots:
 		cards.append_array(nodes_of({"kind": "slot", "seat": local_seat, "slot": int(slot)}))
 	_mark_line.show_on(cards)
+	_lift_marked()
+	_set_hover(_hover)
+
+
+## An own card marked for a swap of several cards, or the own card selected for a swap.
+func _is_marked(seat: int, slot: int) -> bool:
+	return seat >= 0 and seat == local_seat and (_marked.has(slot) or slot == _selected_slot)
+
+
+## How much higher than its place in the row a card lies: a marked card stands out, also when the
+## pointer is on it (v10 play test), unless the row is squeezed.
+func _mark_lift(seat: int, slot: int) -> float:
+	return MARK_LIFT if _is_marked(seat, slot) and _row_step(seat) >= CardArt.CARD_SIZE.x + 0.002 else 0.0
+
+
+## Where a row card rests now: its place in the row, a little higher while it is marked.
+func _rest_xform(seat: int, slot: int) -> Transform3D:
+	return _row_xform(seat, slot).translated(Vector3.UP * _mark_lift(seat, slot))
+
+
+## Marked own cards rise above their places in the row, the others settle back. Only a card that rests
+## at one of the two places moves: one that is on its way somewhere (a flight, or the pause before one)
+## is left alone and ends where that goes.
+func _lift_marked() -> void:
+	if rules == null or local_seat < 0 or local_seat >= _cards.size():
+		return
+	var row: Array = _cards[local_seat]
+	for slot: int in range(row.size()):
+		var card: MeshInstance3D = row[slot]
+		if card == null or not is_instance_valid(card) or _flying(card):
+			continue
+		var low: Transform3D = _row_xform(local_seat, slot)
+		var high: Transform3D = low.translated(Vector3.UP * MARK_LIFT)
+		var lifted: bool = _mark_lift(local_seat, slot) > 0.0
+		if card.global_transform.is_equal_approx(low if lifted else high):
+			_fly(card, high if lifted else low, MARK_SEC, 0.0)
 
 
 ## Where a seat holds the card it drew: in its right hand. A seat without a body holds it in the air.
@@ -2002,6 +2058,7 @@ func _show_pieces(shown: bool) -> void:
 		piece.visible = shown
 	_hover_line.clear()
 	_mark_line.clear()
+	_mark_hover_line.clear()
 
 
 func _new_card(face: int) -> MeshInstance3D:
