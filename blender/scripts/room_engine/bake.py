@@ -41,6 +41,7 @@ LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
 EMIT_MATERIALS: Dict[str, float] = {
     "M_EmitNeon": 34.0,
     "M_Screen": 5.0,
+    "M_ScreenLive": 5.0,          # the arcade's live screen; the PC's is hidden while baking (it starts off)
     "M_EmitKey": 0.0,
     "M_EmitBulb": 0.0,
     "M_EmitShade": 3.0,
@@ -73,7 +74,7 @@ def make_materials() -> Dict[str, bpy.types.Material]:
         else:
             emission = nodes.new("ShaderNodeEmission")
             emission.inputs["Strength"].default_value = EMIT_MATERIALS[name]
-            if name == "M_Screen":
+            if name in ("M_Screen", "M_ScreenLive"):
                 emission.inputs["Color"].default_value = mk.linear_color(SCREEN_COLOR)
             else:
                 links.new(attr.outputs["Color"], emission.inputs["Color"])

@@ -28,6 +28,9 @@ const UNLIT: Dictionary[String, Dictionary] = {
 	"M_EmitBulb": {"energy": 5.0},
 	"M_EmitKey": {"energy": 1.5, "key": true},
 	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
+	## The live screens of the arcade and the PC (UV 0..1): the game puts their pictures on them; until then
+	## they show their vertex colour (a dim screen).
+	"M_ScreenLive": {"energy": 1.0},
 	"M_EmitShade": {"energy": 1.25},
 	"M_EmitFire": {"energy": 0.95, "fire": true, "flames": true},
 	"M_Backdrop": {"energy": 0.6, "texture": "atlas.png"},

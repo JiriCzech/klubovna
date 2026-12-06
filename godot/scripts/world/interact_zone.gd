@@ -1,11 +1,15 @@
 class_name InteractZone
 extends Area3D
-## A place in the room a participant can aim at and use: the stove, the curtains, a seat.
+## A place in the room a participant can aim at and use: the stove, the curtains, a seat, the arcade,
+## the PC's tower (its power button) and its monitor.
 ## It only says what it is; the game decides what using it means.
 
 const KIND_STOVE: StringName = &"stove"
 const KIND_CURTAINS: StringName = &"curtains"
 const KIND_SEAT: StringName = &"seat"
+const KIND_ARCADE: StringName = &"arcade"
+const KIND_PC_TOWER: StringName = &"pc_tower"
+const KIND_PC_MONITOR: StringName = &"pc_monitor"
 
 var kind: StringName = &""
 ## Which one of its kind (a seat id); empty when there is only one.

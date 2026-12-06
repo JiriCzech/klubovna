@@ -209,8 +209,8 @@ def build_props(kit: Kit) -> Dict[str, Any]:
                   "shape": {"type": "box", "size": [CARD_BOX_SIZE[0], CARD_BOX_SIZE[2], CARD_BOX_SIZE[1]], "rest_axis": "z"}})
 
     shard_count = _vase(kit)
-    desk = L.DESK
-    vase_at = wall_matrix("west", desk["center_y"]) @ place((desk["vase"][0], desk["vase"][1], desk["top_z"] + 0.001))
+    side_table = L.SIDE_TABLE
+    vase_at = place((side_table["position"][0], side_table["position"][1], side_table["height"] + 0.001), rot_z_deg=-25.0)
     height = VASE_PROFILE[-1][1]
     props.append({"id": "vase", "kind": "vase", "mesh": "Room_Prop_VaseShard_", "shards": shard_count, "matrix": vase_at,
                   "shape": {"type": "cylinder_y", "radius": 0.072, "length": height, "center_y": height * 0.5}})

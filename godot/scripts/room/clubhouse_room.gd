@@ -38,6 +38,10 @@ var missing_materials: PackedStringArray = PackedStringArray()
 var _model: Node3D = null
 var _key_light: SpotLight3D = null
 var _fill_lights: Array[Light3D] = []
+var _fill_by_id: Dictionary[String, Light3D] = {}
+## Fill lights switched off one by one (the PC's monitor while the PC is off).
+var _fills_off: Dictionary[String, bool] = {}
+var _fills_enabled: bool = true
 var _lit_materials: Array[ShaderMaterial] = []
 var _key_emitters: Dictionary[ShaderMaterial, float] = {}
 var _key_energy: float = 0.0
@@ -370,10 +374,32 @@ func _apply_fire(brightness: float) -> void:
 
 
 func set_fill_lights_enabled(enabled: bool) -> void:
+	_fills_enabled = enabled
 	if _fire_light != null:
 		_fire_light.visible = enabled and _fire_level > 0.001
-	for light: Light3D in _fill_lights:
-		light.visible = enabled
+	for id: String in _fill_by_id:
+		_fill_by_id[id].visible = enabled and not _fills_off.has(id)
+
+
+## Switches one fill light (room.json id) on or off; `set_fill_lights_enabled(false)` still wins.
+func set_fill_light_on(id: String, on: bool) -> void:
+	if on:
+		_fills_off.erase(id)
+	else:
+		_fills_off[id] = true
+	if _fill_by_id.has(id):
+		_fill_by_id[id].visible = _fills_enabled and on
+
+
+func is_fill_light_on(id: String) -> bool:
+	return _fill_by_id.has(id) and _fill_by_id[id].visible
+
+
+## A mesh of the room model by its name (e.g. a live screen, "Room_ScreenArcade"), or null.
+func model_mesh(mesh_name: String) -> MeshInstance3D:
+	if _model == null:
+		return null
+	return _model.find_child(mesh_name, true, false) as MeshInstance3D
 
 
 func _build_model() -> void:
@@ -572,8 +598,10 @@ func _build_lights() -> void:
 		light.shadow_enabled = false
 		light.light_specular = 0.3
 		light.light_cull_mask = LAYER_DYNAMIC
+		light.visible = _fills_enabled and not _fills_off.has(String(fill["id"]))
 		lights.add_child(light)
 		_fill_lights.append(light)
+		_fill_by_id[String(fill["id"])] = light
 
 
 func _build_environment() -> void:

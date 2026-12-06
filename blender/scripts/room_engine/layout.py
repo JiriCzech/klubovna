@@ -129,9 +129,19 @@ NEON_SIGNS: List[Dict[str, Any]] = [
 # --- Furniture placement ------------------------------------------------------------------------
 SHELF = {"center_x": 0.0, "width": 2.40, "depth": 0.38, "height": 1.62, "columns": 5, "rows": 4,
          "card_game_cell": (2, 2)}                                                 # north wall, the games shelf; (row, column) of the card game
+# West wall: one PC. Positions are in the desk's wall frame (x along the wall towards north, -y into the room):
+# the monitor and keyboard in the middle, the mouse to the right, the tower on the floor under the right end.
 DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74,
-        "vase": (0.02, -0.36)}                                                     # west wall; the vase stands between the monitors
+        "monitor": (0.0, -0.32), "keyboard": (-0.02, -0.52), "mouse": (0.34, -0.50),
+        "tower": (0.48, -0.36), "tower_size": (0.19, 0.44, 0.42)}                 # tower: width, depth, height
+# The PC's monitor: a 4:3 CRT. The screen (`screen` w x h, its middle `screen_z` above the desk top) shows
+# the game's live picture; the bezel is `bezel` (w, depth, h) with its middle `bezel_z` above the desk top.
+PC_MONITOR = {"screen": (0.36, 0.27), "screen_z": 0.30, "bezel": (0.46, 0.10, 0.40), "bezel_z": 0.29}
 ARCADE = {"center_x": 2.92, "width": 0.66}                                         # north wall, east corner
+# A small round side table at the south end of the couch; the vase stands on it.
+SIDE_TABLE = {"position": (3.02, -1.98), "radius": 0.24, "height": 0.56}
+# A big plant in a terracotta pot in the north-west corner.
+PLANT = {"position": (-2.92, 3.22), "pot_radius": 0.25, "pot_height": 0.46, "height": 1.62}
 COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
 # South wall. The leaf (a loose prop) hangs on the west jamb, `gap` clear of the linings, its room side
 # `inset` behind the wall, and opens into the room by `open_deg`. Outside: a porch of boards (width, depth,
@@ -175,6 +185,9 @@ SHOTS: List[Dict[str, Any]] = [
     {"name": "08_overview", "eye": (-3.05, -3.35, 2.30), "target": (0.9, 0.5, 0.8), "fov": 80.0},
     {"name": "09_shelf_close", "eye": (0.0, 1.70, 1.20), "target": (0.0, 3.5, 0.84), "fov": 55.0},
     {"name": "10_stove_close", "eye": (1.95, -2.55, 0.62), "target": (2.78, -3.08, 0.47), "fov": 40.0},
+    {"name": "11_pc_desk", "eye": (-1.55, 0.55, 1.45), "target": (-3.25, 1.10, 0.80), "fov": 60.0},
+    {"name": "12_plant_corner", "eye": (-1.10, 1.20, 1.50), "target": (-3.00, 3.20, 0.85), "fov": 62.0},
+    {"name": "13_side_table", "eye": (1.60, -0.95, 1.30), "target": (3.05, -2.00, 0.55), "fov": 60.0},
 ]
 
 SPAWN = {"position": (-2.0, -2.9, 0.0), "facing": (0.5, 1.0, 0.0)}
@@ -220,7 +233,28 @@ def matrix_to_godot(matrix) -> List[float]:
     return out
 
 
-def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loose: Dict[str, Any]) -> Dict[str, Any]:
+def export_stations(arcade: Dict[str, Any], pc: Dict[str, Any]) -> Dict[str, Any]:
+    """The arcade and the PC for the game: live screens (corners bottom-left, bottom-right, top-right, top-left),
+    the frames of the arcade, the monitor and the tower (12-number transforms, X across, Y up, Z out of the
+    front) with their sizes, the tower's power button and lights; where the plant stands and the side table's top."""
+    def corners(points: Sequence[Sequence[float]]) -> List[List[float]]:
+        return [to_godot(p) for p in points]
+
+    return {
+        "screens": {"arcade": {"mesh": "Room_ScreenArcade", "corners": corners(arcade["screen_corners"])},
+                    "pc": {"mesh": "Room_ScreenPc", "corners": corners(pc["screen_corners"])}},
+        "arcade": {"transform": matrix_to_godot(arcade["matrix"]), "size": list(arcade["size"])},
+        "pc": {"monitor": {"transform": matrix_to_godot(pc["monitor_matrix"]), "size": list(pc["monitor_size"])},
+               "tower": {"transform": matrix_to_godot(pc["tower_matrix"]), "size": list(pc["tower_size"])},
+               "button": to_godot(pc["button"]), "power_led": to_godot(pc["power_led"]), "hdd_led": to_godot(pc["hdd_led"]),
+               "monitor_led": to_godot(pc["monitor_led"])},
+        "plant": {"position": to_godot((PLANT["position"][0], PLANT["position"][1], 0.0)), "height": PLANT["height"]},
+        "side_table": {"top": to_godot((SIDE_TABLE["position"][0], SIDE_TABLE["position"][1], SIDE_TABLE["height"]))},
+    }
+
+
+def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loose: Dict[str, Any],
+                stations: Dict[str, Any] = None) -> Dict[str, Any]:
     """Everything the Godot scene needs besides the meshes and textures (Godot coordinates)."""
     seats = []
     for name in SEAT_ANGLES:
@@ -263,4 +297,5 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
         "shelf": {"center": to_godot(wall_point("north", SHELF["center_x"], SHELF["height"] * 0.5, SHELF["depth"] * 0.5))},
         "atlas_rects": {k: [v[0] / ATLAS_SIZE, v[1] / ATLAS_SIZE, v[2] / ATLAS_SIZE, v[3] / ATLAS_SIZE] for k, v in ATLAS_RECTS.items()},
         "shots": [{"name": s["name"], "eye": to_godot(s["eye"]), "target": to_godot(s["target"]), "fov": s["fov"]} for s in SHOTS],
+        **(stations or {}),
     }

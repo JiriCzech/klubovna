@@ -540,11 +540,39 @@ def screen_arcade(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
     centered_text(d, "HRAJ!", w, h * 0.915, 5, (90, 220, 240))
 
 
+def _pixel_flake(d: ImageDraw.ImageDraw, cx: float, cy: float, cell: int, color: Color) -> None:
+    """A six-armed snowflake of square cells (the arcade game's enemy)."""
+    for dx, dy in ((0, 0), (0, -1), (0, -2), (0, 1), (0, 2), (-1, 0), (-2, 0), (1, 0), (2, 0), (-1, -1), (1, 1), (-1, 1), (1, -1),
+                   (-2, -3), (2, -3), (-2, 3), (2, 3), (-3, -2), (3, -2), (-3, 2), (3, 2)):
+        if abs(dx) + abs(dy) <= 3 or (abs(dx), abs(dy)) in ((2, 3), (3, 2)):
+            x, y = cx + dx * cell, cy + dy * cell
+            d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=color)
+
+
+def _pixel_flame(d: ImageDraw.ImageDraw, cx: float, cy: float, cell: int) -> None:
+    """The spark of the arcade game: a flame of square cells, white-yellow inside, orange-red outside."""
+    rows = ["...r...", "..rr...", "..ror..", ".rooor.", ".roYor.", "roYYYor", "roYWYor", ".rYWYr.", "..rrr.."]
+    colors = {"r": (226, 70, 40), "o": (250, 140, 40), "Y": (255, 214, 80), "W": (255, 250, 220)}
+    for row, line in enumerate(rows):
+        for col, key in enumerate(line):
+            if key in colors:
+                x, y = cx + (col - 3) * cell, cy + (row - 4) * cell
+                d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=colors[key])
+
+
 def screen_marquee(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
-    for x in range(w):
-        t = x / (w - 1)
-        d.line((x, 0, x, h), fill=(int(240 - 150 * t), int(70 + 150 * t), int(150 + 90 * t)))
-    centered_text(d, "ARKÁDA", w, h * 0.5 - 50, 11, (255, 250, 230), (40, 20, 70))
+    """The arcade's marquee: the name of its game, JISKRA (a spark against the snow)."""
+    for y in range(h):
+        t = y / (h - 1)
+        d.line((0, y, w, y), fill=(int(14 + 30 * t), int(18 + 26 * t), int(52 + 40 * t)))
+    rng = random.Random(5)
+    for _ in range(40):
+        x, y = rng.randrange(0, w, 4), rng.randrange(0, h, 4)
+        d.rectangle((x, y, x + 1, y + 1), fill=(150, 170, 230))
+    _pixel_flame(d, 46, h * 0.5, 7)
+    _pixel_flake(d, w - 50, h * 0.5 - 8, 6, (200, 230, 255))
+    _pixel_flake(d, w - 20, 24, 3, (150, 190, 240))
+    centered_text(d, "JISKRA", w, h * 0.5 - 40, 9, (255, 200, 70), (120, 30, 20))
 
 
 def backdrop_night(d: ImageDraw.ImageDraw, w: int, h: int) -> None:

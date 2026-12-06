@@ -1,13 +1,15 @@
-"""Sounds of the card game and the phone, synthesised by code (plain Python: no outside sound file, no numpy).
+"""Sounds of the card game, the phone, the door, the arcade and the PC, synthesised by code (plain Python: no outside sound file, no numpy).
 
     python tools/build_sounds.py --out godot/assets/sounds [--sheet <file.png>]
 
 Writes 16-bit mono WAV files at 44.1 kHz: card_slide_1..3, card_tap_1..3, card_flip, shuffle, bell,
 lid_open, lid_close, for the phone phone_tap, phone_ding, phone_shutter, snake_eat, snake_crash, and
-for the clubhouse door door_knock, door_open, door_close.
+for the clubhouse door door_knock, door_open, door_close, for the arcade arcade_start, arcade_shot,
+arcade_split, arcade_melt, arcade_log, arcade_lost, arcade_over, arcade_record, arcade_blip, arcade_saved,
+and for the old PC pc_power, pc_off, pc_fan (a loop), pc_hdd, pc_chime, pc_click, pc_error, pc_bsod.
 Every random choice uses a fixed seed, so a run writes the same bytes every time.
 Each sound is checked before it is written: peak at most -1 dBFS, no DC offset, a quiet first sample
-and a quiet end (no click). Prints one SOUND line per file and SOUNDS_OK <files>, or exits with 1.
+and a quiet end (no click); a loop (LOOPS) instead needs an end that meets its start. Prints one SOUND line per file and SOUNDS_OK <files>, or exits with 1.
 With --sheet it also draws the waveform of every sound into a PNG.
 """
 
@@ -94,6 +96,14 @@ def rise(count: int, seconds: float) -> list[float]:
     """Raised-cosine fade in over `seconds`, then 1."""
     ramp = max(int(seconds * RATE), 1)
     return [0.5 - 0.5 * math.cos(math.pi * min(i / ramp, 1.0)) for i in range(count)]
+
+
+def finish_loop(samples: list[float], peak_db: float) -> list[float]:
+    """For a looping sound: removes DC and scales to `peak_db`, without fades (the end meets the start)."""
+    mean = sum(samples) / len(samples)
+    samples = [s - mean for s in samples]
+    peak = max(abs(s) for s in samples)
+    return [s * 10.0 ** (peak_db / 20.0) / peak for s in samples]
 
 
 def finish(samples: list[float], peak_db: float, fade_out: float = 0.004) -> list[float]:
@@ -335,6 +345,226 @@ def door_close() -> list[float]:
     return finish(mul(out, rise(count, 0.0008)), -7.0, 0.02)
 
 
+# --------------------------------------------------------------------------------------------
+# The arcade (chip sounds of the game "Jiskra") and the old PC
+# --------------------------------------------------------------------------------------------
+
+def hz(midi: int) -> float:
+    return 440.0 * 2.0 ** ((midi - 69) / 12.0)
+
+
+def square(count: int, freq_from: float, freq_to: float | None = None, duty: float = 0.5, vibrato: float = 0.0) -> list[float]:
+    """A pulse wave gliding exponentially from `freq_from` to `freq_to`; `vibrato` wobbles it at 12 Hz."""
+    freq_to = freq_from if freq_to is None else freq_to
+    out = [0.0] * count
+    phase = 0.0
+    for index in range(count):
+        share = index / max(count - 1, 1)
+        freq = freq_from * (freq_to / freq_from) ** share * (1.0 + vibrato * math.sin(2.0 * math.pi * 12.0 * index / RATE))
+        phase = (phase + freq / RATE) % 1.0
+        out[index] = 1.0 if phase < duty else -1.0
+    return out
+
+
+def chip(seconds: float, freq_from: float, freq_to: float | None = None, duty: float = 0.5, tau: float | None = None,
+         vibrato: float = 0.0) -> list[float]:
+    """One chip note: a softened pulse wave with a quick attack, an optional decay and a 12 ms release."""
+    count = int(seconds * RATE)
+    shape = rise(count, 0.002)
+    if tau:
+        shape = mul(shape, decay(count, tau))
+    release = min(int(0.012 * RATE), count)
+    for index in range(release):
+        shape[-1 - index] *= index / release
+    return mul(biquad(square(count, freq_from, freq_to, duty, vibrato), "low", 5200.0), shape)
+
+
+def chip_tune(notes: list[tuple[float, float, int, float]], total: float) -> list[float]:
+    """Notes as (start s, length s, MIDI note, duty)."""
+    out = silence(total)
+    for at, seconds, midi, duty in notes:
+        add_at(out, chip(seconds, hz(midi), duty=duty, tau=seconds * 0.9), at)
+    return out
+
+
+def arcade_start() -> list[float]:
+    """A game starts: a quick rising arpeggio."""
+    notes = [(0.0, 0.08, 72, 0.5), (0.07, 0.08, 76, 0.5), (0.14, 0.08, 79, 0.5), (0.21, 0.30, 84, 0.25)]
+    return finish(chip_tune(notes, 0.56), -12.0, 0.02)
+
+
+def arcade_shot() -> list[float]:
+    """The spark shoots: a short falling pew."""
+    return finish(chip(0.085, 1500.0, 620.0, 0.25, 0.04), -17.0, 0.006)
+
+
+def arcade_split() -> list[float]:
+    """A snowflake breaks: a crunch and a falling blip."""
+    rng = random.Random(201)
+    count = int(0.16 * RATE)
+    crunch = mul(biquad(noise(count, rng), "band", 2600.0, 0.8), decay(count, 0.03))
+    blip = chip(0.16, 900.0, 300.0, 0.5, 0.05)
+    return finish(mul([0.8 * c + 0.5 * b for c, b in zip(crunch, blip)], rise(count, 0.001)), -14.0, 0.01)
+
+
+def arcade_melt() -> list[float]:
+    """A small flake or an icicle melts: a high sparkle."""
+    count = int(0.12 * RATE)
+    sparkle = chip(0.12, 2000.0, 2700.0, 0.125, 0.035)
+    ring = mul(tone(count, 3600.0), mul(decay(count, 0.03), rise(count, 0.002)))
+    return finish([0.7 * s + 0.3 * r for s, r in zip(sparkle, ring)], -18.0, 0.01)
+
+
+def arcade_log() -> list[float]:
+    """A log is caught: two happy notes."""
+    return finish(chip_tune([(0.0, 0.09, 79, 0.5), (0.08, 0.2, 86, 0.5)], 0.3), -12.0, 0.015)
+
+
+def arcade_lost() -> list[float]:
+    """The spark loses a flame: a wobbling fall."""
+    return finish(chip(0.7, 640.0, 110.0, 0.5, 0.35, vibrato=0.06), -11.0, 0.02)
+
+
+def arcade_over() -> list[float]:
+    """Game over: four slow notes going down."""
+    notes = [(0.0, 0.22, 67, 0.5), (0.25, 0.22, 65, 0.5), (0.5, 0.22, 63, 0.5), (0.75, 0.6, 60, 0.5)]
+    return finish(chip_tune(notes, 1.42), -12.0, 0.03)
+
+
+def arcade_record() -> list[float]:
+    """A new best score: a short fanfare."""
+    notes = [(0.0, 0.08, 72, 0.5), (0.08, 0.08, 76, 0.5), (0.16, 0.08, 79, 0.5), (0.24, 0.12, 84, 0.5),
+             (0.36, 0.08, 79, 0.25), (0.44, 0.42, 84, 0.25)]
+    return finish(chip_tune(notes, 0.92), -11.0, 0.03)
+
+
+def arcade_blip() -> list[float]:
+    """A letter of the name changes: a tiny blip."""
+    return finish(chip(0.05, 990.0, None, 0.5, 0.03), -18.0, 0.006)
+
+
+def arcade_saved() -> list[float]:
+    """The name is saved: two notes going up a fifth."""
+    return finish(chip_tune([(0.0, 0.1, 84, 0.5), (0.1, 0.26, 91, 0.5)], 0.4), -12.0, 0.02)
+
+
+def switch_click(rng: random.Random) -> list[float]:
+    """A chunky power switch."""
+    count = int(0.05 * RATE)
+    snap = mul(biquad(noise(count, rng), "band", 3200.0, 1.5), decay(count, 0.004))
+    body = mul(tone(count, 620.0, 300.0), decay(count, 0.01))
+    return mul([0.9 * s + 0.5 * b for s, b in zip(snap, body)], rise(count, 0.0005))
+
+
+def pc_power() -> list[float]:
+    """The PC is switched on: the switch, then the fan and the disk spin up (the fan's loop takes over)."""
+    rng = random.Random(211)
+    count = int(1.8 * RATE)
+    out = [0.0] * count
+    add_at(out, switch_click(rng), 0.0, 0.9)
+    spin = int(1.7 * RATE)
+    motor = tone(spin, 35.0, 120.0)
+    whine = tone(spin, 380.0, 1700.0)
+    air = biquad(biquad(noise(spin, rng), "low", 1100.0), "high", 120.0)
+    grow = [min(i / (0.9 * RATE), 1.0) for i in range(spin)]
+    fade = [1.0 if i < spin - int(0.5 * RATE) else (spin - i) / (0.5 * RATE) for i in range(spin)]
+    spin_up = [(0.55 * m + 0.05 * w + 0.5 * a) * g * f for m, w, a, g, f in zip(motor, whine, air, grow, fade)]
+    add_at(out, mul(spin_up, rise(spin, 0.05)), 0.06, 0.8)
+    return finish(out, -11.0, 0.05)
+
+
+def pc_off() -> list[float]:
+    """The PC goes off: the switch, then the fan and the disk wind down."""
+    rng = random.Random(221)
+    count = int(1.4 * RATE)
+    out = [0.0] * count
+    add_at(out, switch_click(rng), 0.0, 0.9)
+    down = int(1.3 * RATE)
+    motor = tone(down, 120.0, 30.0)
+    whine = tone(down, 1700.0, 300.0)
+    air = biquad(biquad(noise(down, rng), "low", 900.0), "high", 120.0)
+    shape = mul(rise(down, 0.02), decay(down, 0.35))
+    add_at(out, [(0.5 * m + 0.05 * w + 0.45 * a) * s for m, w, a, s in zip(motor, whine, air, shape)], 0.03, 0.8)
+    return finish(out, -12.0, 0.05)
+
+
+def loop_filter(samples: list[float], kind: str, freq: float, q: float = 0.707) -> list[float]:
+    """A filter for a looping sound: it runs over two copies and keeps the second, so the end meets the start."""
+    return biquad(samples + samples, kind, freq, q)[len(samples):]
+
+
+def pc_fan() -> list[float]:
+    """The fan and the power supply humming (loops seamlessly: whole cycles in 2 s, filters run around)."""
+    rng = random.Random(231)
+    seconds = 2.0
+    count = int(seconds * RATE)
+    air = loop_filter(loop_filter(noise(count, rng), "low", 900.0), "high", 90.0)
+    out = [0.0] * count
+    for index in range(count):
+        t = index / RATE
+        hum = 0.5 * math.sin(2.0 * math.pi * 60.0 * t) + 0.25 * math.sin(2.0 * math.pi * 120.0 * t) + 0.1 * math.sin(2.0 * math.pi * 180.0 * t)
+        whir = 0.08 * math.sin(2.0 * math.pi * 236.0 * t) * (1.0 + 0.3 * math.sin(2.0 * math.pi * 0.5 * t))
+        out[index] = 0.35 * hum + whir + 0.9 * air[index]
+    return finish_loop(out, -14.0)
+
+
+def pc_hdd() -> list[float]:
+    """The disk works: quick irregular seek clicks over a soft whir."""
+    rng = random.Random(241)
+    count = int(0.56 * RATE)
+    out = mul(biquad(noise(count, rng), "band", 1800.0, 0.9), [0.06] * count)
+    click_len = int(0.02 * RATE)
+    at = 0.01
+    while at < 0.5:
+        tick = mul(biquad(noise(click_len, rng), "band", rng.uniform(3600.0, 4600.0), 2.0), decay(click_len, 0.003))
+        knock = mul(tone(click_len, 1700.0, 1300.0), decay(click_len, 0.004))
+        add_at(out, mul([t + 0.4 * k for t, k in zip(tick, knock)], rise(click_len, 0.0005)), at, rng.uniform(0.5, 1.0))
+        at += rng.uniform(0.03, 0.09)
+    return finish(mul(out, rise(count, 0.01)), -17.0, 0.04)
+
+
+def soft_bell(seconds: float, freq: float, tau: float, attack: float) -> list[float]:
+    """A soft bell-pad note: the fundamental, a quiet octave and fifth above, slow attack and decay."""
+    count = int(seconds * RATE)
+    base = tone(count, freq)
+    octave = tone(count, freq * 2.0, phase=0.7)
+    twelfth = tone(count, freq * 3.0, phase=1.9)
+    shape = mul(rise(count, attack), decay(count, tau))
+    return [(0.75 * a + 0.18 * b + 0.07 * c) * s for a, b, c, s in zip(base, octave, twelfth, shape)]
+
+
+def pc_chime() -> list[float]:
+    """The system is up: a rising four-note figure, then a warm chord that swells and fades (our own melody)."""
+    out = silence(3.3)
+    for at, midi in ((0.0, 67), (0.2, 74), (0.4, 79), (0.6, 83)):
+        add_at(out, soft_bell(0.9, hz(midi), 0.35, 0.01), at, 0.55)
+    for midi in (55, 67, 71, 74, 78):
+        add_at(out, soft_bell(2.4, hz(midi), 0.9, 0.35), 0.85, 0.32)
+    return finish(out, -10.0, 0.2)
+
+
+def pc_click() -> list[float]:
+    """The mouse button: a tiny plastic tick."""
+    rng = random.Random(251)
+    count = int(0.03 * RATE)
+    tick = mul(biquad(noise(count, rng), "band", 3000.0, 1.6), decay(count, 0.002))
+    body = mul(tone(count, 1200.0, 800.0), decay(count, 0.004))
+    return finish(mul([0.8 * t + 0.4 * b for t, b in zip(tick, body)], rise(count, 0.0004)), -18.0, 0.005)
+
+
+def pc_error() -> list[float]:
+    """The page cannot be shown: two notes going down."""
+    out = silence(0.6)
+    add_at(out, soft_bell(0.4, hz(81), 0.16, 0.004), 0.0, 0.9)
+    add_at(out, soft_bell(0.45, hz(76), 0.18, 0.004), 0.12, 1.0)
+    return finish(out, -11.0, 0.05)
+
+
+def pc_bsod() -> list[float]:
+    """The crash: the PC speaker beeps once."""
+    return finish(chip(0.45, 760.0, None, 0.5, None), -15.0, 0.02)
+
+
 SOUNDS = {
     "card_slide_1": lambda: card_slide(11),
     "card_slide_2": lambda: card_slide(12),
@@ -355,7 +585,27 @@ SOUNDS = {
     "door_knock": door_knock,
     "door_open": door_open,
     "door_close": door_close,
+    "arcade_start": arcade_start,
+    "arcade_shot": arcade_shot,
+    "arcade_split": arcade_split,
+    "arcade_melt": arcade_melt,
+    "arcade_log": arcade_log,
+    "arcade_lost": arcade_lost,
+    "arcade_over": arcade_over,
+    "arcade_record": arcade_record,
+    "arcade_blip": arcade_blip,
+    "arcade_saved": arcade_saved,
+    "pc_power": pc_power,
+    "pc_off": pc_off,
+    "pc_fan": pc_fan,
+    "pc_hdd": pc_hdd,
+    "pc_chime": pc_chime,
+    "pc_click": pc_click,
+    "pc_error": pc_error,
+    "pc_bsod": pc_bsod,
 }
+## Sounds the game plays in a loop: no quiet ends, but the end must meet the start.
+LOOPS = {"pc_fan"}
 
 
 # --------------------------------------------------------------------------------------------
@@ -366,7 +616,7 @@ def db(value: float) -> float:
     return 20.0 * math.log10(value) if value > 0.0 else -200.0
 
 
-def problems_of(samples: list[float]) -> list[str]:
+def problems_of(samples: list[float], loop: bool = False) -> list[str]:
     out = []
     peak = max(abs(s) for s in samples)
     if db(peak) > -1.0:
@@ -374,6 +624,13 @@ def problems_of(samples: list[float]) -> list[str]:
     mean = sum(samples) / len(samples)
     if abs(mean) > 0.001:
         out.append("DC offset %.4f" % mean)
+    if loop:
+        # The jump from the last sample back to the first must be no bigger than the sound's own steps.
+        steps = sorted(abs(b - a) for a, b in zip(samples, samples[1:]))
+        typical = steps[int(len(steps) * 0.99)]
+        if abs(samples[0] - samples[-1]) > typical:
+            out.append("the loop seam jumps %.4f (99%% of steps are under %.4f)" % (abs(samples[0] - samples[-1]), typical))
+        return out
     if abs(samples[0]) > 0.0005:
         out.append("first sample %.4f is not quiet" % samples[0])
     end = samples[-int(0.002 * RATE):]
@@ -424,7 +681,7 @@ def main() -> int:
     for name, make in SOUNDS.items():
         samples = make()
         built[name] = samples
-        problems = problems_of(samples)
+        problems = problems_of(samples, name in LOOPS)
         peak = max(abs(s) for s in samples)
         rms = math.sqrt(sum(s * s for s in samples) / len(samples))
         print("SOUND %s %.3f s peak %.1f dBFS rms %.1f dBFS%s" % (name, len(samples) / RATE, db(peak), db(rms),

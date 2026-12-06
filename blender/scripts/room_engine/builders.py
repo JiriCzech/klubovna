@@ -4,7 +4,8 @@ Groups (one exported object each):
     Shell      walls, floor, ceiling, beams, trim, door frame, porch, window, rugs, hearth, posters  (lightmapped, casts no shadow)
     Furniture  table, chairs, shelves, desk, arcade, couch, stove, lamp shade       (lightmapped, casts shadows)
     Detail     games on the shelf, monitors, buttons and other small things (lightmapped at low density, casts shadows)
-    Emissive   neon tubes, screens, lamp bulbs and shades, fire, cord     (unlit)
+    Emissive   neon tubes, the arcade marquee, lamp bulbs and shades, fire, cord   (unlit)
+    ScreenArcade, ScreenPc   the live screens of the arcade and the PC: the game draws on them (unlit; only the arcade lights the bake)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
     Backdrop   the night outside the window and the door, snow outside    (unlit, hidden while baking)
     Prop_*     loose things the game moves: see `props.py`                (not lightmapped, hidden while baking)
@@ -654,19 +655,99 @@ def build_shelf_unit(kit: Kit) -> None:
         kit.paint("Detail", mk.box(0.055, 0.055, 0.055, 0.008, 2), top @ place((0.60, 0.02, 0.0275 + 0.055 * i), rot_z_deg=17.0 * i - 9.0), color, "M_Gloss")
 
 
-def _crt(kit: Kit, matrix: Matrix, scale: float, rect: str, color: Color) -> Dict[str, Any]:
-    """CRT monitor standing on the local origin, screen facing -Y. Returns the screen centre (world)."""
-    s = scale
-    kit.paint("Detail", mk.box(0.26 * s, 0.26 * s, 0.03, 0.008), matrix @ place((0.0, 0.02, 0.015)), shade(color, 0.85), "M_Gloss")
-    kit.paint("Detail", mk.box(0.42 * s, 0.30 * s, 0.36 * s, 0.035 * s, 3), matrix @ place((0.0, 0.0, 0.03 + 0.18 * s)), color, "M_Gloss")
-    kit.paint("Detail", mk.box(0.30 * s, 0.24 * s, 0.27 * s, 0.035 * s, 3), matrix @ place((0.0, 0.22 * s, 0.03 + 0.17 * s)), shade(color, 0.92), "M_Gloss")
-    kit.paint("Detail", mk.box(0.355 * s, 0.012, 0.275 * s, 0.004), matrix @ place((0.0, -0.15 * s - 0.003, 0.03 + 0.195 * s)), (0.07, 0.07, 0.08), "M_Gloss")
-    sw, sh = 0.32 * s, 0.24 * s
-    y = -0.15 * s - 0.0105
-    zc = 0.03 + 0.195 * s
-    corners = [(-sw * 0.5, y, zc - sh * 0.5), (sw * 0.5, y, zc - sh * 0.5), (sw * 0.5, y, zc + sh * 0.5), (-sw * 0.5, y, zc + sh * 0.5)]
-    kit.add("Emissive", atlas_quad(rect, corners), matrix, "M_Screen", smooth=False)
-    return {"position": tuple(matrix @ Vector((0.0, y - 0.25, zc)))}
+PC_BEIGE: Color = (0.80, 0.76, 0.66)
+LIVE_UV = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]      # a live screen shows its whole picture (bottom-left first)
+
+
+def _pc_monitor(kit: Kit, matrix: Matrix) -> Dict[str, Any]:
+    """The PC's CRT monitor standing on the local origin (the desk top), screen facing -Y.
+
+    The screen is a mesh of its own (`ScreenPc`, UV 0..1) on which the game shows the PC's picture. It is
+    dark in the bake: the PC starts switched off. Returns the screen corners and the monitor's frame (world)."""
+    m = L.PC_MONITOR
+    bw, bd, bh = m["bezel"]
+    bz, sz = m["bezel_z"], m["screen_z"]
+    sw, sh = m["screen"]
+    beige = PC_BEIGE
+    kit.paint("Detail", mk.box(0.26, 0.24, 0.025, 0.008), matrix @ place((0.0, 0.04, 0.0125)), shade(beige, 0.88), "M_Gloss")
+    neck_h = bz - bh * 0.5 - 0.025
+    kit.paint("Detail", mk.box(0.14, 0.13, neck_h + 0.01, 0.01), matrix @ place((0.0, 0.05, 0.025 + neck_h * 0.5)), shade(beige, 0.84), "M_Gloss")
+    kit.paint("Detail", mk.box(bw, bd, bh, 0.014, 3), matrix @ place((0.0, 0.0, bz)), beige, "M_Gloss")
+    kit.paint("Detail", mk.box(0.38, 0.22, 0.32, 0.035, 3), matrix @ place((0.0, bd * 0.5 + 0.10, bz + 0.005)), shade(beige, 0.93), "M_Gloss")
+    for k in range(5):                                                       # vents on top of the tube's housing
+        kit.paint("Detail", mk.box(0.20, 0.012, 0.004, 0.0), matrix @ place((0.0, bd * 0.5 + 0.05 + 0.03 * k, bz + 0.165)), (0.22, 0.21, 0.19))
+    front = -bd * 0.5
+    kit.paint("Detail", mk.box(sw + 0.028, 0.004, sh + 0.028, 0.004), matrix @ place((0.0, front - 0.001, sz)), (0.05, 0.05, 0.06), "M_Gloss")
+    # Power button and the socket of the power light, bottom right of the bezel (the light itself is the game's).
+    kit.paint("Detail", mk.cylinder(0.009, 0.008, 12, 0.002), matrix @ place((bw * 0.5 - 0.045, front - 0.003, bz - bh * 0.5 + 0.03), rot_x_deg=90.0),
+              shade(beige, 0.75), "M_Gloss")
+    led = (bw * 0.5 - 0.075, front - 0.0015, bz - bh * 0.5 + 0.03)
+    kit.paint("Detail", mk.box(0.008, 0.003, 0.005, 0.0), matrix @ place(led), (0.10, 0.12, 0.10), "M_Gloss")
+    y = front - 0.0035
+    corners = [(-sw * 0.5, y, sz - sh * 0.5), (sw * 0.5, y, sz - sh * 0.5), (sw * 0.5, y, sz + sh * 0.5), (-sw * 0.5, y, sz + sh * 0.5)]
+    kit.add("ScreenPc", mk.quad(corners, LIVE_UV), matrix, "M_ScreenLive", (0.025, 0.028, 0.032), smooth=False)
+    return {"screen_corners": [tuple(matrix @ Vector(c)) for c in corners], "monitor_matrix": matrix @ place((0.0, 0.06, bz)),
+            "monitor_size": (bw, bh, bd + 0.24), "monitor_led": tuple(matrix @ Vector((led[0], led[1] - 0.002, led[2])))}
+
+
+def _keyboard(kit: Kit, matrix: Matrix) -> None:
+    """A beige keyboard lying on the local origin, its front edge towards -Y."""
+    kit.paint("Detail", mk.box(0.44, 0.16, 0.024, 0.006), matrix @ place((0.0, 0.0, 0.012)), shade(PC_BEIGE, 0.82), "M_Gloss")
+    keys = (0.88, 0.86, 0.80)
+    for row in range(5):
+        y, z = -0.055 + row * 0.024, 0.026 + row * 0.0012
+        if row == 0:
+            for x, width in ((-0.165, 0.065), (-0.035, 0.17), (0.085, 0.045)):
+                kit.paint("Detail", mk.box(width, 0.018, 0.008, 0.002), matrix @ place((x, y, z)), keys, "M_Gloss")
+        else:
+            kit.paint("Detail", mk.box(0.30, 0.018, 0.008, 0.002), matrix @ place((-0.06, y, z)), keys, "M_Gloss")
+        kit.paint("Detail", mk.box(0.075, 0.018, 0.008, 0.002), matrix @ place((0.165, y, z)), keys, "M_Gloss")
+
+
+def _mouse(kit: Kit, matrix: Matrix) -> None:
+    """A mouse on its pad at the local origin, the cable towards +Y (the wall)."""
+    kit.paint("Detail", mk.box(0.22, 0.19, 0.004, 0.002), matrix @ place((0.0, 0.0, 0.002)), (0.14, 0.20, 0.36))
+    body = mk.box(0.058, 0.10, 0.03, 0.013, 3)
+    kit.paint("Detail", body, matrix @ place((0.01, -0.01, 0.004 + 0.015), rot_z_deg=-6.0), PC_BEIGE, "M_Gloss")
+    kit.paint("Detail", mk.box(0.002, 0.042, 0.002, 0.0), matrix @ place((0.006, 0.018, 0.034), rot_z_deg=-6.0), (0.35, 0.33, 0.30))
+    cable = [(0.015, 0.04, 0.012), (0.02, 0.10, 0.006), (0.0, 0.20, 0.005), (-0.08, 0.30, 0.005), (-0.10, 0.44, 0.004)]
+    kit.paint("Detail", mk.tube(cable, 0.0025, 5), matrix, (0.70, 0.67, 0.60))
+
+
+def _tower(kit: Kit, matrix: Matrix) -> Dict[str, Any]:
+    """A beige mid-tower PC standing on the floor at the local origin, its front towards -Y. The power and
+    disk lights are drawn by the game; here are only their dark sockets. Returns the frame and the parts
+    the game needs (world)."""
+    w, d, h = L.DESK["tower_size"]
+    lift = 0.012
+    beige = PC_BEIGE
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            kit.paint("Detail", mk.box(0.03, 0.03, lift, 0.002), matrix @ place((sx * (w * 0.5 - 0.025), sy * (d * 0.5 - 0.03), lift * 0.5)), (0.12, 0.12, 0.12))
+    kit.paint("Furniture", mk.box(w, d, h, 0.008, 2), matrix @ place((0.0, 0.0, lift + h * 0.5)), beige, "M_Gloss")
+    front = -d * 0.5
+    kit.paint("Detail", mk.box(w - 0.006, 0.012, h - 0.006, 0.004), matrix @ place((0.0, front - 0.004, lift + h * 0.5)), shade(beige, 0.94), "M_Gloss")
+    face = front - 0.010
+    # Drive bays: a CD drive with its tray and button, a blank cover, a floppy drive with its slot.
+    kit.paint("Detail", mk.box(0.148, 0.006, 0.042, 0.002), matrix @ place((0.0, face - 0.001, lift + h - 0.055)), shade(beige, 1.04), "M_Gloss")
+    kit.paint("Detail", mk.box(0.12, 0.003, 0.002, 0.0), matrix @ place((-0.01, face - 0.004, lift + h - 0.062)), (0.30, 0.29, 0.27))
+    kit.paint("Detail", mk.box(0.014, 0.004, 0.006, 0.001), matrix @ place((0.055, face - 0.0045, lift + h - 0.068)), shade(beige, 0.8), "M_Gloss")
+    kit.paint("Detail", mk.box(0.148, 0.005, 0.042, 0.002), matrix @ place((0.0, face - 0.0005, lift + h - 0.105)), shade(beige, 0.98), "M_Gloss")
+    kit.paint("Detail", mk.box(0.105, 0.006, 0.026, 0.002), matrix @ place((0.0, face - 0.001, lift + h - 0.150)), shade(beige, 1.04), "M_Gloss")
+    kit.paint("Detail", mk.box(0.088, 0.003, 0.004, 0.0), matrix @ place((0.0, face - 0.004, lift + h - 0.146)), (0.10, 0.10, 0.10))
+    # Power button, the light sockets, the vent at the bottom.
+    button = (0.0, face - 0.006, lift + 0.235)
+    kit.paint("Detail", mk.cylinder(0.022, 0.006, 20, 0.002), matrix @ place((0.0, face - 0.002, button[2]), rot_x_deg=90.0), shade(beige, 0.78), "M_Gloss")
+    kit.paint("Detail", mk.cylinder(0.016, 0.008, 20, 0.003), matrix @ place(button, rot_x_deg=90.0), shade(beige, 1.05), "M_Gloss")
+    power_led, hdd_led = (-0.032, face - 0.0015, lift + 0.19), (0.032, face - 0.0015, lift + 0.19)
+    for led in (power_led, hdd_led):
+        kit.paint("Detail", mk.box(0.012, 0.003, 0.006, 0.0), matrix @ place(led), (0.10, 0.11, 0.10), "M_Gloss")
+    for k in range(6):
+        kit.paint("Detail", mk.box(0.11, 0.003, 0.004, 0.0), matrix @ place((0.0, face - 0.0015, lift + 0.04 + 0.012 * k)), (0.22, 0.21, 0.19))
+    return {"tower_matrix": matrix @ place((0.0, 0.0, lift + h * 0.5)), "tower_size": (w, h, d),
+            "button": tuple(matrix @ Vector((button[0], button[1] - 0.004, button[2]))),
+            "power_led": tuple(matrix @ Vector((power_led[0], power_led[1] - 0.002, power_led[2]))),
+            "hdd_led": tuple(matrix @ Vector((hdd_led[0], hdd_led[1] - 0.002, hdd_led[2])))}
 
 
 def _desk_shelf_things(kit: Kit, top: Matrix) -> None:
@@ -690,7 +771,7 @@ def _desk_shelf_things(kit: Kit, top: Matrix) -> None:
         if i == len(disks) - 1:
             kit.paint("Detail", mk.box(0.070, 0.050, 0.0006, 0.0), disk @ place((0.0, 0.019, 0.0036)), L.CREAM)
             kit.paint("Detail", mk.box(0.046, 0.030, 0.0008, 0.0), disk @ place((0.008, -0.031, 0.0037)), (0.62, 0.63, 0.66), "M_Gloss")
-    # A cactus that survives the heat of two monitors.
+    # A cactus that survives the heat of the monitor.
     pot = top @ place((0.38, -0.02, 0.0))
     kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.034, 0.0), (0.046, 0.065), (0.05, 0.065), (0.05, 0.078), (0.04, 0.078), (0.0, 0.07)], 12), pot, (0.62, 0.33, 0.20))
     kit.paint("Detail", mk.lathe([(0.0, 0.065), (0.03, 0.075), (0.036, 0.11), (0.033, 0.15), (0.02, 0.175), (0.0, 0.182)], 10), pot, (0.24, 0.44, 0.26))
@@ -698,7 +779,9 @@ def _desk_shelf_things(kit: Kit, top: Matrix) -> None:
               pot @ place((0.028, 0.0, 0.12), rot_y_deg=48.0), (0.26, 0.48, 0.28))
 
 
-def build_desk(kit: Kit) -> List[Dict[str, Any]]:
+def build_desk(kit: Kit) -> Dict[str, Any]:
+    """The desk on the west wall with one PC: monitor, keyboard and mouse on the top, the tower on the floor
+    under the right end, the cables behind. Returns what the game needs about the PC (see `_pc_monitor`, `_tower`)."""
     dsk = L.DESK
     w, d, top_z = dsk["width"], dsk["depth"], dsk["top_z"]
     base = wall_matrix("west", dsk["center_y"])
@@ -709,15 +792,20 @@ def build_desk(kit: Kit) -> List[Dict[str, Any]]:
         kit.wood("Furniture", (0.025, d - 0.16, 0.07), base @ place((sx * (w * 0.5 - 0.05), -d * 0.5 - 0.02, top_z - 0.08)), color=L.WOOD_TINT_DARK, bevel=0.004)
     kit.wood("Furniture", (w - 0.14, 0.025, 0.09), base @ place((0.0, -0.07, top_z - 0.09)), color=L.WOOD_TINT_DARK, bevel=0.004)
     top = base @ place((0.0, 0.0, top_z))
-    beige = (0.78, 0.74, 0.64)
-    screens = [
-        _crt(kit, top @ place((-0.36, -0.30, 0.0), rot_z_deg=-8.0), 1.0, "crt_a", beige),
-        _crt(kit, top @ place((0.38, -0.27, 0.0), rot_z_deg=10.0), 0.82, "crt_b", (0.30, 0.30, 0.33)),
-    ]
-    kit.paint("Detail", mk.box(0.40, 0.15, 0.022, 0.006), top @ place((-0.34, -0.53, 0.013), rot_z_deg=-6.0), beige, "M_Gloss")
-    kit.paint("Detail", mk.box(0.36, 0.105, 0.008, 0.002), top @ place((-0.34, -0.525, 0.027), rot_z_deg=-6.0), (0.30, 0.29, 0.27), "M_Gloss")
-    kit.paint("Detail", mk.box(0.27, 0.20, 0.055, 0.012), top @ place((0.36, -0.50, 0.03), rot_z_deg=4.0), (0.16, 0.16, 0.18), "M_Gloss")
-    kit.paint("Detail", mk.box(0.11, 0.07, 0.012, 0.003), top @ place((0.36, -0.50, 0.061), rot_z_deg=4.0), (0.62, 0.16, 0.14), "M_Gloss")
+    pc = _pc_monitor(kit, top @ place((dsk["monitor"][0], dsk["monitor"][1], 0.0)))
+    _keyboard(kit, top @ place((dsk["keyboard"][0], dsk["keyboard"][1], 0.0), rot_z_deg=1.5))
+    _mouse(kit, top @ place((dsk["mouse"][0], dsk["mouse"][1], 0.0), rot_z_deg=-4.0))
+    tx, ty = dsk["tower"]
+    pc.update(_tower(kit, base @ place((tx, ty, 0.0))))
+    # Cables run down behind the desk (in the gap between its top and the wall) to the tower's back.
+    tower_back = ty + dsk["tower_size"][1] * 0.5
+    cables = (
+        [(tx, tower_back + 0.01, 0.36), (tx - 0.05, -0.012, 0.32), (0.22, -0.012, 0.55), (0.06, -0.012, top_z + 0.06), (0.03, -0.07, top_z + 0.17)],
+        [(tx + 0.02, tower_back + 0.01, 0.30), (tx - 0.02, -0.01, 0.26), (-0.08, -0.01, 0.50), (-0.10, -0.01, top_z + 0.004),
+         (-0.06, -0.20, top_z + 0.004), (-0.02, -0.44, top_z + 0.008)],
+    )
+    for points in cables:
+        kit.paint("Detail", mk.tube(points, 0.0032, 5), base, (0.16, 0.16, 0.17))
 
     # Wall shelf above the desk.
     shelf = wall_matrix("west", dsk["center_y"], 1.50)
@@ -725,7 +813,7 @@ def build_desk(kit: Kit) -> List[Dict[str, Any]]:
     for sx in (-0.45, 0.45):
         kit.wood("Furniture", (0.028, 0.24, 0.14), shelf @ place((sx, -0.12, -0.084)), color=L.WOOD_TINT_DARK, bevel=0.004)
     _desk_shelf_things(kit, shelf @ place((0.0, -0.15, 0.014)))
-    return screens
+    return pc
 
 
 def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
@@ -743,20 +831,24 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
     for sx in (-0.05, 0.05):
         kit.paint("Detail", mk.box(0.035, 0.006, 0.07, 0.002), base @ place((sx, -0.672, 0.50)), (0.95, 0.55, 0.12), "M_Gloss")
 
-    def panel_quad(rect: str, top: Tuple[float, float], bottom: Tuple[float, float], width: float, inset: Tuple[float, float]) -> Vector:
+    def panel_corners(top: Tuple[float, float], bottom: Tuple[float, float], width: float, inset: Tuple[float, float]) -> List[Vector]:
         ty = bottom[0] + (top[0] - bottom[0]) * inset[1]
         tz = bottom[1] + (top[1] - bottom[1]) * inset[1]
         by = bottom[0] + (top[0] - bottom[0]) * inset[0]
         bz = bottom[1] + (top[1] - bottom[1]) * inset[0]
         slope = Vector((0.0, ty - by, tz - bz)).normalized()
         out = Vector((1.0, 0.0, 0.0)).cross(slope) * 0.004      # towards the player
-        corners = [Vector((-width * 0.5, by, bz)) + out, Vector((width * 0.5, by, bz)) + out,
-                   Vector((width * 0.5, ty, tz)) + out, Vector((-width * 0.5, ty, tz)) + out]
-        kit.add("Emissive", atlas_quad(rect, corners), base, "M_Screen", smooth=False)
-        return base @ ((corners[0] + corners[2]) * 0.5)
+        return [Vector((-width * 0.5, by, bz)) + out, Vector((width * 0.5, by, bz)) + out,
+                Vector((width * 0.5, ty, tz)) + out, Vector((-width * 0.5, ty, tz)) + out]
 
-    screen_center = panel_quad("arcade_screen", (-0.46, 1.52), (-0.56, 1.06), 0.36, (0.04, 0.96))
-    marquee_center = panel_quad("arcade_marquee", (-0.56, 1.80), (-0.60, 1.58), 0.60, (0.08, 0.92))
+    # The screen is a mesh of its own (`ScreenArcade`, UV 0..1): the game shows the arcade's picture on it. It
+    # lights the bake like a screen (the arcade is always on).
+    screen = panel_corners((-0.46, 1.52), (-0.56, 1.06), 0.36, (0.04, 0.96))
+    kit.add("ScreenArcade", mk.quad(screen, LIVE_UV), base, "M_ScreenLive", (0.10, 0.14, 0.30), smooth=False)
+    screen_center = base @ ((screen[0] + screen[2]) * 0.5)
+    marquee = panel_corners((-0.56, 1.80), (-0.60, 1.58), 0.60, (0.08, 0.92))
+    kit.add("Emissive", atlas_quad("arcade_marquee", marquee), base, "M_Screen", smooth=False)
+    marquee_center = base @ ((marquee[0] + marquee[2]) * 0.5)
 
     # Controls on the sloped panel.
     def on_panel(x: float, y: float, lift: float) -> Matrix:
@@ -768,7 +860,8 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
               (0.85, 0.12, 0.12), "M_Gloss")
     for i, color in enumerate(((0.95, 0.80, 0.15), (0.20, 0.75, 0.90), (0.90, 0.25, 0.55), (0.35, 0.85, 0.35))):
         kit.paint("Detail", mk.cylinder(0.019, 0.014, 12, 0.004), on_panel(0.02 + 0.062 * i, -0.66 - 0.02 * (i % 2), 0.006), color, "M_Gloss")
-    return [{"position": tuple(screen_center + Vector((0.0, -0.3, 0.0)))}, {"position": tuple(marquee_center)}]
+    return {"lights": [{"position": tuple(screen_center + Vector((0.0, -0.3, 0.0)))}, {"position": tuple(marquee_center)}],
+            "screen_corners": [tuple(base @ c) for c in screen], "matrix": base @ place((0.0, -0.39, 0.90)), "size": (w, 1.80, 0.78)}
 
 
 def build_couch(kit: Kit) -> None:
@@ -795,6 +888,106 @@ def build_couch(kit: Kit) -> None:
     kit.fabric("Furniture", mk.box(0.035, 0.50, 0.20, 0.015, 3), base @ place((arm_x + 0.105, -d * 0.5 - 0.04, 0.60 - 0.07)), L.CREAM)
     for stripe in (-0.17, 0.17):
         kit.fabric("Furniture", mk.box(0.236, 0.05, 0.038, 0.012, 2), base @ place((arm_x, -d * 0.5 - 0.04 + stripe, 0.60 + 0.02)), L.MUSTARD)
+
+
+def build_side_table(kit: Kit) -> None:
+    """A small round side table at the south end of the couch (the vase stands on it, `props.py`)."""
+    st = L.SIDE_TABLE
+    x, y = st["position"]
+    r, h = st["radius"], st["height"]
+    rng = random.Random(611)
+    base = place((x, y, 0.0))
+
+    def turned(bm: bmesh.types.BMesh, matrix: Matrix, axis: int, color: Color) -> None:
+        mk.uv_grain(bm, 1.0, axis, (rng.random(), rng.random()))
+        kit.add("Furniture", bm, matrix, "M_Wood", color)
+
+    turned(mk.cylinder(r, 0.03, 36, 0.008), base @ place((0.0, 0.0, h - 0.015)), 0, L.WOOD_TINT_FURNITURE)
+    turned(mk.cylinder(r - 0.03, 0.03, 32), base @ place((0.0, 0.0, h - 0.045)), 0, L.WOOD_TINT_DARK)
+    column = [(0.0, 0.05), (0.034, 0.05), (0.03, 0.10), (0.021, 0.17), (0.03, 0.26), (0.019, 0.37), (0.024, h - 0.09), (0.045, h - 0.07),
+              (0.045, h - 0.058), (0.0, h - 0.058)]
+    turned(mk.lathe(column, 14), base, 2, L.WOOD_TINT_DARK)
+    for k in range(3):
+        turned(mk.box(0.22, 0.04, 0.035, 0.008), base @ place((0.0, 0.0, 0.0), rot_z_deg=30.0 + 120.0 * k) @ place((0.10, 0.0, 0.0175)), 0, L.WOOD_TINT_DARK)
+
+
+def _leaf(length: float, width: float, fold: float, droop: float) -> bmesh.types.BMesh:
+    """A broad leaf from its stalk end at the origin along +X, the upper side facing +Z: a heart-shaped
+    outline, folded along the midrib (the edges stand `fold` of the half width higher) and bent down by
+    `droop`. Two layers back to back, so both sides show and take light."""
+    bm = mk._new_bm()
+    steps = 8
+    rows: List[List[Vector]] = []
+    for i in range(steps + 1):
+        t = i / steps
+        half = width * 0.5 * (math.sin(math.pi * min(t ** 0.72, 1.0)) ** 0.85) + (0.006 if i == 0 else 0.0)
+        px = length * t
+        pz = -droop * length * t * t
+        if i == steps:
+            rows.append([Vector((px, 0.0, pz))])
+        else:
+            rows.append([Vector((px, -half, pz + fold * half)), Vector((px, 0.0, pz)), Vector((px, half, pz + fold * half))])
+    for side, lift in ((1.0, 0.0), (-1.0, -0.0016)):
+        verts = [[bm.verts.new(p + Vector((0.0, 0.0, lift))) for p in row] for row in rows]
+        for a, b in zip(verts[:-1], verts[1:]):
+            faces = [(a[0], a[1], b[0]), (a[1], a[2], b[0])] if len(b) == 1 else [(a[0], a[1], b[1], b[0]), (a[1], a[2], b[2], b[1])]
+            for face in faces:
+                bm.faces.new(face if side < 0.0 else tuple(reversed(face)))
+    return bm
+
+
+def build_plant(kit: Kit) -> None:
+    """A big leafy plant in a terracotta pot with a glazed rim, in the north-west corner. The leaves stay
+    clear of the two walls behind it."""
+    p = L.PLANT
+    x, y = p["position"]
+    r, ph = p["pot_radius"], p["pot_height"]
+    rng = random.Random(4242)
+    base = place((x, y, 0.0))
+    clay = (0.66, 0.36, 0.22)
+    kit.paint("Furniture", mk.lathe([(0.0, 0.0), (r * 0.86, 0.0), (r * 0.99, 0.035), (r * 0.94, 0.035), (r * 0.82, 0.012), (0.0, 0.012)], 28),
+              base, shade(clay, 0.88))
+    kit.paint("Furniture", mk.lathe([(0.0, 0.03), (r * 0.70, 0.03), (r * 0.80, 0.10), (r * 0.93, ph - 0.075), (0.0, ph - 0.075)], 28), base, clay)
+    rim = [(r * 0.93, ph - 0.078), (r * 1.03, ph - 0.07), (r * 1.05, ph - 0.012), (r * 1.0, ph), (r * 0.89, ph), (r * 0.87, ph - 0.035), (0.0, ph - 0.035)]
+    kit.paint("Furniture", mk.lathe(rim, 28), base, L.PETROL, "M_Gloss")
+    soil_z = ph - 0.034
+    kit.paint("Detail", mk.cylinder(r * 0.87, 0.006, 24), base @ place((0.0, 0.0, soil_z)), (0.16, 0.11, 0.08))
+
+    wall_x, wall_y = -L.HALF_X + 0.05, L.HALF_Y - 0.05      # leaves stay this far from the walls
+    corner = math.atan2(y - wall_y, x - wall_x)            # away from the corner, into the room
+    count = 22
+    for i in range(count):
+        # Leaves spread round the room side in layers: the low ones big and hanging, the top ones smaller
+        # and lifted.
+        spread = math.radians(118.0)
+        angle = corner + spread * (2.0 * ((i * 0.618034) % 1.0) - 1.0) + rng.uniform(-0.12, 0.12)
+        direction = Vector((math.cos(angle), math.sin(angle), 0.0))
+        t = (0.31 + i * 0.7548777) % 1.0                         # 0 = lowest layer, 1 = top (not tied to the angle)
+        height = 0.60 + (p["height"] - 0.60) * t
+        length = rng.uniform(0.40, 0.50) - 0.12 * t
+        pitch = rng.uniform(32.0, 52.0) - 34.0 * t
+        reach = rng.uniform(0.16, 0.36) - 0.10 * t
+        # How far this direction may go before a wall: the stalk's reach plus the leaf.
+        limits = []
+        if direction.x < -1e-3:
+            limits.append((x - wall_x) / -direction.x)
+        if direction.y > 1e-3:
+            limits.append((wall_y - y) / direction.y)
+        room = min(limits) if limits else 9.0
+        flat = length * math.cos(math.radians(pitch))
+        if reach + flat > room:
+            scale = max(room / (reach + flat), 0.35)
+            reach *= scale
+            length *= scale
+        tip = Vector((x, y, 0.0)) + direction * reach + Vector((0.0, 0.0, height))
+        start = Vector((x, y, soil_z)) + direction * 0.02
+        control = Vector((x, y, soil_z)) + direction * 0.04 + Vector((0.0, 0.0, (height - soil_z) * 0.75))
+        stalk = [tuple(start.lerp(control, s).lerp(control.lerp(tip, s), s)) for s in (k / 7.0 for k in range(8))]
+        kit.paint("Furniture", mk.tube(stalk, 0.0065, 5), IDENTITY, (0.30, 0.44, 0.20))
+        leaf = _leaf(length, length * rng.uniform(0.62, 0.74), rng.uniform(0.25, 0.45), rng.uniform(0.15, 0.35))
+        green = (rng.uniform(0.12, 0.18), rng.uniform(0.34, 0.44), rng.uniform(0.14, 0.20))
+        kit.paint("Furniture", leaf, place(tuple(tip), rot_z_deg=math.degrees(angle), rot_y_deg=pitch,
+                                           rot_x_deg=rng.uniform(-14.0, 14.0)), green, "M_Gloss")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1074,12 +1267,15 @@ def build_all(kit: Kit) -> Dict[str, Any]:
     build_table(kit)
     build_seating(kit)
     build_shelf_unit(kit)
-    crt_screens = build_desk(kit)
-    arcade_screens = build_arcade(kit)
+    pc = build_desk(kit)
+    arcade = build_arcade(kit)
     build_couch(kit)
     build_stove(kit)
     build_floor_lamp(kit)
     build_pendant(kit)
     neon = build_neon(kit)
     bulbs = build_fairy_lights(kit)
-    return {"crt_screens": crt_screens, "arcade_screens": arcade_screens, "neon": neon, "bulbs": bulbs}
+    # Built last: their own random numbers leave everything above as it was.
+    build_side_table(kit)
+    build_plant(kit)
+    return {"pc": pc, "arcade": arcade, "neon": neon, "bulbs": bulbs}

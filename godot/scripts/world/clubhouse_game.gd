@@ -58,6 +58,8 @@ const NOTICE_SEC: float = 4.0            # how long a notice (a refused Tab, a n
 const PHONE_ROLES: PackedStringArray = ["a", "b", "c"]     # the friends in the phone's messages, by seat order
 const PHONE_FALLBACK_NAMES: PackedStringArray = ["Alex", "Sam", "Robin"]
 const PHONE_TEST_DIR: String = "user://autotest_phone"    # the test's own photos and scores
+const STATION_TEST_DIR: String = "user://autotest_station"  # the test's own arcade scores
+const STATION_MARGIN: float = 0.06                          # zones of the arcade and the PC reach this far past them
 ## Quick reactions to a friend at the card table: key -> reaction (`TableTalk.REACTIONS`).
 const REACTION_KEYS: Dictionary[int, StringName] = {KEY_1: &"squint", KEY_2: &"laugh", KEY_3: &"praise", KEY_4: &"tease"}
 ## The friends' colours in subtitles, by their order in FRIEND_SEATS.
@@ -144,6 +146,10 @@ var _all_seated_left: float = -1.0           # counts down to the "everybody her
 var _objectives_over: bool = false           # the objective line ends for good once the game is out
 var _objective: Label = null                 # the first thing still to do, top left
 var _door_sound: AudioStreamPlayer3D = null
+var _arcade: ArcadeMachine = null
+var _pc: RetroPc = null
+var _station: Node3D = null                  # the arcade or the PC while the player stands at it (station focus)
+var _station_only: bool = false              # --station-test: only the arcade and the PC
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
 var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
 		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
@@ -162,6 +168,9 @@ func _ready() -> void:
 		elif arg.begins_with("--arrival-test="):
 			_autotest_dir = arg.trim_prefix("--arrival-test=")
 			_arrival_only = true
+		elif arg.begins_with("--station-test="):
+			_autotest_dir = arg.trim_prefix("--station-test=")
+			_station_only = true
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -183,6 +192,8 @@ func _ready() -> void:
 			_run_phone_test.call_deferred()
 		elif _arrival_only:
 			_run_arrival_test.call_deferred()
+		elif _station_only:
+			_run_station_test.call_deferred()
 		else:
 			_run_autotest.call_deferred()
 	else:
@@ -266,6 +277,7 @@ func _build_play() -> void:
 		zones.add_child(InteractZone.create(InteractZone.KIND_SEAT, seat_id, Vector3(0.5, 0.95, 0.5),
 				Transform3D(seat.basis, seat.origin + Vector3.UP * 0.475)))
 		_state.register_seat(seat_id)
+	_build_stations(zones)
 
 	_player = PlayerController.new()
 	_player.name = "Player"
@@ -279,6 +291,115 @@ func _build_play() -> void:
 	_build_friends()
 	_build_card_table()
 	_build_phone()
+
+
+## The arcade and the old PC: working machines in the room that the player stands at (station focus).
+## Their state is local to this machine (not part of `ClubhouseState`); the scores are saved on disk.
+func _build_stations(zones: Node3D) -> void:
+	var screens: Dictionary = _room.data.get("screens", {})
+	var data_dir: String = "user://"
+	if not _autotest_dir.is_empty():
+		# The test plays with its own score table, never with the player's.
+		data_dir = STATION_TEST_DIR
+		DirAccess.make_dir_recursive_absolute(STATION_TEST_DIR)
+		if FileAccess.file_exists(STATION_TEST_DIR.path_join("arcade.json")):
+			DirAccess.remove_absolute(STATION_TEST_DIR.path_join("arcade.json"))
+	var arcade: Dictionary = _room.data.get("arcade", {})
+	if not arcade.is_empty() and screens.has("arcade"):
+		_arcade = ArcadeMachine.new()
+		_arcade.name = "Arcade"
+		_world.add_child(_arcade)
+		var scores: ArcadeScores = ArcadeScores.new(data_dir.path_join("arcade.json"))
+		scores.load_file()
+		var screen: Dictionary = screens["arcade"]
+		_arcade.setup(_room.model_mesh(String(screen["mesh"])), _corners_of(screen["corners"]), scores)
+		zones.add_child(InteractZone.create(InteractZone.KIND_ARCADE, "", _box_of(arcade["size"]), ClubhouseRoom.transform_from(arcade["transform"])))
+	var pc: Dictionary = _room.data.get("pc", {})
+	if not pc.is_empty() and screens.has("pc"):
+		_pc = RetroPc.new()
+		_pc.name = "RetroPc"
+		_world.add_child(_pc)
+		var screen: Dictionary = screens["pc"]
+		_pc.setup(_room, _room.model_mesh(String(screen["mesh"])), _corners_of(screen["corners"]), pc)
+		_pc.power_changed.connect(_on_pc_power_changed)
+		zones.add_child(InteractZone.create(InteractZone.KIND_PC_TOWER, "", _box_of(pc["tower"]["size"]),
+				ClubhouseRoom.transform_from(pc["tower"]["transform"])))
+		zones.add_child(InteractZone.create(InteractZone.KIND_PC_MONITOR, "", _box_of(pc["monitor"]["size"]),
+				ClubhouseRoom.transform_from(pc["monitor"]["transform"])))
+
+
+static func _corners_of(values: Array) -> PackedVector3Array:
+	var out: PackedVector3Array = PackedVector3Array()
+	for corner: Variant in values:
+		out.append(ClubhouseRoom._vec(corner as Array))
+	return out
+
+
+## A zone's box from a size in room.json, a little larger, so the aim finds the zone before the furniture.
+static func _box_of(values: Array) -> Vector3:
+	return Vector3(float(values[0]), float(values[1]), float(values[2])) + Vector3.ONE * STATION_MARGIN * 2.0
+
+
+func _enter_station(station: Node3D) -> void:
+	if station == null or _station != null:
+		return
+	_station = station
+	var view: Transform3D = _arcade.focus_view() if station == _arcade else _pc.focus_view()
+	var fov: float = ArcadeMachine.FOCUS_FOV if station == _arcade else RetroPc.FOCUS_FOV
+	if station == _arcade:
+		_arcade.enter()
+	else:
+		_pc.enter()
+	_player.enter_focus(view, fov)
+	_crosshair.visible = false
+	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _leave_station() -> void:
+	if _station == null:
+		return
+	if _station == _arcade:
+		_arcade.leave()
+	else:
+		_pc.leave()
+	_station = null
+	_player.leave_focus()
+	_crosshair.visible = not _menu.visible
+	_prompt.offset_bottom = PROMPT_BOTTOM
+	if _autotest_dir.is_empty():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## A key while the player stands at the arcade or sits at the PC (Esc was handled). Returns whether it was used.
+func _station_key(event: InputEventKey) -> bool:
+	if _station == _arcade:
+		return _arcade.key(event)
+	return _pc.key(event)
+
+
+func _station_mouse(event: InputEvent) -> void:
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	if _station == _pc:
+		if event is InputEventMouseMotion:
+			_pc.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
+		elif event is InputEventMouseButton:
+			_pc.mouse_button(event as InputEventMouseButton)
+	elif event is InputEventMouseButton:
+		_arcade.mouse_button(event as InputEventMouseButton)
+
+
+## "Vypnout počítač" (or the tower's button) while the player sits at the PC: the player gets up.
+func _on_pc_power_changed(on: bool) -> void:
+	if not on and _station == _pc:
+		_leave_station()
+
+
+func _station_prompt() -> String:
+	return _arcade.prompt() if _station == _arcade else _pc.prompt()
 
 
 ## The friends at the table: participants like the player, driven by nobody's keyboard.
@@ -678,6 +799,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if _probe_input and event is InputEventMouse:
 		_probe_events += 1
+	if _station != null and not _menu.visible:
+		# At the arcade or the PC every key and the mouse are the machine's; Esc leaves it.
+		if event is InputEventKey:
+			var key_event: InputEventKey = event
+			var fresh: bool = key_event.pressed and not key_event.echo
+			if fresh and key_event.physical_keycode == KEY_ESCAPE:
+				_leave_station()
+			elif not _station_key(key_event) and fresh and key_event.physical_keycode == KEY_TAB:
+				_phone_up()
+		elif event is InputEventMouse:
+			_station_mouse(event)
+		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
 		if _phone.is_up():
@@ -691,7 +824,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_show_settings(false)
 			elif _card_table.rules_shown():
 				_card_table.close_rules()
-			elif _player.is_focused():
+			elif _player.is_focused() and _station == null:
 				_leave_focus()
 			else:
 				_set_menu_open(not _menu.visible)
@@ -751,6 +884,10 @@ func _process(delta: float) -> void:
 	if _state == null:
 		return
 	_state.tick(delta)
+	if _arcade != null:
+		_arcade.tick(delta)
+	if _pc != null:
+		_pc.tick(delta)
 	var fire: float = _state.fire_level()
 	if absf(fire - _room.get_fire_level()) > 0.002:
 		_room.set_fire_level(fire)
@@ -773,7 +910,7 @@ func _process(delta: float) -> void:
 			_hint.visible = _hint_left > 0.0
 	if _card_table != null and _card_table.is_prepared():
 		_card_table.tick(delta)
-		if _player.is_focused() and _autotest_dir.is_empty() and not _menu.visible and not _phone.is_up():
+		if _player.is_focused() and _station == null and _autotest_dir.is_empty() and not _menu.visible and not _phone.is_up():
 			_update_zoom(delta)
 			if _card_table.dragging():
 				# The lid follows the pointer while the left button is held.
@@ -802,13 +939,15 @@ func _process(delta: float) -> void:
 		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
 	elif _notice_left > 0.0:
 		_prompt.text = _notice
+	elif _station != null:
+		_prompt.text = _station_prompt()
 	else:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
 
 
-## The keys move the player: not in the menu, and with the phone up only in the camera mode.
+## The keys move the player: not in the menu, not at the arcade or the PC, and with the phone up only in the camera mode.
 func _can_walk() -> bool:
-	return not _menu.visible and (not _phone.is_up() or _phone.is_aiming())
+	return not _menu.visible and _station == null and (not _phone.is_up() or _phone.is_aiming())
 
 
 ## The camera mode (Foťák open with the phone up): the mouse turns the view, the left button takes a
@@ -838,7 +977,7 @@ func _set_menu_open(open: bool) -> void:
 	_crosshair.visible = not open and not _player.is_focused()
 	_prompt.visible = not open
 	_show_settings(false)
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open or _player.is_focused() else Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open or (_player.is_focused() and _station == null) else Input.MOUSE_MODE_CAPTURED
 	if open:
 		_resume_button.grab_focus()
 
@@ -1060,7 +1199,7 @@ func _update_talk_hud() -> void:
 	var line: Dictionary = _talk.current() if _talk != null else {}
 	var hud_free: bool = not _menu.visible and not _phone.is_up()
 	var speaker: int = int(line.get("seat", -1)) if hud_free else -1
-	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _talk.can_react() else -1
+	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _station == null and _talk.can_react() else -1
 	var who: String = ""
 	var color: Color = Color.WHITE
 	var words: String = ""
@@ -1142,6 +1281,18 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 			InteractZone.KIND_SEAT:
 				if _state.can_sit(who, zone.id):
 					out[VERB_INTERACT] = {"text": "Sednout si", "run": func() -> void: _state.request_sit(who, zone.id)}
+			InteractZone.KIND_ARCADE:
+				if player == _player and _arcade != null:
+					out[VERB_INTERACT] = {"text": "Hrát Jiskru", "run": func() -> void: _enter_station(_arcade)}
+			InteractZone.KIND_PC_TOWER:
+				if player == _player and _pc != null:
+					out[VERB_INTERACT] = {"text": "Vypnout počítač" if _pc.powered else "Zapnout počítač", "run": _pc.toggle_power}
+			InteractZone.KIND_PC_MONITOR:
+				if player == _player and _pc != null:
+					if _pc.powered:
+						out[VERB_INTERACT] = {"text": "Pracovat na počítači", "run": func() -> void: _enter_station(_pc)}
+					else:
+						out[VERB_INFO] = {"text": "Počítač je vypnutý"}
 	return out
 
 
@@ -2958,7 +3109,9 @@ func _on_phone_aiming(on: bool) -> void:
 ## Tab: the phone comes out of the pocket, unless the eyes or the hands are busy.
 func _phone_up() -> void:
 	var refusal: String = ""
-	if _player.is_focused():
+	if _station != null:
+		refusal = "Od automatu nejdřív odejdi [Esc]" if _station == _arcade else "Od počítače nejdřív odejdi [Esc]"
+	elif _player.is_focused():
 		refusal = "Od karet nejdřív odejdi [F]"
 	elif not _state.held_prop(_player.participant_id).is_empty():
 		refusal = "S plnýma rukama mobil nevytáhneš"
@@ -3001,6 +3154,306 @@ func _run_arrival_test() -> void:
 	print("ARRIVAL_REPORT %s" % JSON.stringify(out))
 	print("ARRIVAL_OK" if problems.is_empty() else "ARRIVAL_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## --station-test: only the arcade, the PC, the vase's new place and the plant (step 10c of --autotest).
+func _run_station_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	await _seconds(1.0)
+	var played: Dictionary = await _play_stations()
+	var problems: PackedStringArray = played["problems"]
+	played.erase("problems")
+	print("STATION_REPORT %s" % JSON.stringify(played))
+	print("STATION_OK" if problems.is_empty() else "STATION_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+static func _key_event(code: Key, pressed: bool = true, unicode: int = 0) -> InputEventKey:
+	var event: InputEventKey = InputEventKey.new()
+	event.physical_keycode = code
+	event.keycode = code
+	event.pressed = pressed
+	event.unicode = unicode
+	return event
+
+
+## A letter key as the keyboard sends it (upper-case letters only).
+static func _letter_event(letter: String) -> InputEventKey:
+	var code: Key = (int(KEY_A) + letter.unicode_at(0) - "A".unicode_at(0)) as Key
+	return _key_event(code, true, letter.to_lower().unicode_at(0))
+
+
+## The PC's pointer to a pixel of its screen, moved the way the mouse moves it (relative motion).
+func _pc_point(pixel: Vector2) -> void:
+	_pc.mouse_motion((pixel - _pc.os.cursor) / RetroPc.POINTER_SPEED)
+
+
+func _pc_press(down: bool) -> void:
+	var event: InputEventMouseButton = InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = down
+	_pc.mouse_button(event)
+
+
+func _pc_click(pixel: Vector2) -> void:
+	_pc_point(pixel)
+	_pc_press(true)
+	_pc_press(false)
+	await _frames(2)
+
+
+func _pc_double(pixel: Vector2) -> void:
+	_pc_point(pixel)
+	for _i: int in range(2):
+		_pc_press(true)
+		_pc_press(false)
+	await _frames(2)
+
+
+func _pc_drag(path: Array[Vector2]) -> void:
+	_pc_point(path[0])
+	_pc_press(true)
+	for point: Vector2 in path.slice(1):
+		for step: int in range(1, 5):
+			_pc_point(_pc.os.cursor.lerp(point, float(step) / 4.0))
+		await _frames(1)
+	_pc_press(false)
+
+
+## The average colour of the 3D view in a square of 2 × `half` px around where `world_point` is seen.
+func _view_patch(world_point: Vector3, half: int) -> Color:
+	await RenderingServer.frame_post_draw
+	var image: Image = _world.get_texture().get_image()
+	var center: Vector2i = Vector2i(_player.active_camera().unproject_position(world_point))
+	var sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+	var count: int = 0
+	for y: int in range(center.y - half, center.y + half, 4):
+		for x: int in range(center.x - half, center.x + half, 4):
+			if x >= 0 and y >= 0 and x < image.get_width() and y < image.get_height():
+				sum += image.get_pixel(x, y)
+				count += 1
+	return sum / float(maxi(count, 1))
+
+
+static func _rgb(color: Color) -> Array[float]:
+	return [snappedf(color.r, 0.01), snappedf(color.g, 0.01), snappedf(color.b, 0.01)]
+
+
+func _wait_for(condition: Callable, seconds: float) -> bool:
+	var waited: float = 0.0
+	while not bool(condition.call()) and waited < seconds:
+		await _seconds(0.1)
+		waited += 0.1
+	return bool(condition.call())
+
+
+## Test: the arcade and the old PC, the vase's new place and the plant. The arcade: aimed at, stepped up to,
+## a game started with Enter and played by the autopilot, lost by the rules (no more shooting, the frost
+## costs the last flame), three letters typed, the score saved to the test's own file and read back, a new
+## game paused by leaving. The PC: switched on at the tower (lights, the fill light, the BIOS, the logo,
+## the desktop), used at the monitor through the pointer and the keys (a document in the notepad, typing,
+## paint, the browser, a window dragged), the blue screen after the work and the restart by a key, then
+## "Vypnout počítač". Screenshots s01..s13.
+func _play_stations() -> Dictionary:
+	var problems: PackedStringArray = PackedStringArray()
+	var out: Dictionary = {}
+	if _arcade == null or _pc == null:
+		problems.append("the arcade or the PC is missing (arcade %s, PC %s)" % [_arcade != null, _pc != null])
+		out["problems"] = problems
+		return out
+
+	# The arcade.
+	await _stand_and_look(_arcade.screen_center(), _arcade.screen_normal(), 1.15)
+	var offered: Dictionary[StringName, Dictionary] = _options(_player)
+	if String(offered.get(VERB_INTERACT, {}).get("text", "")) != "Hrát Jiskru":
+		problems.append("aiming at the arcade does not offer Hrát Jiskru (%s)" % _prompt_text(offered))
+	await _shot("s01_arcade_attract", true)
+	if not _act(_player, VERB_INTERACT) or _station != _arcade or not _player.is_focused():
+		problems.append("E did not step up to the arcade")
+	await _seconds(0.7)
+	var screen: ArcadeScreen = _arcade.screen
+	_station_key(_key_event(KEY_ENTER))
+	_station_key(_key_event(KEY_ENTER, false))
+	if screen.state != ArcadeScreen.State.PLAYING:
+		problems.append("Enter did not start a game at the arcade")
+	screen.autoplay = true
+	await _seconds(8.0)
+	await _shot("s02_arcade_playing", true)
+	# The screen shows the game's night-blue picture (a broken screen material renders brown or black).
+	var arcade_patch: Color = await _view_patch(_arcade.screen_center(), 80)
+	out["arcade_screen_rgb"] = _rgb(arcade_patch)
+	if arcade_patch.b < arcade_patch.r + 0.03:
+		problems.append("the arcade screen does not show the game (rgb %s)" % [_rgb(arcade_patch)])
+	out["arcade_score_8s"] = screen.game.score
+	out["arcade_wave_8s"] = screen.game.wave
+	if screen.game.score <= 0:
+		problems.append("the autopilot scored nothing in 8 s")
+	screen.autoplay = false
+	screen.game.flames = 1
+	screen.game.frost = SparkGame.FROST_FULL - 1
+	if not await _wait_for(func() -> bool: return screen.state != ArcadeScreen.State.PLAYING, 40.0):
+		problems.append("the game did not end without shooting (40 s)")
+	var final_score: int = screen.game.score
+	out["arcade_final_score"] = final_score
+	if not await _wait_for(func() -> bool: return screen.state == ArcadeScreen.State.NAME, ArcadeScreen.OVER_SEC + 1.0):
+		problems.append("a first score did not ask for a name (state %d)" % screen.state)
+	for letter: String in ["K", "L"]:
+		_station_key(_letter_event(letter))
+	await _shot("s03_arcade_name", true)
+	_station_key(_letter_event("U"))
+	await _seconds(0.4)
+	await _shot("s04_arcade_table", true)
+	if screen.state != ArcadeScreen.State.TABLE or screen.last_place != 0:
+		problems.append("the typed name did not go into the table (state %d, place %d)" % [screen.state, screen.last_place])
+	var saved: ArcadeScores = ArcadeScores.new(STATION_TEST_DIR.path_join("arcade.json"))
+	saved.load_file()
+	out["arcade_saved"] = saved.entries
+	if saved.entries.size() != 1 or String(saved.entries[0]["name"]) != "KLU" or int(saved.entries[0]["score"]) != final_score:
+		problems.append("the score file does not hold KLU %d (%s)" % [final_score, JSON.stringify(saved.entries)])
+	for sound: StringName in [&"arcade_start", &"arcade_shot", &"arcade_over", &"arcade_record", &"arcade_saved"]:
+		if int(_arcade.sounds_played.get(sound, 0)) == 0:
+			problems.append("the arcade did not play %s" % sound)
+	_station_key(_key_event(KEY_ENTER))
+	await _seconds(0.5)
+	_leave_station()
+	await _seconds(0.6)
+	if screen.state != ArcadeScreen.State.PAUSED or _player.is_focused() or _station != null:
+		problems.append("leaving the arcade did not pause the game and give the view back (state %d)" % screen.state)
+
+	# The PC: switched on at the tower.
+	var normal: Vector3 = _pc.screen_normal()
+	await _stand_and_look(_pc.button_position(), normal, 1.0)
+	offered = _options(_player)
+	if String(offered.get(VERB_INTERACT, {}).get("text", "")) != "Zapnout počítač":
+		problems.append("aiming at the tower does not offer Zapnout počítač (%s)" % _prompt_text(offered))
+	await _shot("s05_pc_tower", true)
+	_act(_player, VERB_INTERACT)
+	if not _pc.powered or not _room.is_fill_light_on(RetroPc.FILL_LIGHT_ID):
+		problems.append("the PC did not switch on with its monitor light (on %s)" % _pc.powered)
+	await _stand_and_look(_pc.screen_center(), normal, 1.1)
+	await _seconds(1.4)
+	await _shot("s06_pc_bios", true)
+	offered = _options(_player)
+	if String(offered.get(VERB_INTERACT, {}).get("text", "")) != "Pracovat na počítači":
+		problems.append("aiming at the monitor does not offer Pracovat na počítači (%s)" % _prompt_text(offered))
+	if not _act(_player, VERB_INTERACT) or _station != _pc:
+		problems.append("E did not sit down at the PC")
+	var os: WoknaOs = _pc.os
+	if not await _wait_for(func() -> bool: return os.phase == WoknaOs.Phase.LOGO, WoknaOs.BIOS_SEC + 1.0):
+		problems.append("the BIOS did not hand over to the logo")
+	await _seconds(1.6)
+	await _shot("s07_pc_logo")
+	if not await _wait_for(func() -> bool: return os.is_desktop(), WoknaOs.LOGO_SEC + WoknaOs.WELCOME_SEC + 2.0):
+		problems.append("Wokna did not reach the desktop (phase %d)" % os.phase)
+	os.crash_after = 10000.0
+	await _seconds(0.4)
+	await _shot("s08_pc_desktop", true)
+	var desktop_patch: Color = await _view_patch(_pc.screen_center(), 80)
+	out["pc_desktop_rgb"] = _rgb(desktop_patch)
+	if desktop_patch.b < desktop_patch.r + 0.1 or desktop_patch.get_luminance() < 0.15:
+		problems.append("the PC's screen does not show the desktop's sky (rgb %s)" % [_rgb(desktop_patch)])
+
+	# The PC: programs through the pointer and the keys.
+	await _pc_double(os.icon_center("documents"))
+	var documents: Dictionary = os.window_of("documents")
+	if documents.is_empty():
+		problems.append("a double click did not open Dokumenty")
+	else:
+		await _pc_double(os.item_center(documents, 0))
+		if os.note_title != String(WoknaContent.DOCUMENTS[0]["name"]):
+			problems.append("a double click on a document did not open it in the notepad (%s)" % os.note_title)
+	for letter: String in "\nAhoj z testu":
+		_pc.key(_key_event(KEY_ENTER) if letter == "\n" else _key_event(KEY_NONE, true, letter.unicode_at(0)))
+	if not os.note_text.ends_with("\nAhoj z testu"):
+		problems.append("the keys did not type into the notepad (%s)" % os.note_text.right(20))
+	await _pc_click(os.start_button_center())
+	await _pc_click(os.start_item_center("paint"))
+	var paint: Dictionary = os.window_of("paint")
+	if paint.is_empty():
+		problems.append("the start menu did not open Malování")
+	else:
+		await _pc_click(os.paint_swatch_center(paint, 3))
+		var canvas: Rect2 = os.paint_canvas(paint)
+		var zigzag: Array[Vector2] = []
+		for index: int in range(7):
+			zigzag.append(canvas.position + Vector2(30.0 + 50.0 * index, 40.0 + 90.0 * float(index % 2)))
+		await _pc_drag(zigzag)
+		out["paint_strokes"] = os.strokes.size()
+		if os.strokes.size() < 10:
+			problems.append("dragging in Malování painted %d strokes" % os.strokes.size())
+	await _pc_double(os.icon_center("internet"))
+	await _seconds(WoknaOs.INTERNET_DIAL_SEC + 0.4)
+	var internet: Dictionary = os.window_of("internet")
+	if internet.is_empty() or not bool(internet["dialed"]):
+		problems.append("the browser did not open and fail to connect")
+	var notepad: Dictionary = os.window_of("notepad")
+	if not notepad.is_empty():
+		var before: Vector2 = (notepad["rect"] as Rect2).position
+		await _pc_click(os.task_button_center(notepad))
+		var move: Array[Vector2] = [os.title_center(notepad), os.title_center(notepad) + Vector2(-90.0, 150.0)]
+		await _pc_drag(move)
+		if ((notepad["rect"] as Rect2).position - before).length() < 100.0:
+			problems.append("dragging the notepad's title bar did not move it")
+	out["pc_windows"] = os.windows.size()
+	await _seconds(0.3)
+	await _shot("s09_pc_programs", true)
+
+	# The PC: the blue screen after the work, any key restarts.
+	os.crash_after = os.work_time + 1.5
+	if not await _wait_for(func() -> bool: return os.phase == WoknaOs.Phase.BSOD, 4.0):
+		problems.append("the work did not end in the blue screen")
+	await _seconds(WoknaOs.BSOD_MIN_SEC + 0.4)
+	await _shot("s10_pc_bsod", true)
+	var bsod_patch: Color = await _view_patch(_pc.screen_center(), 80)
+	out["pc_bsod_rgb"] = _rgb(bsod_patch)
+	if bsod_patch.b < bsod_patch.r + 0.2:
+		problems.append("the PC's screen is not blue on the blue screen (rgb %s)" % [_rgb(bsod_patch)])
+	_pc.key(_key_event(KEY_SPACE, true, 32))
+	if os.phase != WoknaOs.Phase.BIOS or not os.windows.is_empty():
+		problems.append("a key on the blue screen did not restart the PC (phase %d)" % os.phase)
+	if not await _wait_for(func() -> bool: return os.is_desktop(), WoknaOs.BIOS_SEC + WoknaOs.LOGO_SEC + WoknaOs.WELCOME_SEC + 2.0):
+		problems.append("the restarted PC did not reach the desktop")
+	os.crash_after = 10000.0
+	await _pc_click(os.start_button_center())
+	await _seconds(0.3)
+	await _shot("s11_pc_start_menu", true)
+	await _pc_click(os.shutdown_button_center())
+	if not await _wait_for(func() -> bool: return not _pc.powered, WoknaOs.SHUTDOWN_SEC + 1.0):
+		problems.append("Vypnout počítač did not switch the PC off")
+	await _seconds(0.5)
+	if _station != null or _player.is_focused() or _room.is_fill_light_on(RetroPc.FILL_LIGHT_ID):
+		problems.append("after switching off the player still sits at the PC or its light is on")
+	for sound: StringName in [&"pc_power", &"pc_hdd", &"pc_chime", &"pc_click", &"pc_error", &"pc_bsod", &"pc_off"]:
+		if int(_pc.sounds_played.get(sound, 0)) == 0:
+			problems.append("the PC did not play %s" % sound)
+	out["pc_boots"] = os.boots
+	out["pc_crashes"] = os.crashes
+	out["static_memory_mb"] = snappedf(float(OS.get_static_memory_usage()) / 1048576.0, 0.1)
+
+	# The vase on the side table by the couch, the plant in the corner.
+	var side: Dictionary = _room.data.get("side_table", {})
+	var plant: Dictionary = _room.data.get("plant", {})
+	var vase_at: Vector3 = Vector3.INF
+	for prop: Dictionary in _room.prop_definitions():
+		if String(prop["id"]) == "vase":
+			vase_at = ClubhouseRoom.transform_from(prop["transform"]).origin
+	if side.is_empty() or plant.is_empty() or vase_at == Vector3.INF:
+		problems.append("room.json lacks the side table, the plant or the vase")
+	else:
+		var top: Vector3 = ClubhouseRoom._vec(side["top"])
+		out["vase_from_side_table_m"] = snappedf(Vector2(vase_at.x - top.x, vase_at.z - top.z).length(), 0.001)
+		if Vector2(vase_at.x - top.x, vase_at.z - top.z).length() > 0.08 or absf(vase_at.y - top.y) > 0.03:
+			problems.append("the vase does not stand on the side table (%s vs %s)" % [vase_at, top])
+		var desk_monitor: Vector3 = _pc.screen_center()
+		if Vector2(vase_at.x - desk_monitor.x, vase_at.z - desk_monitor.z).length() < 1.5:
+			problems.append("the vase is still by the PC desk")
+		await _stand_and_look(top + Vector3.UP * 0.15, Vector3(-1.0, 0.0, 0.25), 1.3)
+		await _shot("s12_side_table")
+		var pot: Vector3 = ClubhouseRoom._vec(plant["position"])
+		await _stand_and_look(pot + Vector3.UP * 0.75, Vector3(-pot.x, 0.0, -pot.z), 2.0)
+		await _shot("s13_plant")
+	out["problems"] = problems
+	return out
 
 
 ## Test (G3 slice B): the evening starts with the friends outside and the game shut. The friends write
@@ -3874,7 +4327,7 @@ func _run_autotest() -> void:
 		problems.append("no vase")
 	else:
 		var shard_count: int = vase.mesh_names.size()
-		await _stand_and_look(vase.global_position + Vector3.UP * 0.13, Vector3(1.0, 0.0, 0.0), 1.0)
+		await _stand_and_look(vase.global_position + Vector3.UP * 0.13, Vector3(-1.0, 0.0, 0.0), 1.0)
 		await _shot("07_aim_at_vase", true)
 		if not _act(_player, VERB_PRIMARY) or _state.held_prop(who) != "vase":
 			problems.append("the vase was not picked up")
@@ -4050,6 +4503,12 @@ func _run_autotest() -> void:
 	problems.append_array(phoned["problems"])
 	phoned.erase("problems")
 	report["phone"] = phoned
+
+	# 10c. The arcade and the PC: a game of Jiskra with a saved score, the PC from power on to the blue screen and off.
+	var stations: Dictionary = await _play_stations()
+	problems.append_array(stations["problems"])
+	stations.erase("problems")
+	report["stations"] = stations
 
 	# 11. Frame rate while walking around as the own character, friends at the table (each preset, Full HD).
 	_player.place_at(spawn.origin + spawn.basis.z * 0.6, spawn.basis.z)

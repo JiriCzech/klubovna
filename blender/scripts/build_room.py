@@ -98,7 +98,9 @@ def main() -> None:
     lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in ("base", "key", "fire")}
     lights = bake.make_lights(info)
     if "bake" not in skip:
-        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"]] + prop_objects, [groups["Emissive"]], lights, args.lightmap, args.samples,
+        # The arcade's live screen lights the room like a screen; the PC's is dark (the PC starts off).
+        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"], groups["ScreenPc"]] + prop_objects,
+                                             [groups["Emissive"], groups["ScreenArcade"]], lights, args.lightmap, args.samples,
                                              {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
     for kind in lights.values():
         for light in kind:
@@ -126,14 +128,17 @@ def main() -> None:
             fill_lights.append({"id": sign["id"], "position": layout.to_godot(sign["position"]), "color": list(sign["color"]),
                                 "energy": sign["fill_energy"], "range": 3.2,
                                 "direction": layout.to_godot(sign["facing"]), "spot_angle": 65.0})
-    fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
+    fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade"]["lights"][0]["position"]), "color": list(layout.SCREEN_BLUE),
                         "energy": 0.8, "range": 2.6})
-    fill_lights.append({"id": "crt", "position": layout.to_godot(info["crt_screens"][0]["position"]), "color": list(layout.SCREEN_BLUE),
-                        "energy": 0.5, "range": 2.2})
+    # The PC's screen: the game switches this light with the PC.
+    corners = info["pc"]["screen_corners"]
+    screen_mid = [sum(c[i] for c in corners) / 4.0 for i in range(3)]
+    pc_light = (screen_mid[0] + 0.30, screen_mid[1], screen_mid[2])         # 30 cm in front of the west-wall screen
+    fill_lights.append({"id": "pc", "position": layout.to_godot(pc_light), "color": list(layout.SCREEN_BLUE), "energy": 0.5, "range": 2.2})
     lamp = layout.FLOOR_LAMP
     fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.25, lamp["position"][1], lamp["height"] - 0.15)),
                         "color": list(layout.WARM_BULB), "energy": 0.6, "range": 3.2})
-    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose)
+    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose, layout.export_stations(info["arcade"], info["pc"]))
     with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(room, handle, indent=1)
 
