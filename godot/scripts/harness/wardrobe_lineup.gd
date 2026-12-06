@@ -6,7 +6,8 @@ extends Node3D
 ##
 ## Fails when a garment, a hairstyle or a body type of the catalog is not worn in any outfit below, a
 ## character was not assembled, a head mesh is shown or hidden against the look (lashes, ears under a bob,
-## the wrinkle set of the age), or an age does not change the body as `CharacterAge` says (`_age_problems`).
+## the wrinkle set of the age), or an age does not change the body as `CharacterAge` says (`_age_problems`), or
+## a material does not take light as `CharacterMaterials` says (`_material_problems`).
 
 const SHOT_SIZE: Vector2i = Vector2i(1600, 900)
 const SPACING: float = 0.86
@@ -159,6 +160,9 @@ const AGE_GAZE_DEG: float = 4.0
 ## hand bone between HANDS_ABOVE_TABLE (the game's `seated_hands_above_table` limits).
 const AGE_TABLE_TOP: float = 0.70
 const HANDS_ABOVE_TABLE: Vector2 = Vector2(0.006, 0.04)
+## Part UVs are metric: one UV unit spans about a metre of a garment (the canonical surface; a part on another body
+## or after the subdivision differs a little).
+const UV_METRE_RANGE: Vector2 = Vector2(0.75, 1.35)
 
 ## Views: file name, outfits, animation, turn of the characters (degrees), camera position and target.
 var _views: Array[Dictionary] = [
@@ -320,6 +324,7 @@ func _run() -> void:
 		var rig: CharacterRig = CharacterRig.new()
 		rig.appearance = _look(OUTFITS_A[i], i)
 		rig.initial_animation = CharacterRig.ANIM_IDLE_STAND
+		rig.auto_blink_enabled = false          # face close-ups comparable between runs
 		rig.position.x = (float(i) - float(OUTFITS_A.size() - 1) * 0.5) * SPACING
 		add_child(rig)
 		rig.set_eye_tracking_enabled(false)
@@ -336,6 +341,7 @@ func _run() -> void:
 			if outfits != current_set:
 				rigs[i].apply_appearance(_look(outfits[i], i))
 				problems.append_array(_head_problems(rigs[i], outfits[i]))
+				problems.append_array(_material_problems(rigs[i], outfits[i]))
 			rigs[i].rotation.y = deg_to_rad(float(view["yaw"]))
 			rigs[i].play_anim(view["anim"], 0.0)
 		current_set = outfits
@@ -371,6 +377,65 @@ func _head_problems(rig: CharacterRig, outfit: Dictionary) -> PackedStringArray:
 		elif mesh_node.visible != wanted[node_name]:
 			out.append("%s on %s: %s %s" % [hair, outfit["body"], node_name, "shown" if mesh_node.visible else "hidden"])
 	return out
+
+
+## Materials (`CharacterMaterials`): cloth carries its kind's maps at the real size (`uv1_scale` = 1 / tile) on
+## metric UVs (UV_METRE_RANGE) and no rim light, the skin is matte with a soft terminator and the head carries the
+## warm tint.
+func _material_problems(rig: CharacterRig, outfit: Dictionary) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var skeleton: Skeleton3D = rig.get_skeleton()
+	if skeleton == null:
+		return out
+	for child: Node in skeleton.get_children():
+		var mesh_node: MeshInstance3D = child as MeshInstance3D
+		if mesh_node == null or mesh_node.mesh == null or not mesh_node.visible:
+			continue
+		for surface: int in range(mesh_node.mesh.get_surface_count()):
+			var mat: StandardMaterial3D = mesh_node.get_active_material(surface) as StandardMaterial3D
+			if mat == null:
+				continue
+			var mat_name: StringName = StringName(mat.resource_name)
+			var tag: String = "%s %s on %s" % [mesh_node.name, mat_name, outfit["body"]]
+			if CharacterMaterials.CLOTH.has(mat_name):
+				var tile: float = CharacterMaterials.tile_size(CharacterMaterials.CLOTH[mat_name])
+				if mat.albedo_texture == null or mat.normal_texture == null or mat.roughness_texture == null or tile <= 0.0:
+					out.append("%s: no cloth maps" % tag)
+				elif absf(mat.uv1_scale.x * tile - 1.0) > 0.01:
+					out.append("%s: weave scale %.1f, not 1 / %.3f m" % [tag, mat.uv1_scale.x, tile])
+				var metres: float = _uv_metres(mesh_node.mesh, surface)
+				if metres < UV_METRE_RANGE.x or metres > UV_METRE_RANGE.y:
+					out.append("%s: one UV unit spans %.2f m" % [tag, metres])
+				if mat.rim_enabled:
+					out.append("%s: rim light on cloth" % tag)
+			elif mat_name == &"Mat_Skin":
+				if mat.roughness < CharacterMaterials.SKIN_ROUGHNESS or mat.diffuse_mode != BaseMaterial3D.DIFFUSE_LAMBERT_WRAP:
+					out.append("%s: skin roughness %.2f, diffuse mode %d" % [tag, mat.roughness, mat.diffuse_mode])
+				var tinted: bool = (mesh_node.mesh.surface_get_format(surface) & Mesh.ARRAY_FORMAT_COLOR) != 0
+				if mesh_node.name == "Char_Head" and not (tinted and mat.vertex_color_use_as_albedo):
+					out.append("%s: no skin tint (vertex colours %s, used %s)" % [tag, tinted, mat.vertex_color_use_as_albedo])
+	return out
+
+
+## Metres of the surface per UV unit, from the areas of (up to about 4000 sampled) triangles of one surface.
+func _uv_metres(mesh: Mesh, surface: int) -> float:
+	var arrays: Array = mesh.surface_get_arrays(surface)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV] if arrays[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+	if uvs.size() != verts.size() or verts.is_empty():
+		return 0.0
+	var count: int = floori((indices.size() if not indices.is_empty() else verts.size()) / 3.0)
+	var step: int = maxi(1, ceili(count / 4000.0))
+	var area_3d: float = 0.0
+	var area_uv: float = 0.0
+	for t: int in range(0, count, step):
+		var a: int = indices[t * 3] if not indices.is_empty() else t * 3
+		var b: int = indices[t * 3 + 1] if not indices.is_empty() else t * 3 + 1
+		var c: int = indices[t * 3 + 2] if not indices.is_empty() else t * 3 + 2
+		area_3d += (verts[b] - verts[a]).cross(verts[c] - verts[a]).length()
+		area_uv += absf((uvs[b] - uvs[a]).cross(uvs[c] - uvs[a]))
+	return sqrt(area_3d / area_uv) if area_uv > 0.0 else 0.0
 
 
 ## Age (`CharacterAge`): every outfit of the age rows is measured at 25 and at its age, standing and seated with

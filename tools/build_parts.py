@@ -10,8 +10,9 @@ owns its dependency class, so nothing is built twice:
     hero body, head x face   -> head file and head items of the other face presets
 
 The catalog (`catalog.json` next to the parts) lists axes, slots, parts, file patterns, colour channels and
-hidden skin regions for the Godot assembler and the character creator. The parts are generated output:
-they are not tracked in git, rebuild them with this script.
+hidden skin regions for the Godot assembler and the character creator. The cloth textures go to `textures/` next
+to them (`blender/scripts/build_cloth_textures.py`), with their Godot `.import` settings. The parts are generated
+output: they are not tracked in git, rebuild them with this script.
 """
 
 import argparse
@@ -99,6 +100,49 @@ def run_session(blender: str, session: Dict[str, Any], out_dir: str, work_dir: s
         return {"tag": tag, "error": f"Blender build failed (exit {proc.returncode}), see {log_path}"}
     with open(manifest_path, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+# Godot import settings of the cloth textures (the same as the room's): VRAM compressed with mipmaps, normal maps
+# flagged as such. Written only where no `.import` file exists yet; Godot completes it on the next import.
+TEXTURE_PARAMS_COMMON = {
+    "compress/lossy_quality": "0.7", "compress/hdr_compression": "1", "compress/channel_pack": "0", "mipmaps/limit": "-1",
+    "roughness/mode": "0", "roughness/src_normal": '""', "process/fix_alpha_border": "true", "process/premult_alpha": "false",
+    "process/normal_map_invert_y": "false", "process/hdr_as_srgb": "false", "process/hdr_clamp_exposure": "false",
+    "process/size_limit": "0", "detect_3d/compress_to": "0",
+}
+TEXTURE_KINDS = {
+    "albedo": {"compress/mode": "2", "compress/high_quality": "true", "compress/normal_map": "0", "mipmaps/generate": "true"},
+    "normal": {"compress/mode": "2", "compress/high_quality": "false", "compress/normal_map": "1", "mipmaps/generate": "true"},
+    "orm": {"compress/mode": "2", "compress/high_quality": "false", "compress/normal_map": "0", "mipmaps/generate": "true"},
+}
+
+
+def build_textures(blender: str, out_dir: str, work_dir: str) -> Optional[str]:
+    """Write the cloth textures into `<out_dir>/textures` and their `.import` files; returns an error or None."""
+    tex_dir = os.path.join(out_dir, "textures")
+    log_path = os.path.join(work_dir, "logs", "cloth_textures.log")
+    cmd = [blender, "-b", "--factory-startup", "-P", os.path.join(SCRIPTS, "build_cloth_textures.py"), "--",
+           "--out-dir", tex_dir]
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=REPO)
+    with open(log_path, "r", encoding="utf-8", errors="replace") as log:
+        ok_line = any(line.startswith("CLOTH_TEXTURES_OK") for line in log)
+    if proc.returncode != 0 or not ok_line:
+        return f"cloth textures failed (exit {proc.returncode}), see {log_path}"
+    for name in sorted(os.listdir(tex_dir)):
+        stem, ext = os.path.splitext(name)
+        target = os.path.join(tex_dir, name + ".import")
+        if ext.lower() != ".png" or os.path.exists(target):
+            continue
+        kind = next((k for k in ("normal", "orm") if stem.endswith("_" + k)), "albedo")
+        params = dict(TEXTURE_KINDS[kind])
+        params.update(TEXTURE_PARAMS_COMMON)
+        res_path = "res://assets/characters/parts/textures/" + name
+        lines = ["[remap]", "", 'importer="texture"', 'type="CompressedTexture2D"', "", "[deps]", "",
+                 'source_file="%s"' % res_path, "", "[params]", ""] + ["%s=%s" % item for item in params.items()]
+        with open(target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(lines) + "\n")
+    return None
 
 
 def build_catalog(cat, axes: Dict[str, List[Tuple[str, Optional[str]]]], manifests: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -220,6 +264,11 @@ def main() -> int:
     if failed:
         print(f"PARTS_BUILD_FAILED {len(failed)} of {len(todo)} sessions")
         return 1
+    if not args.catalog_only:
+        error = build_textures(args.blender, out_dir, work_dir)
+        if error:
+            print(f"PARTS_BUILD_FAILED {error}")
+            return 1
 
     manifests: List[Dict[str, Any]] = []
     for session in sessions:

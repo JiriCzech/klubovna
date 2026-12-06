@@ -252,12 +252,17 @@ def _exposed_predicate(spec: CharacterSpec, outfit_spec: OutfitSpec):
     return _is_exposed_poly_center
 
 
+# The one colour attribute the parts carry: the face's warm tint (`skin_tint.py`), written as COLOR_0.
+VERTEX_COLOR_NAME = "SkinTint"
+
+
 def _ensure_uv_layer(obj: bpy.types.Object, face_flags: Optional[List[int]] = None) -> bool:
     """Give `obj` a fallback Smart-UV map when it has none (garments with authored UVs are left untouched).
 
     Runs on the pre-SubD cage so the SubD bake interpolates the UVs. Without UVs Godot cannot generate
     tangents (import error) and no texture / normal map can ever be applied.
     `face_flags` (one int per polygon) limits the unwrap to the flagged faces.
+    The map is then scaled to metres (`_scale_uvs_to_metres`), so tiling cloth textures have one real size.
     """
     mesh = obj.data
     if len(mesh.uv_layers) > 0:
@@ -276,7 +281,44 @@ def _ensure_uv_layer(obj: bpy.types.Object, face_flags: Optional[List[int]] = No
         bpy.ops.mesh.select_mode(type="FACE")
     bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.003, scale_to_bounds=False)
     bpy.ops.object.mode_set(mode="OBJECT")
+    _scale_uvs_to_metres(obj, face_flags)
     return True
+
+
+def _scale_uvs_to_metres(obj: bpy.types.Object, face_flags: Optional[List[int]] = None) -> float:
+    """Scale the active UV map about (0, 0) so one UV unit spans one metre of the surface (mean over the faces).
+
+    Smart UV packs every mesh into the unit square, so a sock and a hoodie came out at different texel sizes.
+    With metric UVs a tiling cloth texture has one real size on every part (Godot sets `uv1_scale` per cloth kind).
+    Only the flagged faces count when `face_flags` is given. Returns the factor applied.
+    """
+    mesh = obj.data
+    layer = mesh.uv_layers.active
+    coords = [0.0] * (len(mesh.loops) * 2)
+    layer.data.foreach_get("uv", coords)
+    world = obj.matrix_world
+    points = [world @ v.co for v in mesh.vertices]
+    area_3d = 0.0
+    area_uv = 0.0
+    for poly in mesh.polygons:
+        if face_flags is not None and not face_flags[poly.index]:
+            continue
+        loops = list(poly.loop_indices)
+        p0 = points[mesh.loops[loops[0]].vertex_index]
+        u0, v0 = coords[loops[0] * 2], coords[loops[0] * 2 + 1]
+        for a, b in zip(loops[1:-1], loops[2:]):
+            p1 = points[mesh.loops[a].vertex_index]
+            p2 = points[mesh.loops[b].vertex_index]
+            area_3d += (p1 - p0).cross(p2 - p0).length * 0.5
+            du1, dv1 = coords[a * 2] - u0, coords[a * 2 + 1] - v0
+            du2, dv2 = coords[b * 2] - u0, coords[b * 2 + 1] - v0
+            area_uv += abs(du1 * dv2 - du2 * dv1) * 0.5
+    if area_uv <= 1e-12 or area_3d <= 1e-12:
+        return 1.0
+    factor = math.sqrt(area_3d / area_uv)
+    layer.data.foreach_set("uv", [c * factor for c in coords])
+    mesh.update()
+    return factor
 
 
 def ensure_canonical_uvs(arm_obj: bpy.types.Object) -> List[str]:
@@ -577,6 +619,8 @@ def _export_meshes(
             export_influence_nb=4,
             export_morph=True,
             export_morph_normal=True,
+            export_vertex_color="NAME",
+            export_vertex_color_name=VERTEX_COLOR_NAME,
             export_morph_animation=animations,
             export_animations=animations,
             export_animation_mode="NLA_TRACKS",

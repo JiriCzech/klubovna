@@ -513,28 +513,9 @@ func _duplicate_instance_materials() -> void:
 					var dup: StandardMaterial3D = _instance_materials.get(key, null)
 					if dup == null:
 						dup = std_src.duplicate() as StandardMaterial3D
-						_tune_vinyl_pbr_material(key, dup)
+						CharacterMaterials.tune(key, dup)
 						_instance_materials[key] = dup
 					mi.set_surface_override_material(si, dup)
-
-
-func _tune_vinyl_pbr_material(mat_name: StringName, mat: StandardMaterial3D) -> void:
-	mat.metallic = 0.0
-	if mat_name == &"Mat_Skin":
-		mat.roughness = clampf(mat.roughness, 0.48, 0.58)
-		mat.metallic_specular = 0.40
-		mat.subsurf_scatter_enabled = true
-		mat.subsurf_scatter_skin_mode = true
-		mat.subsurf_scatter_strength = 0.18
-	elif mat_name == &"Mat_Wrinkle":
-		mat.roughness = clampf(mat.roughness, 0.48, 0.58)    # the skin's sheen, without its scattering
-		mat.metallic_specular = 0.40
-	elif mat_name == &"Mat_EyeWhite" or mat_name == &"Mat_EyePupil":
-		mat.roughness = clampf(mat.roughness, 0.08, 0.16)
-		mat.metallic_specular = 0.50
-	else:
-		mat.roughness = clampf(mat.roughness, 0.52, 0.85)
-		mat.metallic_specular = 0.36
 
 
 func _set_mat_albedo(mat_name: StringName, color: Color) -> void:

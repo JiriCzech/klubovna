@@ -21,8 +21,8 @@ PRESET_NAME = "Windows Desktop"
 EXE_NAME = "Klubovna.exe"
 VERSION = "0.1.0.0"
 
-# catalog.json and room.json are read as plain files, so they must be named here: the exporter only
-# takes resources by itself. Editor add-ons and tests stay out of the game.
+# catalog.json, room.json and the cloth textures' cloth_textures.json are read as plain files, so they must be
+# named here: the exporter only takes resources by itself. Editor add-ons and tests stay out of the game.
 PRESET = f"""[preset.0]
 
 name="{PRESET_NAME}"
@@ -81,7 +81,8 @@ def main() -> int:
     parser.add_argument("--godot", type=Path, default=DEFAULT_GODOT)
     args = parser.parse_args()
 
-    for needed in ("assets/characters/parts/catalog.json", "assets/room/room.json", "assets/ui/icon.ico"):
+    for needed in ("assets/characters/parts/catalog.json", "assets/characters/parts/textures/cloth_textures.json",
+                   "assets/room/room.json", "assets/ui/icon.ico"):
         if not (PROJECT / needed).exists():
             print(f"EXPORT_FAIL missing godot/{needed} (build the assets first)")
             return 1

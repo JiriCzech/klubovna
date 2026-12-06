@@ -42,6 +42,7 @@ from character_engine.exporter import (  # noqa: E402
     mark_exposed_body_faces,
 )
 from character_engine.morph import apply_morph  # noqa: E402
+from character_engine import skin_tint  # noqa: E402
 
 
 def _parse_args() -> argparse.Namespace:
@@ -117,6 +118,7 @@ def build_scene(
     else:
         mark_exposed_body_faces(char_objs["Char_Body"], char_spec, outfit_spec)
     canonical_uvs = ensure_canonical_uvs(arm_obj)
+    skin_tint.paint_face(char_spec, char_objs)
     morph_report = apply_morph(arm_obj, char_spec, morph, force=force_morph)
 
     return {
