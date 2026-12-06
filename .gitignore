@@ -39,3 +39,6 @@ godot/assets/characters/parts/
 
 # Generated clubhouse room assets (rebuild with: python tools/build_room.py)
 godot/assets/room/
+
+# Generated zombie finale arena (rebuild with: python tools/build_arena.py)
+godot/assets/arena/
