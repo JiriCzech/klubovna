@@ -1,4 +1,5 @@
-// Static room surfaces: albedo / normal / ORM textures plus baked light from two lightmaps (UV2).
+// Static room surfaces: albedo / normal / ORM textures plus baked light from six lightmaps (UV2), one per light
+// the game switches on its own.
 // The lightmaps hold diffuse lighting without surface colour, in the same units as the real-time
 // lights, so the baked part is albedo * lightmap written to EMISSION. Ambient light is switched
 // off because the bake already contains it.
@@ -15,9 +16,15 @@ uniform float specular = 0.5;
 uniform sampler2D lightmap_base : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D lightmap_key : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D lightmap_fire : hint_default_black, filter_linear, repeat_disable;
-uniform float base_energy = 1.0;   // fairy lights, neon, screens
-uniform float key_energy = 1.0;
-uniform float fire_energy = 1.0;    // bounced light of the pendant lamp (follows the lamp level)
+uniform sampler2D lightmap_fairy : hint_default_black, filter_linear, repeat_disable;
+uniform sampler2D lightmap_floor : hint_default_black, filter_linear, repeat_disable;
+uniform sampler2D lightmap_neon : hint_default_black, filter_linear, repeat_disable;
+uniform float base_energy = 1.0;    // moonlight and screens
+uniform float key_energy = 1.0;     // bounced light of the pendant lamp (follows the lamp level)
+uniform float fire_energy = 1.0;    // the stove (follows the fire and its flicker)
+uniform float fairy_energy = 1.0;   // the fairy lights
+uniform float floor_energy = 1.0;   // the floor lamp
+uniform float neon_energy = 1.0;    // the neon sign
 
 void fragment() {
 	vec3 orm = texture(orm_tex, UV).rgb;
@@ -30,6 +37,7 @@ void fragment() {
 	AO = orm.r;
 	AO_LIGHT_AFFECT = 0.5;
 	vec3 baked = texture(lightmap_base, UV2).rgb * base_energy + texture(lightmap_key, UV2).rgb * key_energy
-			+ texture(lightmap_fire, UV2).rgb * fire_energy;
+			+ texture(lightmap_fire, UV2).rgb * fire_energy + texture(lightmap_fairy, UV2).rgb * fairy_energy
+			+ texture(lightmap_floor, UV2).rgb * floor_energy + texture(lightmap_neon, UV2).rgb * neon_energy;
 	EMISSION = albedo * baked * orm.r;
 }

@@ -22,7 +22,7 @@ if _THIS_DIR not in sys.path:
 
 import bpy  # noqa: E402
 
-from room_engine import bake, builders, layout, meshkit, props, texgen  # noqa: E402
+from room_engine import bake, builders, exterior, layout, meshkit, props, texgen  # noqa: E402
 
 WOOD_TEXTURES: Dict[str, texgen.WoodSpec] = {
     "wall": texgen.WoodSpec(size=2048, seed=11, planks=16, joints_per_plank=(0, 1), light=(0.345, 0.225, 0.15), dark=(0.195, 0.115, 0.078)),
@@ -83,8 +83,14 @@ def main() -> None:
     kit = meshkit.Kit(args.seed, collection, bake.make_materials())
     info = builders.build_all(kit)
     loose = props.build_props(kit)
+    devices = props.build_devices(kit)
+    outside = exterior.build_exterior(kit)
     groups = kit.join()
+    # The world outside is drawn unlit: its light goes into the vertex colours (glows and light pools keep theirs).
+    exterior.shade_exterior(groups["Exterior"], moonlit=True)
+    exterior.shade_exterior(groups["ExteriorShadow"], moonlit=False)
     prop_objects = [obj for name, obj in groups.items() if name.startswith("Prop_")]
+    outside_objects = [obj for name, obj in groups.items() if name.startswith("Exterior")]
     lit = [groups["Shell"], groups["Furniture"], groups["Detail"]]
     report["triangles"] = {}
     for name, obj in groups.items():
@@ -95,11 +101,11 @@ def main() -> None:
     report["lightmap_uv"] = bake.lightmap_coverage(lit)
 
     # Light bake.
-    lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in ("base", "key", "fire")}
+    lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in bake.LIGHTMAP_KINDS}
     lights = bake.make_lights(info)
     if "bake" not in skip:
         # The arcade's live screen lights the room like a screen; the PC's is dark (the PC starts off).
-        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"], groups["ScreenPc"]] + prop_objects,
+        report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"], groups["ScreenPc"]] + prop_objects + outside_objects,
                                              [groups["Emissive"], groups["ScreenArcade"]], lights, args.lightmap, args.samples,
                                              {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
     for kind in lights.values():
@@ -138,7 +144,8 @@ def main() -> None:
     lamp = layout.FLOOR_LAMP
     fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.25, lamp["position"][1], lamp["height"] - 0.15)),
                         "color": list(layout.WARM_BULB), "energy": 0.6, "range": 3.2})
-    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose, layout.export_stations(info["arcade"], info["pc"]))
+    room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose,
+                              {**layout.export_stations(info["arcade"], info["pc"]), **layout.export_devices(devices, outside, builders.plinth_top())})
     with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(room, handle, indent=1)
 

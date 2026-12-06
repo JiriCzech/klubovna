@@ -3,10 +3,13 @@ extends Node3D
 ## The clubhouse: the static room built from generated assets, its lights and its atmosphere.
 ##
 ## Lighting model
-## - Fairy lights, neon and screens are baked into lightmaps (see `tools/build_room.py`).
+## - Moonlight and screens, the fairy lights, the floor lamp and the neon are baked into lightmaps of their own
+##   (see `tools/build_room.py`); `set_light_level()` / `switch_light()` scale each switchable one.
 ## - The pendant lamp over the table is the only real-time shadowed light. Its bounced light is a
-##   second lightmap that follows `set_lamp_level()`.
-## - The stove fire is a third lightmap that flickers and follows `set_fire_level()`.
+##   lightmap that follows `set_lamp_level()`.
+## - The stove fire is a lightmap too; it flickers and follows `set_fire_level()`.
+## - Outside the window and the door lies the winter night (exterior materials, the night sky, `RoomExterior`'s
+##   snow and chimney smoke). The moving parts (drawers, switches, plugs, the turntable) are `RoomDevices`.
 ## - Things that are not lightmapped (characters, loose props) get a flat ambient plus a few cheap
 ##   fill lights. Mark them with `mark_dynamic()` so the fill lights reach them and nothing else.
 ## - Loose props (logs, vase, card game) and the curtains are separate meshes. By default the room
@@ -19,6 +22,17 @@ const ASSET_DIR: String = "res://assets/room/"
 const LIT_SHADER: Shader = preload("res://shaders/room_lit.gdshader")
 const UNLIT_SHADER: Shader = preload("res://shaders/room_unlit.gdshader")
 const FIRE_SHADER: Shader = preload("res://shaders/room_fire.gdshader")
+const EXTERIOR_SHADERS: Dictionary[String, Shader] = {
+	"exterior": preload("res://shaders/exterior.gdshader"),
+	"exterior_glow": preload("res://shaders/exterior_glow.gdshader"),
+	"exterior_add": preload("res://shaders/exterior_add.gdshader"),
+}
+const SKY_SHADER: Shader = preload("res://shaders/night_sky.gdshader")
+## How a switchable light comes on and goes off (seconds); the neon flickers before it settles.
+const SWITCH_ON_SEC: float = 0.08
+const SWITCH_OFF_SEC: float = 0.15
+const NEON_FLICKER: PackedFloat32Array = [0.0, 0.7, 0.05, 0.0, 0.9, 0.2, 1.0]
+const NEON_FLICKER_STEP: float = 0.07
 const LAYER_STATIC: int = 1
 const LAYER_DYNAMIC: int = 2
 ## Physics layers shared by the room, the props and the player.
@@ -70,6 +84,17 @@ var _curtain_material: BaseMaterial3D = null
 var _curtain_closed_scale: float = 1.0
 var _curtain_amount: float = 0.0
 
+## The moving parts (built when room.json has "devices") and what moves outside (when it has "exterior").
+var devices: RoomDevices = null
+var exterior: RoomExterior = null
+## Switchable lights besides the pendant lamp (`RoomLook.LIGHTS`): 0 = off, 1 = on.
+var _light_levels: Dictionary[String, float] = {"fairy": 1.0, "floor_lamp": 1.0, "neon": 1.0}
+## light id -> {material: Vector2(full energy, share left when off)}: the glowing parts of that light.
+var _light_emitters: Dictionary[String, Dictionary] = {}
+var _light_tweens: Dictionary[String, Tween] = {}
+var _fill_energy: Dictionary[String, float] = {}
+var _exterior_materials: Array[ShaderMaterial] = []
+
 
 ## False until `python tools/build_room.py` and a Godot import have produced the room assets.
 static func assets_available() -> bool:
@@ -100,8 +125,12 @@ func _ready() -> void:
 		_build_static_props()
 	_build_lights()
 	_build_environment()
+	_build_devices()
+	_build_exterior()
 	set_lamp_level(_lamp_level)
 	set_fire_level(_fire_level)
+	for light_id: String in _light_levels:
+		set_light_level(light_id, _light_levels[light_id])
 
 
 func _process(delta: float) -> void:
@@ -341,6 +370,82 @@ func set_lamp_level(level: float) -> void:
 		mat.set_shader_parameter(&"key_energy", RoomLook.KEY_LIGHTMAP_ENERGY * _lamp_level)
 	for mat: ShaderMaterial in _key_emitters:
 		mat.set_shader_parameter(&"energy", _key_emitters[mat] * maxf(_lamp_level, 0.03))
+	_update_ambient()
+
+
+## Level of a switchable light: "pendant" (the lamp over the table), "fairy", "floor_lamp" or "neon".
+func get_light_level(light_id: String) -> float:
+	if light_id == "pendant":
+		return _lamp_level
+	return float(_light_levels.get(light_id, 0.0))
+
+
+## 0 = the light is off, 1 = on: its lightmap, its glowing parts, its fill light and its share of the ambient.
+## "pendant" is `set_lamp_level`.
+func set_light_level(light_id: String, level: float) -> void:
+	if light_id == "pendant":
+		set_lamp_level(level)
+		return
+	if not RoomLook.LIGHTS.has(light_id):
+		push_warning("ClubhouseRoom: unknown light '%s'." % light_id)
+		return
+	_light_levels[light_id] = clampf(level, 0.0, 1.0)
+	var cfg: Dictionary = RoomLook.LIGHTS[light_id]
+	for mat: ShaderMaterial in _lit_materials:
+		mat.set_shader_parameter(StringName(cfg["uniform"]), RoomLook.BASE_LIGHTMAP_ENERGY * _light_levels[light_id])
+	var emitters: Dictionary = _light_emitters.get(light_id, {})
+	for mat: ShaderMaterial in emitters:
+		var energy: Vector2 = emitters[mat]
+		mat.set_shader_parameter(&"energy", energy.x * lerpf(energy.y, 1.0, _light_levels[light_id]))
+	var fill: String = String(cfg["fill"])
+	if not fill.is_empty():
+		_apply_fill(fill)
+	_update_ambient()
+
+
+## Switches a light on or off the way a real one does: a bulb at once, the neon with a short flicker.
+func switch_light(light_id: String, on: bool) -> void:
+	if _light_tweens.has(light_id) and _light_tweens[light_id].is_valid():
+		_light_tweens[light_id].kill()
+	if not is_inside_tree():
+		set_light_level(light_id, 1.0 if on else 0.0)
+		return
+	var tween: Tween = create_tween()
+	var setter: Callable = func(level: float) -> void: set_light_level(light_id, level)
+	var from: float = get_light_level(light_id)
+	if on and light_id == "neon":
+		for step: float in NEON_FLICKER:
+			tween.tween_method(setter, from, step, NEON_FLICKER_STEP)
+			from = step
+	else:
+		tween.tween_method(setter, from, 1.0 if on else 0.0, SWITCH_ON_SEC if on else SWITCH_OFF_SEC)
+	_light_tweens[light_id] = tween
+
+
+## The flat ambient of characters and loose props: what always stays (moonlight, screens) plus each light's share.
+func _update_ambient() -> void:
+	if environment == null:
+		return
+	var share: float = RoomLook.STEADY_AMBIENT + RoomLook.PENDANT_AMBIENT * _lamp_level
+	for light_id: String in _light_levels:
+		share += float(RoomLook.LIGHTS[light_id]["ambient"]) * _light_levels[light_id]
+	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY * share
+
+
+## How much of its own energy a fill light gives: the level of the switchable light it follows, or 1.
+func _fill_level(id: String) -> float:
+	for light_id: String in RoomLook.LIGHTS:
+		if String(RoomLook.LIGHTS[light_id]["fill"]) == id:
+			return _light_levels[light_id]
+	return 1.0
+
+
+func _apply_fill(id: String) -> void:
+	if not _fill_by_id.has(id):
+		return
+	var level: float = _fill_level(id)
+	_fill_by_id[id].light_energy = _fill_energy.get(id, 0.0) * RoomLook.FILL_LIGHT_SCALE * level
+	_fill_by_id[id].visible = _fills_enabled and not _fills_off.has(id) and level > 0.001
 
 
 func get_fire_level() -> float:
@@ -378,17 +483,17 @@ func set_fill_lights_enabled(enabled: bool) -> void:
 	if _fire_light != null:
 		_fire_light.visible = enabled and _fire_level > 0.001
 	for id: String in _fill_by_id:
-		_fill_by_id[id].visible = enabled and not _fills_off.has(id)
+		_apply_fill(id)
 
 
-## Switches one fill light (room.json id) on or off; `set_fill_lights_enabled(false)` still wins.
+## Switches one fill light (room.json id) on or off; `set_fill_lights_enabled(false)` and a switched-off light it
+## follows still win.
 func set_fill_light_on(id: String, on: bool) -> void:
 	if on:
 		_fills_off.erase(id)
 	else:
 		_fills_off[id] = true
-	if _fill_by_id.has(id):
-		_fill_by_id[id].visible = _fills_enabled and on
+	_apply_fill(id)
 
 
 func is_fill_light_on(id: String) -> bool:
@@ -446,10 +551,21 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 		var lightmap: Dictionary = data.get("lightmap", {})
 		mat.set_shader_parameter(&"lightmap_base", load(ASSET_DIR + String(lightmap.get("base", ""))))
 		mat.set_shader_parameter(&"lightmap_key", load(ASSET_DIR + String(lightmap.get("key", ""))))
-		if lightmap.has("fire"):
-			mat.set_shader_parameter(&"lightmap_fire", load(ASSET_DIR + String(lightmap["fire"])))
+		for kind: String in ["fire", "fairy", "floor", "neon"]:
+			if lightmap.has(kind):
+				mat.set_shader_parameter(StringName("lightmap_" + kind), load(ASSET_DIR + String(lightmap[kind])))
 		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY)
+		for light_id: String in RoomLook.LIGHTS:
+			mat.set_shader_parameter(StringName(RoomLook.LIGHTS[light_id]["uniform"]), RoomLook.BASE_LIGHTMAP_ENERGY * _light_levels[light_id])
 		_lit_materials.append(mat)
+		return mat
+	if RoomLook.EXTERIOR.has(mat_name):
+		var cfg: Dictionary = RoomLook.EXTERIOR[mat_name]
+		mat.shader = EXTERIOR_SHADERS[String(cfg["shader"])]
+		mat.set_shader_parameter(&"energy", float(cfg["energy"]))
+		if String(cfg["shader"]) == "exterior":
+			mat.set_shader_parameter(&"haze_color", RoomLook.HAZE_COLOR)
+		_exterior_materials.append(mat)
 		return mat
 	if RoomLook.UNLIT.has(mat_name):
 		var cfg: Dictionary = RoomLook.UNLIT[mat_name]
@@ -463,6 +579,11 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 			_key_emitters[mat] = float(cfg["energy"])
 		if cfg.get("fire", false):
 			_fire_emitters[mat] = float(cfg["energy"])
+		if cfg.has("light"):
+			var light_id: String = String(cfg["light"])
+			if not _light_emitters.has(light_id):
+				_light_emitters[light_id] = {}
+			_light_emitters[light_id][mat] = Vector2(float(cfg["energy"]), float(cfg.get("off", 0.0)))
 		return mat
 	push_warning("ClubhouseRoom: material '%s' has no look entry." % mat_name)
 	missing_materials.append(mat_name)
@@ -491,6 +612,11 @@ func _dynamic_material(mat_name: String) -> BaseMaterial3D:
 	mat.vertex_color_use_as_albedo = true
 	if cfg.get("double_sided", false):
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if cfg.has("alpha"):
+		# Glass (the turntable's lid): see-through, drawn after the solid things.
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color.a = float(cfg["alpha"])
+		mat.metallic_specular = 0.8
 	_dynamic_materials[mat_name] = mat
 	return mat
 
@@ -594,6 +720,7 @@ func _build_lights() -> void:
 		if fill.has("direction"):
 			light.basis = Basis.looking_at(_vec(fill["direction"]), Vector3.UP)
 		light.light_color = _color(fill["color"])
+		_fill_energy[String(fill["id"])] = float(fill["energy"])
 		light.light_energy = float(fill["energy"]) * RoomLook.FILL_LIGHT_SCALE
 		light.shadow_enabled = false
 		light.light_specular = 0.3
@@ -608,6 +735,21 @@ func _build_environment() -> void:
 	environment = Environment.new()
 	environment.background_mode = Environment.BG_COLOR
 	environment.background_color = RoomLook.BACKGROUND_COLOR
+	var outside: Dictionary = data.get("exterior", {})
+	if outside.has("moon_direction"):
+		# The night sky behind the window and the door. It only draws the background: the ambient stays a flat
+		# colour and reflections stay off, so the sky does not light the room.
+		var sky_material: ShaderMaterial = ShaderMaterial.new()
+		sky_material.shader = SKY_SHADER
+		sky_material.set_shader_parameter(&"horizon_color", RoomLook.HAZE_COLOR)
+		sky_material.set_shader_parameter(&"zenith_color", RoomLook.SKY_ZENITH)
+		sky_material.set_shader_parameter(&"moon_direction", -_vec(outside["moon_direction"]).normalized())
+		sky_material.set_shader_parameter(&"sky_energy", RoomLook.SKY_ENERGY)
+		var sky: Sky = Sky.new()
+		sky.sky_material = sky_material
+		sky.radiance_size = Sky.RADIANCE_SIZE_32
+		environment.sky = sky
+		environment.background_mode = Environment.BG_SKY
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color = RoomLook.AMBIENT_COLOR
 	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY
@@ -625,6 +767,24 @@ func _build_environment() -> void:
 	world_environment.name = "Atmosphere"
 	world_environment.environment = environment
 	add_child(world_environment)
+
+
+func _build_devices() -> void:
+	if not data.has("devices"):
+		return
+	devices = RoomDevices.new()
+	devices.name = "Devices"
+	add_child(devices)
+	devices.setup(self)
+
+
+func _build_exterior() -> void:
+	if not data.has("exterior"):
+		return
+	exterior = RoomExterior.new()
+	exterior.name = "Exterior"
+	add_child(exterior)
+	exterior.setup(data["exterior"])
 
 
 func _texture(file_name: String) -> Texture2D:

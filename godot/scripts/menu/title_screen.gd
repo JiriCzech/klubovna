@@ -2,7 +2,7 @@ extends Control
 ## The title screen: the clubhouse itself behind a short menu.
 ##
 ##   godot --path godot res://scenes/menu/title_screen.tscn
-##   ... -- --shots=<dir>   saves title.png and title_settings.png, prints TITLE_OK, quits
+##   ... -- --shots=<dir>   saves title.png, title_settings.png and title_credits.png, prints TITLE_OK, quits
 ##   ... -- --autotest=<dir>  goes straight into the clubhouse, which then runs its own test
 
 const VERSION_TEXT: String = "verze 0.1"
@@ -20,6 +20,8 @@ var _menu: VBoxContainer = null
 var _first_item: Button = null
 var _settings_layer: Control = null
 var _settings: SettingsPanel = null
+var _credits_layer: Control = null
+var _credits: CreditsPanel = null
 var _time: float = 0.0
 var _shots_dir: String = ""
 
@@ -39,6 +41,7 @@ func _ready() -> void:
 	_build_backdrop()
 	_build_menu()
 	_build_settings()
+	_build_credits()
 	get_window().size_changed.connect(_fit_view)
 	_fit_view.call_deferred()
 	_first_item.grab_focus.call_deferred()
@@ -58,6 +61,9 @@ func _process(delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed(&"ui_cancel") and _settings_layer.visible:
 		_show_settings(false)
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed(&"ui_cancel") and _credits_layer.visible:
+		_show_credits(false)
 		get_viewport().set_input_as_handled()
 
 
@@ -141,6 +147,7 @@ func _build_menu() -> void:
 	_menu.add_child(_first_item)
 	_menu.add_child(UiKit.menu_item("Postava", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
+	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))
 	_menu.add_child(UiKit.menu_item("Ukončit hru", App.quit_game))
 
 	var version: Label = Label.new()
@@ -168,6 +175,29 @@ func _build_settings() -> void:
 	_settings.closed.connect(func() -> void: _show_settings(false))
 	_settings.quality_changed.connect(_on_quality_changed)
 	center.add_child(_settings)
+
+
+func _build_credits() -> void:
+	_credits_layer = Control.new()
+	_credits_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_credits_layer.visible = false
+	add_child(_credits_layer)
+	_credits_layer.add_child(UiKit.blur_backdrop(0.5))
+	var center: CenterContainer = CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_credits_layer.add_child(center)
+	_credits = CreditsPanel.new()
+	_credits.closed.connect(func() -> void: _show_credits(false))
+	center.add_child(_credits)
+
+
+func _show_credits(open: bool) -> void:
+	_credits_layer.visible = open
+	_menu.visible = not open
+	if open:
+		_credits.focus_back()
+	else:
+		_first_item.grab_focus()
 
 
 ## A new player makes a character first; the creator then leads into the clubhouse.
@@ -201,8 +231,21 @@ func _take_shots() -> void:
 	await _save_shot("title.png")
 	_show_settings(true)
 	await _save_shot("title_settings.png")
-	# To the whole screen and back, the way the settings sheet does it (nothing is saved in this mode).
 	_show_settings(false)
+	# The credits name every piece on the records and its licence (CC BY asks for it).
+	_show_credits(true)
+	await _save_shot("title_credits.png")
+	var shown: String = _credits.text()
+	_show_credits(false)
+	var missing: PackedStringArray = PackedStringArray()
+	for line: String in VinylRecords.credits():
+		if not shown.contains(line):
+			missing.append(line)
+	if missing.size() > 0 or VinylRecords.credits().size() != 7:
+		print("TITLE_FAIL the credits sheet lacks: %s" % "; ".join(missing))
+		get_tree().quit(1)
+		return
+	# To the whole screen and back, the way the settings sheet does it (nothing is saved in this mode).
 	var window: Window = get_window()
 	var windowed_size: Vector2i = window.size
 	GameSettings.set_value(GameSettings.KEY_FULLSCREEN, true)

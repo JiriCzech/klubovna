@@ -11,6 +11,8 @@ extends Control
 ##                             PHONE_OK / PHONE_FAIL
 ##   ... -- --arrival-test=<dir> only the start of the evening: the friends come in and sit (also
 ##                             step 0 of --autotest), prints ARRIVAL_OK / ARRIVAL_FAIL
+##   ... -- --devices-test=<dir> the room's switches, sockets and drawers and a record played on the
+##                             gramophone through its pointer, prints DEVICES_OK / DEVICES_FAIL
 ##
 ## Who decides what:
 ## - `ClubhouseState` holds the world state and the rules (the authority).
@@ -148,8 +150,11 @@ var _objective: Label = null                 # the first thing still to do, top 
 var _door_sound: AudioStreamPlayer3D = null
 var _arcade: ArcadeMachine = null
 var _pc: RetroPc = null
-var _station: Node3D = null                  # the arcade or the PC while the player stands at it (station focus)
+var _station: Node3D = null                  # the arcade, the PC or the gramophone while the player stands at it (station focus)
 var _station_only: bool = false              # --station-test: only the arcade and the PC
+var _controls: RoomControls = null           # the light switch, the sockets, the drawers and the gramophone
+var _record_player: RecordPlayer = null
+var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
 var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
 		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
@@ -171,6 +176,9 @@ func _ready() -> void:
 		elif arg.begins_with("--station-test="):
 			_autotest_dir = arg.trim_prefix("--station-test=")
 			_station_only = true
+		elif arg.begins_with("--devices-test="):
+			_autotest_dir = arg.trim_prefix("--devices-test=")
+			_devices_only = true
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -194,6 +202,8 @@ func _ready() -> void:
 			_run_arrival_test.call_deferred()
 		elif _station_only:
 			_run_station_test.call_deferred()
+		elif _devices_only:
+			_run_devices_test.call_deferred()
 		else:
 			_run_autotest.call_deferred()
 	else:
@@ -278,6 +288,11 @@ func _build_play() -> void:
 				Transform3D(seat.basis, seat.origin + Vector3.UP * 0.475)))
 		_state.register_seat(seat_id)
 	_build_stations(zones)
+	_controls = RoomControls.new()
+	_controls.name = "RoomControls"
+	_world.add_child(_controls)
+	_controls.setup(_room, _state, zones, func() -> void: _enter_station(_record_player))
+	_record_player = _controls.record_player
 
 	_player = PlayerController.new()
 	_player.name = "Player"
@@ -344,13 +359,23 @@ func _enter_station(station: Node3D) -> void:
 	if station == null or _station != null:
 		return
 	_station = station
-	var view: Transform3D = _arcade.focus_view() if station == _arcade else _pc.focus_view()
-	var fov: float = ArcadeMachine.FOCUS_FOV if station == _arcade else RetroPc.FOCUS_FOV
+	var view: Transform3D
+	var fov: float
 	if station == _arcade:
+		view = _arcade.focus_view()
+		fov = ArcadeMachine.FOCUS_FOV
 		_arcade.enter()
+	elif station == _record_player:
+		view = _record_player.focus_view()
+		fov = RecordPlayer.FOCUS_FOV
 	else:
+		view = _pc.focus_view()
+		fov = RetroPc.FOCUS_FOV
 		_pc.enter()
 	_player.enter_focus(view, fov)
+	if station == _record_player:
+		# After the camera: the pointer starts in the middle of the view the player now sees.
+		_record_player.enter()
 	_crosshair.visible = false
 	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
 	if _autotest_dir.is_empty():
@@ -362,6 +387,8 @@ func _leave_station() -> void:
 		return
 	if _station == _arcade:
 		_arcade.leave()
+	elif _station == _record_player:
+		_record_player.leave()
 	else:
 		_pc.leave()
 	_station = null
@@ -376,6 +403,8 @@ func _leave_station() -> void:
 func _station_key(event: InputEventKey) -> bool:
 	if _station == _arcade:
 		return _arcade.key(event)
+	if _station == _record_player:
+		return _record_player.key(event)
 	return _pc.key(event)
 
 
@@ -388,6 +417,11 @@ func _station_mouse(event: InputEvent) -> void:
 			_pc.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
 		elif event is InputEventMouseButton:
 			_pc.mouse_button(event as InputEventMouseButton)
+	elif _station == _record_player:
+		if event is InputEventMouseMotion:
+			_record_player.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
+		elif event is InputEventMouseButton:
+			_record_player.mouse_button(event as InputEventMouseButton)
 	elif event is InputEventMouseButton:
 		_arcade.mouse_button(event as InputEventMouseButton)
 
@@ -399,6 +433,8 @@ func _on_pc_power_changed(on: bool) -> void:
 
 
 func _station_prompt() -> String:
+	if _station == _record_player:
+		return _record_player.prompt()
 	return _arcade.prompt() if _station == _arcade else _pc.prompt()
 
 
@@ -1293,6 +1329,9 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 						out[VERB_INTERACT] = {"text": "Pracovat na počítači", "run": func() -> void: _enter_station(_pc)}
 					else:
 						out[VERB_INFO] = {"text": "Počítač je vypnutý"}
+			_:
+				if _controls != null:
+					out.merge(_controls.options(zone, who, player == _player))
 	return out
 
 
@@ -3110,7 +3149,12 @@ func _on_phone_aiming(on: bool) -> void:
 func _phone_up() -> void:
 	var refusal: String = ""
 	if _station != null:
-		refusal = "Od automatu nejdřív odejdi [Esc]" if _station == _arcade else "Od počítače nejdřív odejdi [Esc]"
+		if _station == _arcade:
+			refusal = "Od automatu nejdřív odejdi [Esc]"
+		elif _station == _record_player:
+			refusal = "Od gramofonu nejdřív odejdi [Esc]"
+		else:
+			refusal = "Od počítače nejdřív odejdi [Esc]"
 	elif _player.is_focused():
 		refusal = "Od karet nejdřív odejdi [F]"
 	elif not _state.held_prop(_player.participant_id).is_empty():
@@ -3166,6 +3210,378 @@ func _run_station_test() -> void:
 	print("STATION_REPORT %s" % JSON.stringify(played))
 	print("STATION_OK" if problems.is_empty() else "STATION_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## --devices-test: the room's controls and the gramophone (step 10d of --autotest).
+func _run_devices_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	await _seconds(1.0)
+	var played: Dictionary = await _play_devices()
+	var problems: PackedStringArray = played["problems"]
+	played.erase("problems")
+	print("DEVICES_REPORT %s" % JSON.stringify(played))
+	print("DEVICES_OK" if problems.is_empty() else "DEVICES_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Mean brightness of the 3D view (a coarse grid of pixels).
+func _view_luma() -> float:
+	await RenderingServer.frame_post_draw
+	var image: Image = _world.get_texture().get_image()
+	var sum: float = 0.0
+	var count: int = 0
+	for y: int in range(0, image.get_height(), 24):
+		for x: int in range(0, image.get_width(), 24):
+			sum += image.get_pixel(x, y).get_luminance()
+			count += 1
+	return sum / float(maxi(count, 1))
+
+
+## Aims at a control of the room the way a player does and checks what it offers; returns the offered text.
+func _aim_control(kind: StringName, id: String, distance: float, problems: PackedStringArray) -> String:
+	var aim: Array = _controls.zone_aim(kind, id)
+	if aim.is_empty():
+		problems.append("no zone for %s %s" % [kind, id])
+		return ""
+	await _stand_and_look(aim[0], aim[1], distance)
+	return String(_options(_player).get(VERB_INTERACT, {}).get("text", ""))
+
+
+func _gramophone_click(target: String) -> void:
+	_record_player.move_pointer_to(_record_player.screen_point_of(target))
+	await _frames(2)
+	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
+	await _frames(2)
+	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
+	await _frames(2)
+
+
+## Drags the gramophone's pointer from `from` to `to` in small steps with the left button held.
+func _gramophone_drag(from: Vector2, to: Vector2, steps: int, pause_at: float = -1.0, shot_name: String = "") -> void:
+	_record_player.move_pointer_to(from)
+	await _frames(2)
+	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
+	for step: int in range(1, steps + 1):
+		var share: float = float(step) / float(steps)
+		_record_player.move_pointer_to(from.lerp(to, share))
+		await _frames(1)
+		if pause_at > 0.0 and absf(share - pause_at) < 0.5 / float(steps):
+			await _shot(shot_name, true)
+	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
+	await _frames(2)
+
+
+static func _mouse_event(button: MouseButton, pressed: bool) -> InputEventMouseButton:
+	var event: InputEventMouseButton = InputEventMouseButton.new()
+	event.button_index = button
+	event.pressed = pressed
+	return event
+
+
+func _play_devices() -> Dictionary:
+	var problems: PackedStringArray = PackedStringArray()
+	var out: Dictionary = {}
+	if _controls == null or _record_player == null or _room.devices == null:
+		problems.append("the room's controls are missing (controls %s, gramophone %s)" % [_controls != null, _record_player != null])
+		out["problems"] = problems
+		return out
+	var devices: RoomDevices = _room.devices
+	var tt: TurntableState = _state.turntable
+
+	# 1. The light switch: each rocker switches its light; with every light off the room is dark but not black.
+	var offered: String = await _aim_control(InteractZone.KIND_LIGHT_SWITCH, "fairy", 0.9, problems)
+	if offered != "Zhasnout světýlka":
+		problems.append("the switch's right rocker offers '%s', not Zhasnout světýlka" % offered)
+	await _shot("d01_switch", true)
+	var lit: float = await _view_luma()
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.5)
+	var fairy_off: float = await _view_luma()
+	out["luma_switch_view"] = [snappedf(lit, 0.001), snappedf(fairy_off, 0.001)]
+	if _room.get_light_level("fairy") > 0.001 or devices.state_of("switch_fairy") != "off":
+		problems.append("the fairy lights did not go off (level %.2f, rocker %s)" % [_room.get_light_level("fairy"), devices.state_of("switch_fairy")])
+	if fairy_off > lit - 0.003:
+		problems.append("switching the fairy lights off did not darken the view (%.3f -> %.3f)" % [lit, fairy_off])
+	offered = await _aim_control(InteractZone.KIND_LIGHT_SWITCH, "pendant", 0.9, problems)
+	if offered != "Zhasnout lampu nad stolem":
+		problems.append("the switch's left rocker offers '%s', not Zhasnout lampu nad stolem" % offered)
+	_act(_player, VERB_INTERACT)
+	offered = await _aim_control(InteractZone.KIND_FLOOR_LAMP, "", 1.3, problems)
+	if offered != "Zhasnout stojací lampu":
+		problems.append("the floor lamp offers '%s', not Zhasnout stojací lampu" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.6)
+	_move_player(Vector3(0.0, 0.0, 2.2), Vector3(0.0, 0.0, -1.0))
+	await _physics_frames(3)
+	_player.look_at_point(Vector3(0.0, 1.0, -2.0))
+	await _seconds(0.4)
+	await _shot("d02_lights_off")
+	var dark: float = await _view_luma()
+	_state.request_toggle_switch(LOCAL_PARTICIPANT, "pendant")
+	_state.request_toggle_switch(LOCAL_PARTICIPANT, "fairy")
+	_state.request_toggle_switch(LOCAL_PARTICIPANT, "floor_lamp")
+	await _seconds(0.6)
+	await _shot("d02b_lights_on")
+	var bright: float = await _view_luma()
+	out["luma_room"] = {"lights_off": snappedf(dark, 0.001), "lights_on": snappedf(bright, 0.001)}
+	if dark > bright * 0.8:
+		problems.append("with the lights off the room is not darker (%.3f against %.3f)" % [dark, bright])
+	if dark < 0.012:
+		problems.append("with the lights off the room is black (%.3f)" % dark)
+	for light_id: String in ["pendant", "fairy", "floor_lamp"]:
+		if _room.get_light_level(light_id) < 0.999:
+			problems.append("%s did not come back on (%.2f)" % [light_id, _room.get_light_level(light_id)])
+
+	# 2. The sockets: unplugging the neon puts it out, plugging it in brings it back (with its flicker).
+	offered = await _aim_control(InteractZone.KIND_SOCKET, "neon", 0.8, problems)
+	if offered != "Odpojit neon":
+		problems.append("the neon's socket offers '%s', not Odpojit neon" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.5)
+	if devices.state_of("plug_neon") != "out" or devices.part("riser_neon").visible or _room.get_light_level("neon") > 0.001:
+		problems.append("the neon's plug did not come out (plug %s, level %.2f)" % [devices.state_of("plug_neon"), _room.get_light_level("neon")])
+	await _shot("d03_socket_out", true)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.15)
+	var flicker: float = _room.get_light_level("neon")
+	await _seconds(0.8)
+	if _room.get_light_level("neon") < 0.999 or devices.state_of("plug_neon") != "in":
+		problems.append("the neon did not come back on when plugged in (%.2f)" % _room.get_light_level("neon"))
+	out["neon_level_while_flickering"] = snappedf(flicker, 0.01)
+	offered = await _aim_control(InteractZone.KIND_SOCKET, "floor_lamp", 0.8, problems)
+	if offered != "Odpojit stojací lampu":
+		problems.append("the floor lamp's socket offers '%s', not Odpojit stojací lampu" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.4)
+	if _room.get_light_level("floor_lamp") > 0.001:
+		problems.append("unplugging the floor lamp did not put it out")
+	await _aim_control(InteractZone.KIND_FLOOR_LAMP, "", 1.3, problems)
+	var lamp_options: Dictionary[StringName, Dictionary] = _options(_player)
+	if String(lamp_options.get(VERB_INFO, {}).get("text", "")) != "Lampa není zapojená":
+		problems.append("the unplugged lamp does not say it is not plugged in (%s)" % _prompt_text(lamp_options))
+	_state.request_toggle_plug(LOCAL_PARTICIPANT, "floor_lamp")
+	await _seconds(0.4)
+	for sound: StringName in [&"light_switch", &"pull_cord", &"plug_in", &"plug_out", &"neon_on"]:
+		if int(_controls.sounds_played.get(sound, 0)) == 0:
+			problems.append("the room did not play %s" % sound)
+
+	# 3. The chest: the bottom drawer opens and holds the dusty record.
+	offered = await _aim_control(InteractZone.KIND_DRAWER, "2", 1.1, problems)
+	if offered != "Otevřít spodní šuplík":
+		problems.append("the bottom drawer offers '%s', not Otevřít spodní šuplík" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.7)
+	var open_pose: Transform3D = devices.pose("drawer_2", "open")
+	var closed_pose: Transform3D = devices.pose("drawer_2", "closed")
+	if devices.part_transform("drawer_2").origin.distance_to(open_pose.origin) > 0.005:
+		problems.append("the bottom drawer did not slide open")
+	# Open means out of the chest (the drawer's +z), not along the wall.
+	var slide: Vector3 = open_pose.origin - closed_pose.origin
+	var outwards: float = slide.dot(closed_pose.basis.z.normalized())
+	out["drawer_slide_m"] = [snappedf(outwards, 0.001), snappedf(slide.length(), 0.001)]
+	if outwards < 0.25 or outwards < slide.length() - 0.01:
+		problems.append("the bottom drawer slides %.2f m out of the chest of %.2f m (not straight out)" % [outwards, slide.length()])
+	var aim: Array = _controls.zone_aim(InteractZone.KIND_DUSTY_RECORD)
+	await _stand_and_look(aim[0], aim[1], 0.9)
+	await _shot("d04_drawer_open", true)
+	offered = String(_options(_player).get(VERB_INTERACT, {}).get("text", ""))
+	if offered != "Vzít starou desku":
+		problems.append("the open bottom drawer offers '%s', not Vzít starou desku" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.3)
+	if not _state.dusty_record_found or not tt.tray.has(VinylRecords.DUSTY):
+		problems.append("the dusty record did not go into the crate (found %s, tray %s)" % [_state.dusty_record_found, tt.tray])
+	# The top drawer opens and shuts the same way (from its own zone).
+	offered = await _aim_control(InteractZone.KIND_DRAWER, "0", 1.1, problems)
+	if offered != "Otevřít horní šuplík":
+		problems.append("the top drawer offers '%s', not Otevřít horní šuplík" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.7)
+	if devices.part_transform("drawer_0").origin.distance_to(devices.pose("drawer_0", "open").origin) > 0.005:
+		problems.append("the top drawer did not slide open")
+	# The open drawer's front came 30 cm closer: aim at it again, the way a player follows it with their eyes.
+	offered = await _aim_control(InteractZone.KIND_DRAWER, "0", 1.1, problems)
+	if offered != "Zavřít horní šuplík":
+		problems.append("the open top drawer offers '%s', not Zavřít horní šuplík" % offered)
+	_state.request_toggle_drawer(LOCAL_PARTICIPANT, 2)
+	_state.request_toggle_drawer(LOCAL_PARTICIPANT, 0)
+	await _seconds(0.6)
+	for sound: StringName in [&"drawer_open", &"drawer_close"]:
+		if int(_controls.sounds_played.get(sound, 0)) == 0:
+			problems.append("the chest did not play %s" % sound)
+
+	# 4. The gramophone: step up, pull a record out of its sleeve, lay it on, start, swing the arm, lower the needle.
+	offered = await _aim_control(InteractZone.KIND_GRAMOPHONE, "", 1.0, problems)
+	if offered != "Ke gramofonu":
+		problems.append("the gramophone offers '%s', not Ke gramofonu" % offered)
+	if not _act(_player, VERB_INTERACT) or _station != _record_player:
+		problems.append("E did not step up to the gramophone")
+	await _seconds(1.0)
+	await _shot("d05_gramophone", true)
+	var record_id: int = VinylRecords.EVENING
+	var sleeve_point: Vector2 = _record_player.screen_point_of("sleeve:%d" % record_id)
+	_record_player.move_pointer_to(sleeve_point)
+	await _frames(2)
+	if _record_player.hover != "sleeve:%d" % record_id:
+		problems.append("the pointer on the sleeve's top edge is over '%s'" % _record_player.hover)
+	await _gramophone_drag(sleeve_point, sleeve_point + Vector2(0.0, -RecordPlayer.PULL_PIXELS - 30.0), 24, 0.6, "d06_pulling_out")
+	if tt.in_hand != record_id:
+		problems.append("dragging up did not pull the record out of its sleeve (in hand %d)" % tt.in_hand)
+	_record_player.move_pointer_to(_record_player.screen_point_of("spindle"))
+	await _frames(3)
+	await _shot("d07_record_in_hand", true)
+	if _record_player.hint() != "Položit desku na talíř":
+		problems.append("over the platter the hint is '%s'" % _record_player.hint())
+	await _gramophone_click("spindle")
+	if tt.on_platter != record_id:
+		problems.append("clicking the platter did not lay the record on it")
+	await _seconds(0.4)
+	await _gramophone_click("button")
+	await _seconds(1.2)
+	if not tt.motor_on or tt.platter_speed < 0.99:
+		problems.append("the start button did not bring the platter up to speed (%.2f)" % tt.platter_speed)
+	var arm_from: Vector2 = _record_player.screen_point_of("arm")
+	_record_player.move_pointer_to(arm_from)
+	await _frames(2)
+	if _record_player.hover != "arm":
+		problems.append("the pointer on the headshell is over '%s'" % _record_player.hover)
+	await _gramophone_drag(arm_from, _record_player.screen_point_at_radius(0.1415), 20)
+	out["arm_radius_after_drag"] = snappedf(tt.arm_radius, 0.001)
+	if absf(tt.arm_radius - 0.1415) > 0.006 or tt.needle_height < 1.0:
+		problems.append("dragging the arm did not leave it raised over the record's start (r %.3f)" % tt.arm_radius)
+	await _gramophone_click("cue")
+	await _seconds(TurntableState.CUE_DOWN_SEC + 2.6)
+	if not tt.playing():
+		problems.append("lowering the needle did not start the music (zone %s)" % tt.zone())
+	# The music keeps to the groove: four looks half a second apart (no screenshot in between: saving one stalls
+	# the game for a moment, and the music is put back on the groove only after that).
+	var music: AudioStreamPlayer3D = _record_player.get_node("Music") as AudioStreamPlayer3D
+	var drifts: Array[float] = []
+	for _look: int in range(4):
+		await _seconds(0.5)
+		drifts.append(snappedf(_record_player.music_drift(), 0.01))
+	out["music_drift_s"] = drifts
+	out["music_at_s"] = [snappedf(music.get_playback_position(), 0.01), snappedf(tt.track_time(), 0.01)]
+	if not music.playing or drifts.max() > 0.4:
+		problems.append("the music does not follow the groove (playing %s, drift %s s)" % [music.playing, drifts])
+	await _shot("d08_playing", true)
+	await _seconds(float(RecordPlayer.MUSIC_SETTLE_MSEC) / 1000.0 + 0.3)
+	out["music_drift_after_shot_s"] = snappedf(_record_player.music_drift(), 0.01)
+	out["music_resyncs"] = _record_player.music_resyncs
+	if _record_player.music_drift() > 0.4:
+		problems.append("after a stalled frame the music did not get back on the groove (drift %.2f s)" % _record_player.music_drift())
+	if not _record_player.prompt().begins_with("Hraje: %s" % VinylRecords.track(record_id, 0)):
+		problems.append("the prompt does not say what plays (%s)" % _record_player.prompt())
+	# Esc steps back from the gramophone while the record plays on; the room says what plays; E steps up again.
+	_leave_station()
+	await _seconds(1.0)
+	if _station != null or not music.playing or not tt.playing():
+		problems.append("stepping back from the gramophone stopped the music (station %s, playing %s)" % [_station != null, music.playing])
+	await _aim_control(InteractZone.KIND_GRAMOPHONE, "", 1.0, problems)
+	var room_info: String = String(_options(_player).get(VERB_INFO, {}).get("text", ""))
+	out["gramophone_info_while_playing"] = room_info
+	if room_info != "Hraje: %s" % VinylRecords.track(record_id, 0):
+		problems.append("away from the gramophone the room does not say what plays ('%s')" % room_info)
+	if not _act(_player, VERB_INTERACT) or _station != _record_player:
+		problems.append("E did not step up to the playing gramophone again")
+	await _seconds(1.0)
+	# The end of the side (the test skips the middle: the needle is put just before the music's end).
+	tt.arm_radius = tt.music_out + 0.0008
+	var ended: bool = await _wait_for(func() -> bool: return tt.returning, TurntableState.RUNOUT_SEC + TurntableState.REVOLUTION_SEC * 3.0 + 3.0)
+	if not ended:
+		problems.append("the side did not run out into the locked groove and return the arm (zone %s)" % tt.zone())
+	if not await _wait_for(func() -> bool: return tt.at_rest() and not tt.returning, TurntableState.ARM_RETURN_SEC + 1.0):
+		problems.append("the arm did not come back to its rest")
+	await _seconds(TurntableState.SPIN_DOWN_SEC + 0.3)
+	if tt.motor_on or tt.platter_speed > 0.0:
+		problems.append("the motor did not stop after the side (on %s, speed %.2f)" % [tt.motor_on, tt.platter_speed])
+	if music.playing:
+		problems.append("the music still plays after the side ended")
+
+	# 5. Side B: turn the record over on the platter, play it briefly.
+	_record_player.key(_key_event(KEY_F))
+	await _seconds(RecordPlayer.FLIP_SEC + 0.2)
+	if tt.side != 1:
+		problems.append("F did not turn the record over")
+	await _shot("d09_side_b", true)
+	await _gramophone_click("button")
+	await _gramophone_drag(_record_player.screen_point_of("arm"), _record_player.screen_point_at_radius(0.140), 20)
+	await _gramophone_click("cue")
+	await _seconds(TurntableState.CUE_DOWN_SEC + 2.6)
+	if not tt.playing() or music.stream == null or music.stream.resource_path != VinylRecords.file(record_id, 1):
+		problems.append("side B does not play its own piece (%s)" % (music.stream.resource_path if music.stream != null else "nothing"))
+	# Lift the needle, swing the arm home, take the record off and put it back into its sleeve.
+	await _gramophone_click("cue")
+	await _seconds(0.5)
+	await _gramophone_drag(_record_player.screen_point_of("arm"), _record_player.screen_point_at_radius(0.30), 20)
+	await _gramophone_click("button")
+	await _gramophone_click("platter")
+	if tt.in_hand != record_id:
+		problems.append("clicking the record with the arm home did not lift it (in hand %d, rest %s)" % [tt.in_hand, tt.at_rest()])
+	await _gramophone_click("sleeve:%d" % record_id)
+	await _seconds(0.5)
+	if tt.in_hand >= 0 or not tt.tray.has(record_id):
+		problems.append("clicking the sleeve did not put the record back (tray %s)" % [tt.tray])
+
+	# 6. The lid and the plug: a shut lid covers the deck; without power the platter does not turn.
+	await _gramophone_click("lid")
+	await _seconds(0.7)
+	_record_player.move_pointer_to(_record_player.screen_point_of("spindle"))
+	await _frames(2)
+	if tt.lid_open or _record_player.hover != "lid":
+		problems.append("the lid did not shut over the deck (open %s, pointer over %s)" % [tt.lid_open, _record_player.hover])
+	await _shot("d10_lid_shut", true)
+	await _gramophone_click("lid")
+	_state.request_toggle_plug(LOCAL_PARTICIPANT, "gramophone")
+	await _seconds(0.7)
+	await _gramophone_click("button")
+	await _seconds(1.0)
+	if tt.platter_speed > 0.0:
+		problems.append("the platter turns without power (%.2f)" % tt.platter_speed)
+	_record_player.move_pointer_to(_record_player.screen_point_of("button"))
+	await _frames(2)
+	if not _record_player.hint().ends_with("(gramofon není zapojený)"):
+		problems.append("the unplugged start button does not say so (%s)" % _record_player.hint())
+	await _gramophone_click("button")
+	_state.request_toggle_plug(LOCAL_PARTICIPANT, "gramophone")
+	for sound: StringName in [&"sleeve_slide", &"record_place", &"tt_button", &"tt_needle_drop", &"tt_needle_lift", &"tt_runout_click",
+			&"tt_arm_return", &"record_flip", &"tt_lid"]:
+		if int(_record_player.sounds_played.get(sound, 0)) == 0:
+			problems.append("the gramophone did not play %s" % sound)
+	out["gramophone_sounds"] = _record_player.sounds_played
+	_leave_station()
+	await _seconds(0.6)
+	if _station != null or _player.is_focused():
+		problems.append("Esc did not step back from the gramophone")
+
+	# 7. The view out of the window: the winter night outside (the curtains drawn back first, as a player would;
+	# the full autotest closes them in an earlier step).
+	var window: Dictionary = _room.data.get("window", {})
+	if _state.curtains_closed:
+		_state.request_toggle_curtains(LOCAL_PARTICIPANT)
+		await _seconds(CURTAIN_SEC + 0.3)
+	if not window.is_empty():
+		await _stand_and_look(ClubhouseRoom._vec(window["center"]), ClubhouseRoom._vec(window["normal"]), 1.4)
+		await _seconds(0.4)
+		await _shot("d11_window")
+		# The middle of each of the six panes (the bars cross in the window's middle); the bluest one counts.
+		var center: Vector3 = ClubhouseRoom._vec(window["center"])
+		var normal: Vector3 = ClubhouseRoom._vec(window["normal"])
+		var side: Vector3 = normal.cross(Vector3.UP).normalized()
+		var outside: Color = Color.BLACK
+		var best: float = -INF
+		for column: float in [-0.25, 0.25]:
+			for row: float in [-0.33, 0.0, 0.33]:
+				var pane: Vector3 = center + side * column * float(window["width"]) + Vector3.UP * row * float(window["height"]) - normal * 0.02
+				var seen: Color = await _view_patch(pane, 20)
+				if seen.b - seen.r + seen.get_luminance() > best:
+					best = seen.b - seen.r + seen.get_luminance()
+					outside = seen
+		out["window_rgb"] = _rgb(outside)
+		if outside.b < outside.r or outside.get_luminance() < 0.04:
+			problems.append("the window does not show the snowy night outside (rgb %s)" % [_rgb(outside)])
+	out["problems"] = problems
+	return out
 
 
 static func _key_event(code: Key, pressed: bool = true, unicode: int = 0) -> InputEventKey:
@@ -4509,6 +4925,12 @@ func _run_autotest() -> void:
 	problems.append_array(stations["problems"])
 	stations.erase("problems")
 	report["stations"] = stations
+
+	# 10d. The room's controls (switches, sockets, drawers, the window) and the gramophone from sleeve to run-out.
+	var controls: Dictionary = await _play_devices()
+	problems.append_array(controls["problems"])
+	controls.erase("problems")
+	report["devices"] = controls
 
 	# 11. Frame rate while walking around as the own character, friends at the table (each preset, Full HD).
 	_player.place_at(spawn.origin + spawn.basis.z * 0.6, spawn.basis.z)

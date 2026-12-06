@@ -158,6 +158,62 @@ RUG = {"center": (0.04, -0.03), "size": (3.10, 2.70), "rot_z_deg": 2.5, "thickne
 RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
 FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
 
+# --- Chest of drawers with the gramophone (west wall, under the posters) -------------------------
+# The chest's frame is `wall_matrix("west", center_y)`: x along the wall (towards north), -y into the room,
+# z up from the floor, the wall at y = 0. The chest stands `wall_gap` off the wall (the cables run there).
+# Drawer fronts from the top (bottom z, top z); each drawer slides `drawer_travel` out.
+KOMODA = {"center_y": -1.15, "width": 1.20, "depth": 0.46, "height": 0.80, "legs": 0.08, "wall_gap": 0.025,
+          "drawer_travel": 0.30, "drawer_fronts": [(0.555, 0.770), (0.325, 0.540), (0.095, 0.310)],
+          "drawer_box": (1.08, 0.38, 0.15)}                        # inner width, depth, side height of a drawer
+# The turntable stands on the chest. Its frame: the chest's axes, origin under the middle of its plinth at the
+# chest's top (`at` is that point in the chest's frame). Feet, then the plinth (w, d, h). Positions of the parts
+# are in this frame; the tonearm's angle is measured in its XY plane from +x, `arm_rest_deg` on its rest.
+# `arm_height`: the arm's axis above the plinth top. The lid is hinged on the plinth's back edge.
+TURNTABLE = {"at": (0.10, -0.27), "plinth": (0.46, 0.36, 0.085), "feet": 0.012,
+             "platter_center": (-0.06, 0.005), "platter_radius": 0.150, "platter_thickness": 0.022, "mat": 0.003,
+             "pivot": (0.165, 0.095), "arm_length": 0.232, "arm_rest_deg": -90.0, "arm_height": 0.046, "arm_lift": 0.007,
+             "stylus_drop": 0.012, "deck": 0.002, "lid": (0.452, 0.352, 0.08), "lid_open_deg": 75.0,
+             "button": (-0.180, -0.150), "speed": (-0.085, -0.163), "cue": (0.212, -0.050)}
+# A record and its sleeve (m). Groove radii: the music starts at `music_in` and ends at `music_out`; the locked
+# run-out groove is at `lock`; the stylus lands on the record anywhere inside `radius`.
+RECORD = {"radius": 0.1515, "thickness": 0.002, "label_radius": 0.050, "sleeve": 0.315, "sleeve_thickness": 0.004}
+GROOVES = {"music_in": 0.146, "music_out": 0.064, "lock": 0.054}
+# A crate for the sleeves and a speaker, on the chest's top (centres in the chest's frame). The sleeves stand in
+# the crate's slots from the front (low wall, towards the room) backwards, leaning back a little; the game puts them
+# there. `floor` is the top of the crate's bottom board.
+RECORD_TRAY = {"at": (-0.37, -0.25), "size": (0.34, 0.17, 0.11), "front": 0.055, "floor": 0.008,
+               "first_slot": 0.035, "slot_gap": 0.042, "lean_deg": 7.0}
+SPEAKER = {"at": (0.47, -0.25), "size": (0.17, 0.23, 0.30)}
+
+# --- Sockets, plugs and the light switch ---------------------------------------------------------
+# A wall socket (wall, along, z). An interactive one holds the plug of the device `id`: the plug comes out and
+# lies on the floor under it. A fixed one is decoration with its plug always in.
+SOCKETS: List[Dict[str, Any]] = [
+    {"id": "gramophone", "wall": "west", "along": -0.40, "z": 0.30},
+    # between the couch's arm (y 0.13) and the lamp's foot; further north the drawn-back curtain hangs over it
+    {"id": "floor_lamp", "wall": "east", "along": 0.24, "z": 0.30},
+    {"id": "neon", "wall": "north", "along": -1.42, "z": 0.30},
+    {"id": "pc", "wall": "west", "along": 0.42, "z": 0.24, "fixed": True},
+    {"id": "arcade", "wall": "north", "along": 2.42, "z": 0.30, "fixed": True},
+]
+# The double switch by the door, on the latch side: the left rocker is the pendant lamp, the right the fairy lights.
+LIGHT_SWITCH = {"wall": "south", "along": -1.27, "z": 1.12}
+# The floor lamp has a pull cord hanging from its shade.
+PULL_CORD = {"length": 0.20, "pull": 0.035}
+
+# --- The world outside (`exterior.py`): Blender coordinates, metres ------------------------------
+# The ground is flat (at `ground_z`, just under the floor) inside `flat_radius` and around the cottage and the
+# village. The fence runs north-south at `fence_x` and east-west at `fence_y`, with a gate in line with the door.
+EXTERIOR = {
+    "ground_radius": 160.0, "ground_z": -0.03, "flat_radius": 13.0,
+    "fence_x": 9.0, "fence_y": -11.0, "fence_north": 12.0, "fence_west": -10.0, "gate": (-2.0, 1.8),
+    "lane_y": -16.5, "lamp_post": (-0.4, -12.0), "lamp_post_height": 3.9,
+    "snowman": (6.0, 2.6), "woodshed": (7.2, 5.6), "sled": (-1.3, -6.2),
+    "cottage": (36.0, 9.0), "village": (-6.0, -82.0), "village_hill": 11.0,
+}
+# Snow falls in these boxes (min x, min y, max x, max y): east of the window and south of the door.
+SNOWFALL = [(4.2, -4.0, 16.0, 9.0), (-8.0, -15.0, 4.0, -5.4)]
+
 # Wood stove in the south-east corner, turned to face the middle of the room.
 STOVE = {"position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14}
 _STOVE_FRONT = (-math.sqrt(0.5), math.sqrt(0.5))
@@ -188,6 +244,9 @@ SHOTS: List[Dict[str, Any]] = [
     {"name": "11_pc_desk", "eye": (-1.55, 0.55, 1.45), "target": (-3.25, 1.10, 0.80), "fov": 60.0},
     {"name": "12_plant_corner", "eye": (-1.10, 1.20, 1.50), "target": (-3.00, 3.20, 0.85), "fov": 62.0},
     {"name": "13_side_table", "eye": (1.60, -0.95, 1.30), "target": (3.05, -2.00, 0.55), "fov": 60.0},
+    {"name": "14_komoda", "eye": (-1.45, -0.75, 1.40), "target": (-3.20, -1.15, 0.72), "fov": 58.0},
+    {"name": "15_window_view", "eye": (1.55, 1.05, 1.55), "target": (8.0, 3.0, 1.55), "fov": 70.0},
+    {"name": "16_switch_door", "eye": (-0.6, -1.6, 1.45), "target": (-1.75, -3.7, 0.80), "fov": 62.0},
 ]
 
 SPAWN = {"position": (-2.0, -2.9, 0.0), "facing": (0.5, 1.0, 0.0)}
@@ -251,6 +310,50 @@ def export_stations(arcade: Dict[str, Any], pc: Dict[str, Any]) -> Dict[str, Any
         "plant": {"position": to_godot((PLANT["position"][0], PLANT["position"][1], 0.0)), "height": PLANT["height"]},
         "side_table": {"top": to_godot((SIDE_TABLE["position"][0], SIDE_TABLE["position"][1], SIDE_TABLE["height"]))},
     }
+
+
+def export_devices(devices: Dict[str, Any], exterior: Dict[str, Any], plinth_top: float) -> Dict[str, Any]:
+    """Devices (prop meshes with named poses), the sockets, the turntable's numbers and the world outside, for
+    the game. Positions of the turntable's parts are in its own frame in Godot terms (x, z, -y of Blender's)."""
+    t = TURNTABLE
+
+    def local(x: float, y: float, z: float) -> List[float]:
+        return to_godot((x, y, z))
+
+    return {
+        "devices": [{"id": d["id"], "mesh": d["mesh"], "states": {name: matrix_to_godot(m) for name, m in d["states"].items()}}
+                    for d in devices["devices"]],
+        "sockets": [{"id": s["id"], "plug": s["plug"], "riser": s["riser"], "riser_length": round(s["riser_length"], 4),
+                     "center": to_godot(s["center"])} for s in devices["sockets"]],
+        "anchors": {name: matrix_to_godot(m) for name, m in devices["anchors"].items()},
+        "komoda": {"size": [KOMODA["width"], KOMODA["height"], KOMODA["depth"]], "drawer_fronts": KOMODA["drawer_fronts"],
+                   "drawer_box": list(KOMODA["drawer_box"]), "wall_gap": KOMODA["wall_gap"]},
+        "turntable": {
+            "deck": round(plinth_top, 4), "plinth": list(t["plinth"]), "platter": local(t["platter_center"][0], t["platter_center"][1], plinth_top),
+            "platter_radius": t["platter_radius"], "record_bottom": round(plinth_top + t["platter_thickness"] + t["mat"], 4),
+            "pivot": local(t["pivot"][0], t["pivot"][1], plinth_top + t["arm_height"]), "arm_length": t["arm_length"],
+            "arm_rest_deg": t["arm_rest_deg"], "arm_lift": t["arm_lift"], "stylus_drop": t["stylus_drop"], "lid": list(t["lid"]),
+            "button": local(t["button"][0], t["button"][1], plinth_top), "speed": local(t["speed"][0], t["speed"][1], plinth_top),
+            "cue": local(t["cue"][0], t["cue"][1], plinth_top), "record": RECORD, "grooves": GROOVES,
+            "tray": {"size": list(RECORD_TRAY["size"]), "floor": RECORD_TRAY["floor"], "first_slot": RECORD_TRAY["first_slot"],
+                     "slot_gap": RECORD_TRAY["slot_gap"], "lean_deg": RECORD_TRAY["lean_deg"]},
+        },
+        "speaker": to_godot(_speaker_point()),
+        "light_switch": {"center": to_godot(wall_point(LIGHT_SWITCH["wall"], LIGHT_SWITCH["along"], LIGHT_SWITCH["z"], 0.01)),
+                         "normal": to_godot(wall_normal(LIGHT_SWITCH["wall"]))},
+        "floor_lamp": {"position": to_godot((FLOOR_LAMP["position"][0], FLOOR_LAMP["position"][1], 0.0)), "height": FLOOR_LAMP["height"]},
+        "neon": {"center": to_godot(wall_point(NEON_SIGNS[0]["wall"], NEON_SIGNS[0]["along"], NEON_SIGNS[0]["z"], 0.06)),
+                 "normal": to_godot(wall_normal(NEON_SIGNS[0]["wall"]))},
+        "exterior": {**exterior, "snowfall": [[to_godot((a, b, 0.0)), to_godot((c, d, 0.0))] for a, b, c, d in SNOWFALL],
+                     "moon_direction": to_godot(MOON_LIGHT["direction"])},
+    }
+
+
+def _speaker_point() -> Tuple[float, float, float]:
+    """The middle of the speaker's cloth front (world, Blender)."""
+    sp = SPEAKER
+    along = KOMODA["center_y"] + sp["at"][0]
+    return wall_point("west", along, KOMODA["height"] + sp["size"][2] * 0.5, -sp["at"][1] + sp["size"][1] * 0.5)
 
 
 def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loose: Dict[str, Any],

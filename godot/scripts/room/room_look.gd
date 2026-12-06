@@ -22,20 +22,45 @@ const LIT: Dictionary[String, Dictionary] = {
 }
 
 ## Unlit materials (shader `room_unlit`): energy, optional texture, `key` = follows the pendant lamp,
-## `fire` = follows the stove fire, `flames` = drawn by the fire shader (`room_fire`).
+## `fire` = follows the stove fire, `flames` = drawn by the fire shader (`room_fire`), `light` = follows that
+## switchable light (`ClubhouseRoom.set_light_level`), `off` = its share of the energy when that light is off.
 const UNLIT: Dictionary[String, Dictionary] = {
-	"M_EmitNeon": {"energy": 3.4},
+	"M_EmitNeon": {"energy": 3.4, "light": "neon", "off": 0.035},
 	"M_EmitBulb": {"energy": 5.0},
+	"M_EmitFairy": {"energy": 5.0, "light": "fairy", "off": 0.02},
 	"M_EmitKey": {"energy": 1.5, "key": true},
 	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
 	## The live screens of the arcade and the PC (UV 0..1): the game puts their pictures on them; until then
 	## they show their vertex colour (a dim screen).
 	"M_ScreenLive": {"energy": 1.0},
-	"M_EmitShade": {"energy": 1.25},
+	# off: an unlit fabric shade; at 0.05 it still read as a lit lamp in the dark room (lookdev 2026-12-06)
+	"M_EmitShade": {"energy": 1.25, "light": "floor_lamp", "off": 0.015},
 	"M_EmitFire": {"energy": 0.95, "fire": true, "flames": true},
 	"M_Backdrop": {"energy": 0.6, "texture": "atlas.png"},
 	"M_Wire": {"energy": 1.0},
 }
+
+## The world outside (shaders `exterior`, `exterior_glow`, `exterior_add`): its moonlight is in the vertex colours.
+const EXTERIOR: Dictionary[String, Dictionary] = {
+	"M_Exterior": {"shader": "exterior", "energy": 0.62},
+	"M_ExteriorGlow": {"shader": "exterior_glow", "energy": 3.2},
+	"M_ExteriorAdd": {"shader": "exterior_add", "energy": 1.0},
+}
+## Night haze: the exterior fades into it with distance; it is also the sky's colour at the horizon.
+const HAZE_COLOR: Color = Color(0.050, 0.068, 0.115)
+const SKY_ZENITH: Color = Color(0.006, 0.010, 0.026)
+const SKY_ENERGY: float = 0.75
+
+## Switchable lights besides the pendant lamp (`ClubhouseRoom.set_light_level`): their lightmap (shader uniform),
+## the fill light that follows them (room.json id) and their share of the flat ambient for characters and props.
+const LIGHTS: Dictionary[String, Dictionary] = {
+	"fairy": {"uniform": "fairy_energy", "fill": "", "ambient": 0.30},
+	"floor_lamp": {"uniform": "floor_energy", "fill": "floor_lamp", "ambient": 0.10},
+	"neon": {"uniform": "neon_energy", "fill": "klubovna", "ambient": 0.05},
+}
+## The pendant lamp's share of the flat ambient; what is left (moonlight, screens) always stays.
+const PENDANT_AMBIENT: float = 0.40
+const STEADY_AMBIENT: float = 0.15
 
 ## Materials of loose props (not lightmapped, lit like the characters): texture set and roughness.
 const DYNAMIC: Dictionary[String, Dictionary] = {
@@ -44,6 +69,7 @@ const DYNAMIC: Dictionary[String, Dictionary] = {
 	"M_Fabric": {"set": "fabric", "double_sided": true},
 	"M_Paint": {"roughness": 0.82},
 	"M_Gloss": {"roughness": 0.30},
+	"M_Glass": {"roughness": 0.12, "alpha": 0.42, "double_sided": true},
 }
 
 ## Nodes of `clubhouse.glb` that the player and thrown things collide with.

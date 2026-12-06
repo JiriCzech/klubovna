@@ -1,0 +1,673 @@
+"""The world outside the clubhouse, seen through the east window and the south door: a moonlit winter night.
+
+Groups (one exported object each, none lightmapped, all hidden while baking):
+    Exterior        snowy ground and hills, fence, woodshed, snowman, sled, trees, the cottage and the village
+    ExteriorShadow  moon shadows on the snow (dark flat shapes just above the ground)
+    ExteriorGlow    lit windows and lamps (bright, unlit: they bloom)
+    ExteriorAdd     soft light on the snow (added on top: lamp and window light pools)
+
+The game draws them unlit: `shade_exterior()` writes the moonlight and the sky's light into the vertex colours
+(the albedo times the light of each face), once, after the groups are joined. Its own random numbers keep the
+room's as they were.
+"""
+
+import math
+import random
+from typing import Any, Dict, List, Sequence, Tuple
+
+import bmesh
+from mathutils import Matrix, Vector
+
+from . import layout as L
+from . import meshkit as mk
+from .meshkit import Kit, place
+
+Color = Tuple[float, float, float]
+IDENTITY = Matrix.Identity(4)
+
+LIT, SHADOW, GLOW, ADD = "Exterior", "ExteriorShadow", "ExteriorGlow", "ExteriorAdd"
+MAT, MAT_GLOW, MAT_ADD = "M_Exterior", "M_ExteriorGlow", "M_ExteriorAdd"
+
+SNOW: Color = (0.86, 0.90, 0.97)
+BARK: Color = (0.19, 0.15, 0.12)
+BOARDS: Color = (0.33, 0.24, 0.17)
+BOARDS_DARK: Color = (0.22, 0.16, 0.12)
+PINE: Color = (0.07, 0.16, 0.11)
+WALL_RED: Color = (0.46, 0.17, 0.12)
+WALL_OCHRE: Color = (0.62, 0.48, 0.28)
+WALL_WHITE: Color = (0.72, 0.70, 0.66)
+STONE: Color = (0.40, 0.39, 0.38)
+WINDOW_LIGHT: Color = (1.0, 0.66, 0.32)
+LAMP_LIGHT: Color = (1.0, 0.78, 0.48)
+
+# Light written into the vertex colours (linear): the sky from above, the moon from its direction.
+SKY_LIGHT: Color = (0.15, 0.18, 0.30)
+MOON_COLOR: Color = (0.70, 0.80, 1.0)
+MOON_STRENGTH = 0.95
+
+
+# ----------------------------------------------------------------------------------------------
+# Ground
+# ----------------------------------------------------------------------------------------------
+
+def _smooth(e0: float, e1: float, x: float) -> float:
+    t = min(max((x - e0) / (e1 - e0), 0.0), 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def ground_height(x: float, y: float) -> float:
+    """Height of the snow at (x, y): flat round the clubhouse, along the lane and round the cottage; low hills
+    beyond, the village's hill to the south and a ring of mountains at the horizon."""
+    e = L.EXTERIOR
+    r = math.hypot(x, y)
+    hills = 2.2 * math.sin(x * 0.045 + 1.3) * math.cos(y * 0.038 - 0.4) + 1.3 * math.sin(x * 0.11 - y * 0.07 + 2.0) + 0.6 * math.sin(y * 0.19 + x * 0.05)
+    weight = _smooth(e["flat_radius"], 46.0, r) * _smooth(2.5, 10.0, abs(y - e["lane_y"]))
+    cx, cy = e["cottage"]
+    weight *= _smooth(7.0, 16.0, math.hypot(x - cx, y - cy))
+    h = e["ground_z"] + weight * (hills + 2.4)
+    vx, vy = e["village"]
+    # The hill's tail must not reach the clubhouse: there the snow lies just under the floor.
+    h += (e["village_hill"] * math.exp(-((x - vx) ** 2 + (y - vy) ** 2) / (2.0 * 26.0 ** 2)) * _smooth(4.0, 12.0, abs(y - e["lane_y"]))
+          * _smooth(e["flat_radius"], 30.0, r))
+    angle = math.atan2(y, x)
+    ridge = 22.0 + 9.0 * math.sin(angle * 3.0 + 0.8) + 5.0 * math.sin(angle * 7.0 + 2.1) + 2.5 * math.sin(angle * 13.0)
+    h += _smooth(95.0, 150.0, r) * ridge
+    return h
+
+
+def _check_flat_yard() -> None:
+    """The snow round the clubhouse must stay below its floor (z = 0), or it shows through the floor boards."""
+    e = L.EXTERIOR
+    for i in range(72):
+        for radius in (0.0, 2.0, 4.0, 6.0, 8.0, e["flat_radius"] * 0.9):
+            a = 2.0 * math.pi * i / 72
+            h = ground_height(radius * math.cos(a), radius * math.sin(a))
+            if h > -0.01:
+                raise ValueError("exterior: the snow rises to z=%.3f at radius %.1f m (must stay under the floor)" % (h, radius))
+
+
+def _ground(kit: Kit, rng: random.Random) -> None:
+    """A polar grid round the clubhouse with a small random tint per face (the snow is not one flat colour)."""
+    rings = [3.0, 4.6, 6.4, 8.4, 10.6, 13.0, 15.8, 19.0, 23.0, 28.0, 34.0, 41.0, 49.0, 58.0, 69.0, 82.0, 97.0, 114.0, 135.0, L.EXTERIOR["ground_radius"]]
+    segments = 96
+    bm = bmesh.new()
+    bm.loops.layers.uv.new(mk.UV_NAME)
+    grid = []
+    for radius in rings:
+        row = []
+        for i in range(segments):
+            a = 2.0 * math.pi * i / segments
+            x, y = radius * math.cos(a), radius * math.sin(a)
+            row.append(bm.verts.new((x, y, ground_height(x, y))))
+        grid.append(row)
+    centre = bm.verts.new((0.0, 0.0, L.EXTERIOR["ground_z"]))
+    for i in range(segments):
+        bm.faces.new((centre, grid[0][i], grid[0][(i + 1) % segments]))
+    for a, b in zip(grid[:-1], grid[1:]):
+        for i in range(segments):
+            j = (i + 1) % segments
+            # Split each quad along the diagonal that follows the slope better (no folded quads on the hills).
+            bm.faces.new((a[i], b[i], b[j]))
+            bm.faces.new((a[i], b[j], a[j]))
+    obj = kit.add(LIT, bm, IDENTITY, MAT, SNOW, smooth=False)
+    data = obj.data.color_attributes[mk.COLOR_NAME].data
+    for poly in obj.data.polygons:
+        k = 1.0 + rng.uniform(-0.035, 0.035)
+        color = mk.linear_color((SNOW[0] * k, SNOW[1] * k, SNOW[2] * k))
+        for loop_index in poly.loop_indices:
+            data[loop_index].color = color
+
+
+def _flat(kit: Kit, group: str, outline: Sequence[Tuple[float, float]], lift: float, color: Color) -> None:
+    """A flat polygon lying on the (flat) ground, `lift` above it."""
+    if len(outline) < 3:
+        return
+    bm = bmesh.new()
+    bm.loops.layers.uv.new(mk.UV_NAME)
+    verts = [bm.verts.new((x, y, ground_height(x, y) + lift)) for x, y in outline]
+    face = bm.faces.new(verts)
+    bm.normal_update()
+    if face.normal.z < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=[face])
+    kit.add(group, bm, IDENTITY, MAT if group != ADD else MAT_ADD, color, smooth=False)
+
+
+def _strip(kit: Kit, group: str, points: Sequence[Tuple[float, float]], width: float, lift: float, color: Color) -> None:
+    """A band of `width` along a polyline on the ground (paths, the lane, its ruts)."""
+    bm = bmesh.new()
+    bm.loops.layers.uv.new(mk.UV_NAME)
+    left, right = [], []
+    for i, (x, y) in enumerate(points):
+        a = points[max(i - 1, 0)]
+        b = points[min(i + 1, len(points) - 1)]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / n * width * 0.5, dx / n * width * 0.5
+        left.append(bm.verts.new((x + nx, y + ny, ground_height(x + nx, y + ny) + lift)))
+        right.append(bm.verts.new((x - nx, y - ny, ground_height(x - nx, y - ny) + lift)))
+    for i in range(len(points) - 1):
+        bm.faces.new((right[i], right[i + 1], left[i + 1], left[i]))
+    kit.add(group, bm, IDENTITY, MAT, color, smooth=False)
+
+
+def _ellipse(cx: float, cy: float, rx: float, ry: float, angle: float, count: int = 8) -> List[Tuple[float, float]]:
+    ca, sa = math.cos(angle), math.sin(angle)
+    out = []
+    for i in range(count):
+        t = 2.0 * math.pi * i / count
+        x, y = rx * math.cos(t), ry * math.sin(t)
+        out.append((cx + x * ca - y * sa, cy + x * sa + y * ca))
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Moon shadows
+# ----------------------------------------------------------------------------------------------
+
+def _moon() -> Vector:
+    return Vector(L.MOON_LIGHT["direction"]).normalized()
+
+
+def _project(p: Sequence[float]) -> Tuple[float, float]:
+    """Where the moon's ray through `p` meets the (flat) ground."""
+    d = _moon()
+    z0 = L.EXTERIOR["ground_z"]
+    t = (p[2] - z0) / -d.z
+    return (p[0] + d.x * t, p[1] + d.y * t)
+
+
+def _hull(points: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """2D convex hull (monotone chain), counter-clockwise."""
+    pts = sorted(set((round(x, 5), round(y, 5)) for x, y in points))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: List[Tuple[float, float]] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper: List[Tuple[float, float]] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def _shadow_of(kit: Kit, points: Sequence[Sequence[float]], lift: float = 0.012) -> None:
+    """The moon shadow of a convex shape given by `points` (its hull projected onto the snow)."""
+    _flat(kit, SHADOW, _hull([_project(p) for p in points]), lift, SNOW)
+
+
+def _shadow_line(kit: Kit, a: Sequence[float], b: Sequence[float], width: float, lift: float = 0.012) -> None:
+    """The shadow of a thin straight thing (a branch, a rail) from `a` to `b`."""
+    pa, pb = _project(a), _project(b)
+    dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+    n = math.hypot(dx, dy)
+    if n < 1e-4:
+        _flat(kit, SHADOW, _ellipse(pa[0], pa[1], width, width, 0.0, 6), lift, SNOW)
+        return
+    nx, ny = -dy / n * width * 0.5, dx / n * width * 0.5
+    _flat(kit, SHADOW, [(pa[0] + nx, pa[1] + ny), (pa[0] - nx, pa[1] - ny), (pb[0] - nx, pb[1] - ny), (pb[0] + nx, pb[1] + ny)], lift, SNOW)
+
+
+def _box_points(cx: float, cy: float, z0: float, sx: float, sy: float, sz: float, angle: float = 0.0) -> List[Tuple[float, float, float]]:
+    ca, sa = math.cos(angle), math.sin(angle)
+    out = []
+    for dx in (-sx * 0.5, sx * 0.5):
+        for dy in (-sy * 0.5, sy * 0.5):
+            for z in (z0, z0 + sz):
+                out.append((cx + dx * ca - dy * sa, cy + dx * sa + dy * ca, z))
+    return out
+
+
+def _sphere_points(cx: float, cy: float, cz: float, r: float) -> List[Tuple[float, float, float]]:
+    return [(cx + r * math.cos(a) * math.cos(b), cy + r * math.sin(a) * math.cos(b), cz + r * math.sin(b))
+            for a in [2.0 * math.pi * i / 12 for i in range(12)] for b in (-1.2, -0.6, 0.0, 0.6, 1.2)]
+
+
+# ----------------------------------------------------------------------------------------------
+# Things in the garden
+# ----------------------------------------------------------------------------------------------
+
+def _icosphere(radius: float, subdivisions: int = 2) -> bmesh.types.BMesh:
+    bm = bmesh.new()
+    bm.loops.layers.uv.new(mk.UV_NAME)
+    bmesh.ops.create_icosphere(bm, subdivisions=subdivisions, radius=radius)
+    return bm
+
+
+def _fence(kit: Kit, rng: random.Random) -> None:
+    """Post-and-rail fence with snow on the posts and the top rails; a gate in line with the door."""
+    e = L.EXTERIOR
+    gx, gw = e["gate"]
+    fx, fy = e["fence_x"], e["fence_y"]
+    lines = [((fx, e["fence_north"]), (fx, fy)), ((fx, fy), (gx + gw * 0.5, fy)), ((gx - gw * 0.5, fy), (e["fence_west"], fy))]
+    near = e["flat_radius"] + 2.0
+    for (x0, y0), (x1, y1) in lines:
+        length = math.hypot(x1 - x0, y1 - y0)
+        spans = max(int(round(length / 2.2)), 1)
+        angle = math.atan2(y1 - y0, x1 - x0)
+        posts = [(x0 + (x1 - x0) * i / spans, y0 + (y1 - y0) * i / spans) for i in range(spans + 1)]
+        for i, (px, py) in enumerate(posts):
+            lean = rng.uniform(-2.5, 2.5)
+            h = 1.10 + rng.uniform(-0.05, 0.05)
+            z = ground_height(px, py)
+            kit.add(LIT, mk.box(0.10, 0.10, h + 0.25, 0.01), place((px, py, z + (h - 0.25) * 0.5), rot_z_deg=math.degrees(angle), rot_y_deg=lean), MAT, BOARDS_DARK, smooth=False)
+            kit.add(LIT, mk.box(0.13, 0.13, 0.05, 0.02), place((px, py, z + h + 0.02), rot_z_deg=math.degrees(angle)), MAT, SNOW, smooth=False)
+            if math.hypot(px, py) < near:
+                _shadow_line(kit, (px, py, z), (px, py, z + h), 0.10)
+        for (ax, ay), (bx, by) in zip(posts[:-1], posts[1:]):
+            mx, my = (ax + bx) * 0.5, (ay + by) * 0.5
+            span = math.hypot(bx - ax, by - ay)
+            z = ground_height(mx, my)
+            for rail_z in (0.45, 0.95):
+                kit.add(LIT, mk.box(span + 0.06, 0.05, 0.07, 0.008), place((mx, my, z + rail_z), rot_z_deg=math.degrees(angle) + rng.uniform(-1.0, 1.0)),
+                        MAT, BOARDS, smooth=False)
+                if math.hypot(mx, my) < near:
+                    _shadow_line(kit, (ax, ay, z + rail_z), (bx, by, z + rail_z), 0.06)
+            kit.add(LIT, mk.box(span, 0.07, 0.035, 0.012), place((mx, my, z + 0.95 + 0.05), rot_z_deg=math.degrees(angle)), MAT, SNOW, smooth=False)
+    # The gate: two posts and a closed leaf of three boards with a brace.
+    z = ground_height(gx, fy)
+    for sx in (-1.0, 1.0):
+        kit.add(LIT, mk.box(0.12, 0.12, 1.40, 0.01), place((gx + sx * gw * 0.5, fy, z + 0.45)), MAT, BOARDS_DARK, smooth=False)
+        kit.add(LIT, mk.box(0.15, 0.15, 0.06, 0.02), place((gx + sx * gw * 0.5, fy, z + 1.18)), MAT, SNOW, smooth=False)
+    for board_z in (0.30, 0.62, 0.94):
+        kit.add(LIT, mk.box(gw - 0.16, 0.04, 0.11, 0.008), place((gx, fy, z + board_z)), MAT, BOARDS, smooth=False)
+    kit.add(LIT, mk.box(math.hypot(gw - 0.2, 0.62), 0.035, 0.09, 0.008), place((gx, fy - 0.03, z + 0.62), rot_y_deg=-math.degrees(math.atan2(0.62, gw - 0.2))),
+            MAT, BOARDS, smooth=False)
+
+
+def _snowman(kit: Kit) -> None:
+    """A snowman looking at the window: three balls, coal eyes and buttons, a carrot, stick arms and a scarf."""
+    x, y = L.EXTERIOR["snowman"]
+    z = ground_height(x, y)
+    face = math.atan2(L.WINDOW["center_y"] - y, L.HALF_X - x)       # towards the window
+    balls = [(0.42, 0.34), (0.31, 0.95), (0.21, 1.40)]
+    for r, cz in balls:
+        kit.add(LIT, _icosphere(r, 2), place((x, y, z + cz)), MAT, SNOW, smooth=False)
+    fx, fy = math.cos(face), math.sin(face)
+    head_r, head_z = balls[2]
+    for side in (-1.0, 1.0):
+        ex = x + fx * head_r * 0.88 - fy * side * 0.075
+        ey = y + fy * head_r * 0.88 + fx * side * 0.075
+        kit.add(LIT, _icosphere(0.022, 1), place((ex, ey, z + head_z + 0.06)), MAT, (0.03, 0.03, 0.03), smooth=False)
+    nose = mk.cylinder(0.026, 0.17, 8, radius_top=0.003)
+    kit.add(LIT, nose, place((x + fx * (head_r + 0.06), y + fy * (head_r + 0.06), z + head_z), rot_z_deg=math.degrees(face) - 90.0, rot_x_deg=-90.0),
+            MAT, (0.95, 0.42, 0.10), smooth=False)
+    for i in range(3):
+        bz = balls[1][1] + 0.16 - 0.15 * i
+        r = balls[1][0]
+        reach = math.sqrt(max(r * r - (bz - balls[1][1]) ** 2, 0.0))
+        kit.add(LIT, _icosphere(0.025, 1), place((x + fx * reach, y + fy * reach, z + bz)), MAT, (0.03, 0.03, 0.03), smooth=False)
+    for side in (-1.0, 1.0):
+        sx, sy = -fy * side, fx * side
+        base = (x + sx * 0.26, y + sy * 0.26, z + 1.02)
+        tip = (x + sx * 0.80, y + sy * 0.80, z + 1.32)
+        kit.add(LIT, mk.tube([base, tip], 0.014, 5), IDENTITY, MAT, BARK, smooth=False)
+        fork = (tip[0] - sx * 0.10 + fx * 0.06, tip[1] - sy * 0.10 + fy * 0.06, tip[2] + 0.13)
+        kit.add(LIT, mk.tube([(tip[0] - sx * 0.14, tip[1] - sy * 0.14, tip[2] - 0.05), fork], 0.009, 5), IDENTITY, MAT, BARK, smooth=False)
+        _shadow_line(kit, base, tip, 0.03)
+    scarf = [(x + 0.235 * math.cos(2.0 * math.pi * k / 12.0), y + 0.235 * math.sin(2.0 * math.pi * k / 12.0), z + 1.21) for k in range(12)]
+    kit.add(LIT, mk.tube(scarf, 0.045, 6, closed=True), IDENTITY, MAT, (0.70, 0.10, 0.10), smooth=False)
+    end = (x + fx * 0.20 - fy * 0.10, y + fy * 0.20 + fx * 0.10)
+    kit.add(LIT, mk.tube([(end[0], end[1], z + 1.20), (end[0] + fx * 0.07, end[1] + fy * 0.07, z + 0.90)], 0.035, 5), IDENTITY, MAT, (0.70, 0.10, 0.10),
+            smooth=False)
+    points = []
+    for r, cz in balls:
+        points += _sphere_points(x, y, z + cz, r)
+    _shadow_of(kit, points)
+
+
+def _woodshed(kit: Kit, rng: random.Random) -> None:
+    """A small woodshed open towards the clubhouse: board walls, a sloping roof with snow, stacked logs, a chopping block."""
+    x, y = L.EXTERIOR["woodshed"]
+    z = ground_height(x, y)
+    w, d = 1.7, 2.6           # depth along x (away from the house), width along y
+    front_h, back_h = 2.15, 1.75
+    for side in (-1.0, 1.0):
+        for i in range(9):
+            t = (i + 0.5) / 9.0
+            h = front_h + (back_h - front_h) * t
+            kit.add(LIT, mk.box(w / 9.0 - 0.01, 0.03, h, 0.004), place((x - w * 0.5 + w * t, y + side * d * 0.5, z + h * 0.5)), MAT,
+                    BOARDS if i % 2 else BOARDS_DARK, smooth=False)
+    for i in range(12):
+        t = (i + 0.5) / 12.0
+        kit.add(LIT, mk.box(0.03, d / 12.0 - 0.01, back_h, 0.004), place((x + w * 0.5, y - d * 0.5 + d * t, z + back_h * 0.5)), MAT,
+                BOARDS if i % 3 else BOARDS_DARK, smooth=False)
+    slope = math.degrees(math.atan2(front_h - back_h, w))
+    roof_len = math.hypot(w, front_h - back_h) + 0.35
+    kit.add(LIT, mk.box(roof_len, d + 0.35, 0.06, 0.01), place((x, y, z + (front_h + back_h) * 0.5 + 0.05), rot_y_deg=slope), MAT, BOARDS_DARK, smooth=False)
+    kit.add(LIT, mk.box(roof_len - 0.05, d + 0.30, 0.13, 0.05), place((x, y, z + (front_h + back_h) * 0.5 + 0.14), rot_y_deg=slope), MAT, SNOW, smooth=False)
+    # Logs, ends towards the house, stacked in rows.
+    for row in range(7):
+        for col in range(9):
+            ly = y - d * 0.5 + 0.20 + col * 0.25 + (0.12 if row % 2 else 0.0)
+            if ly > y + d * 0.5 - 0.15:
+                continue
+            lz = z + 0.12 + row * 0.21
+            kit.add(LIT, mk.cylinder(0.105, w - 0.25, 7), place((x + 0.05, ly, lz), rot_y_deg=90.0, rot_x_deg=rng.uniform(0.0, 50.0)), MAT,
+                    (0.62, 0.46, 0.30) if (row + col) % 3 else (0.50, 0.36, 0.24), smooth=False)
+    kit.add(LIT, mk.box(w - 0.3, d - 0.2, 0.08, 0.04), place((x + 0.05, y, z + 0.12 + 7 * 0.21 + 0.02)), MAT, SNOW, smooth=False)
+    # Chopping block with an axe, in front of the shed.
+    bx, by = x - w * 0.5 - 0.9, y - 0.4
+    bz = ground_height(bx, by)
+    kit.add(LIT, mk.cylinder(0.24, 0.42, 9), place((bx, by, bz + 0.21)), MAT, (0.42, 0.30, 0.20), smooth=False)
+    kit.add(LIT, mk.cylinder(0.22, 0.05, 9), place((bx, by, bz + 0.44)), MAT, SNOW, smooth=False)
+    kit.add(LIT, mk.tube([(bx + 0.05, by, bz + 0.45), (bx + 0.10, by - 0.15, bz + 1.05)], 0.02, 5), IDENTITY, MAT, (0.55, 0.40, 0.22), smooth=False)
+    kit.add(LIT, mk.box(0.16, 0.025, 0.10, 0.004), place((bx + 0.04, by + 0.02, bz + 0.47), rot_z_deg=-70.0), MAT, (0.30, 0.30, 0.32), smooth=False)
+    _shadow_of(kit, _box_points(x, y, z, w, d, front_h))
+    _shadow_of(kit, _box_points(bx, by, bz, 0.48, 0.48, 0.44))
+
+
+def _sled(kit: Kit) -> None:
+    x, y = L.EXTERIOR["sled"]
+    z = ground_height(x, y)
+    turn = 28.0
+    frame = place((x, y, z), rot_z_deg=turn)
+    for sx in (-1.0, 1.0):
+        runner = [(-0.50, sx * 0.17, 0.02), (0.40, sx * 0.17, 0.02), (0.52, sx * 0.17, 0.12), (0.46, sx * 0.17, 0.20)]
+        kit.add(LIT, mk.tube(runner, 0.012, 5), frame, MAT, (0.62, 0.12, 0.10), smooth=False)
+        for px in (-0.35, 0.0, 0.32):
+            kit.add(LIT, mk.box(0.03, 0.03, 0.16, 0.004), frame @ place((px, sx * 0.17, 0.10)), MAT, BOARDS, smooth=False)
+    for i in range(5):
+        kit.add(LIT, mk.box(0.12, 0.42, 0.025, 0.004), frame @ place((-0.40 + 0.19 * i, 0.0, 0.19)), MAT, (0.58, 0.40, 0.24), smooth=False)
+    kit.add(LIT, mk.box(0.80, 0.36, 0.03, 0.012), frame @ place((-0.02, 0.0, 0.215)), MAT, SNOW, smooth=False)
+    pts = [frame @ Vector(p) for p in _box_points(0.0, 0.0, 0.0, 1.05, 0.40, 0.23)]
+    _shadow_of(kit, pts)
+
+
+def _lamp_post(kit: Kit) -> None:
+    """A street lamp by the gate: an iron post, a lantern with glowing panes and a pool of warm light on the snow."""
+    e = L.EXTERIOR
+    x, y = e["lamp_post"]
+    h = e["lamp_post_height"]
+    z = ground_height(x, y)
+    iron = (0.06, 0.06, 0.07)
+    kit.add(LIT, mk.cylinder(0.09, 0.30, 8), place((x, y, z + 0.15)), MAT, iron, smooth=False)
+    kit.add(LIT, mk.tube([(x, y, z + 0.2), (x, y, z + h - 0.35)], 0.045, 7), IDENTITY, MAT, iron, smooth=False)
+    kit.add(LIT, mk.cylinder(0.13, 0.05, 8, radius_top=0.09), place((x, y, z + h - 0.33)), MAT, iron, smooth=False)
+    kit.add(GLOW, mk.cylinder(0.12, 0.30, 6, radius_top=0.15), place((x, y, z + h - 0.15)), MAT_GLOW, LAMP_LIGHT, smooth=False)
+    kit.add(LIT, mk.cylinder(0.19, 0.10, 6, radius_top=0.02), place((x, y, z + h + 0.05)), MAT, iron, smooth=False)
+    kit.add(LIT, mk.cylinder(0.15, 0.05, 6, radius_top=0.02), place((x, y, z + h + 0.115)), MAT, SNOW, smooth=False)
+    _light_pool(kit, x, y, 4.2, LAMP_LIGHT, 0.55)
+    _shadow_line(kit, (x, y, z), (x, y, z + h), 0.09)
+
+
+def _light_pool(kit: Kit, x: float, y: float, radius: float, color: Color, strength: float, squash: float = 1.0, angle: float = 0.0) -> None:
+    """Soft light on the snow: a disc whose colour falls from `color * strength` in the middle to black (added)."""
+    bm = bmesh.new()
+    bm.loops.layers.uv.new(mk.UV_NAME)
+    segments, rings = 20, 5
+    centre = bm.verts.new((x, y, ground_height(x, y) + 0.02))
+    ca, sa = math.cos(angle), math.sin(angle)
+    grid = []
+    for k in range(1, rings + 1):
+        rr = radius * k / rings
+        row = []
+        for i in range(segments):
+            a = 2.0 * math.pi * i / segments
+            px, py = rr * math.cos(a), rr * math.sin(a) * squash
+            gx, gy = x + px * ca - py * sa, y + px * sa + py * ca
+            row.append(bm.verts.new((gx, gy, ground_height(gx, gy) + 0.02)))
+        grid.append(row)
+    for i in range(segments):
+        bm.faces.new((centre, grid[0][i], grid[0][(i + 1) % segments]))
+    for a, b in zip(grid[:-1], grid[1:]):
+        for i in range(segments):
+            j = (i + 1) % segments
+            bm.faces.new((a[i], b[i], b[j], a[j]))
+    obj = kit.add(ADD, bm, IDENTITY, MAT_ADD, color, smooth=False)
+    mesh = obj.data
+    data = mesh.color_attributes[mk.COLOR_NAME].data
+    base = mk.linear_color(color)
+    for loop in mesh.loops:
+        co = mesh.vertices[loop.vertex_index].co
+        dx, dy = co.x - x, co.y - y
+        rx, ry = dx * ca + dy * sa, (-dx * sa + dy * ca) / squash
+        t = min(math.hypot(rx, ry) / radius, 1.0)
+        fall = strength * (1.0 - t) ** 2.2
+        data[loop.index].color = (base[0] * fall, base[1] * fall, base[2] * fall, 1.0)
+
+
+# ----------------------------------------------------------------------------------------------
+# Trees
+# ----------------------------------------------------------------------------------------------
+
+def _pine(kit: Kit, rng: random.Random, x: float, y: float, height: float) -> None:
+    """A snow-laden pine: a trunk and three tiers of cones, the upper part of each tier white."""
+    z = ground_height(x, y) - 0.2
+    kit.add(LIT, mk.cylinder(0.05 * height ** 0.6, height * 0.25, 5), place((x, y, z + height * 0.125)), MAT, BARK, smooth=False)
+    tiers = 3
+    for i in range(tiers):
+        base = height * (0.16 + 0.25 * i)
+        top = height * (0.55 + 0.22 * i) if i < tiers - 1 else height
+        radius = height * (0.30 - 0.07 * i) * rng.uniform(0.9, 1.1)
+        sides = 7
+        turn = rng.uniform(0.0, 60.0)
+        kit.add(LIT, mk.lathe([(radius, 0.0), (0.0, top - base)], sides, cap_start=True), place((x, y, z + base), rot_z_deg=turn), MAT, PINE, smooth=False)
+        cap = 0.45
+        kit.add(LIT, mk.lathe([(radius * (1.0 - cap) + 0.02, 0.0), (0.0, (top - base) * (1.0 - cap) + 0.05)], sides),
+                place((x, y, z + base + (top - base) * cap - 0.01), rot_z_deg=turn), MAT, SNOW, smooth=False)
+
+
+def _bare_tree(kit: Kit, rng: random.Random, x: float, y: float, height: float, shadows: bool) -> None:
+    """A leafless tree: a trunk splitting into branches, a little snow on the thick ones."""
+    z = ground_height(x, y)
+    segments: List[Tuple[Vector, Vector, float]] = []
+
+    def grow(start: Vector, direction: Vector, length: float, radius: float, depth: int) -> None:
+        end = start + direction * length
+        segments.append((start, end, radius))
+        if depth == 0:
+            return
+        count = 2 if depth > 1 else rng.choice((2, 3))
+        for k in range(count):
+            spin = rng.uniform(0.0, 2.0 * math.pi) + k * 2.0 * math.pi / count
+            tilt = math.radians(rng.uniform(24.0, 44.0))
+            axis = direction.orthogonal().normalized()
+            new = Matrix.Rotation(spin, 3, direction) @ (Matrix.Rotation(tilt, 3, axis) @ direction)
+            new = (new + Vector((0.0, 0.0, 0.25))).normalized()
+            grow(end, new, length * rng.uniform(0.62, 0.74), radius * 0.62, depth - 1)
+
+    grow(Vector((x, y, z - 0.1)), Vector((rng.uniform(-0.05, 0.05), rng.uniform(-0.05, 0.05), 1.0)).normalized(), height * 0.38, height * 0.024, 4)
+    for start, end, radius in segments:
+        kit.add(LIT, mk.tube([start[:], end[:]], radius, 5), IDENTITY, MAT, BARK, smooth=False)
+        if radius > 0.03 and (end - start).normalized().z < 0.85:
+            kit.add(LIT, mk.tube([(start + Vector((0.0, 0.0, radius * 0.9)))[:], (end + Vector((0.0, 0.0, radius * 0.9)))[:]], radius * 0.55, 4), IDENTITY,
+                    MAT, SNOW, smooth=False)
+        if shadows:
+            _shadow_line(kit, start[:], end[:], radius * 2.0)
+
+
+def _forest(kit: Kit, rng: random.Random) -> None:
+    """Pines on the hills round the clearing, never in the field between the window and the cottage or in front of the
+    village; a few bare trees close by."""
+    e = L.EXTERIOR
+    cx, cy = e["cottage"]
+    vx, vy = e["village"]
+    placed = 0
+    tries = 0
+    while placed < 300 and tries < 6000:
+        tries += 1
+        r = rng.uniform(26.0, 128.0)
+        a = rng.uniform(0.0, 2.0 * math.pi)
+        x, y = r * math.cos(a), r * math.sin(a)
+        if abs(y - e["lane_y"]) < 7.0:
+            continue
+        if math.hypot(x - cx, y - cy) < 13.0:
+            continue
+        if -0.15 < a < 0.75 and r < 52.0:                       # the field in front of the window
+            continue
+        if -40.0 < x < 30.0 and -112.0 < y < -20.0:             # the field and the village south of the door
+            continue
+        if math.hypot(x - vx, y - vy) < 34.0:
+            continue
+        _pine(kit, rng, x, y, rng.uniform(6.0, 13.5) * (1.0 + 0.3 * _smooth(80.0, 128.0, r)))
+        placed += 1
+    # A pine row behind the cottage and on both sides of the village's hill (they frame the views).
+    for i in range(9):
+        _pine(kit, rng, cx + 14.0 + rng.uniform(-2.0, 3.0), cy - 14.0 + 3.6 * i, rng.uniform(8.0, 12.0))
+    for side in (-1.0, 1.0):
+        for i in range(7):
+            _pine(kit, rng, vx + side * (36.0 + rng.uniform(0.0, 9.0)), vy + 18.0 - 5.0 * i, rng.uniform(7.0, 11.0))
+    _bare_tree(kit, rng, 10.6, 8.4, 6.2, True)
+    _bare_tree(kit, rng, 4.6, -19.6, 7.0, False)
+    _bare_tree(kit, rng, -6.4, -8.4, 6.6, True)
+    _bare_tree(kit, rng, 12.5, -3.0, 5.4, False)
+
+
+# ----------------------------------------------------------------------------------------------
+# Houses
+# ----------------------------------------------------------------------------------------------
+
+def _house(kit: Kit, rng: random.Random, x: float, y: float, w: float, d: float, wall_h: float, facing: float, wall: Color,
+           windows: int, chimney: bool, lit_share: float = 0.8) -> Tuple[float, float, float]:
+    """A house with a gable roof under snow; `facing` turns its front (local -y) towards the viewer. Lit windows on
+    the front. Returns the chimney's top (or the roof's ridge middle)."""
+    z = min(ground_height(x + dx, y + dy) for dx in (-w * 0.5, w * 0.5) for dy in (-d * 0.5, d * 0.5)) - 0.3
+    frame = place((x, y, z), rot_z_deg=facing)
+    kit.add(LIT, mk.box(w, d, wall_h + 0.3, 0.02), frame @ place((0.0, 0.0, (wall_h + 0.3) * 0.5)), MAT, wall, smooth=False)
+    roof_h = d * 0.42
+    gable = mk.prism([(-d * 0.5, 0.0), (d * 0.5, 0.0), (0.0, roof_h)], w)       # the ridge runs along the house's width (x)
+    kit.add(LIT, gable, frame @ place((0.0, 0.0, wall_h + 0.3)), MAT, wall, smooth=False)
+    slope = math.atan2(roof_h, d * 0.5)
+    slab = math.hypot(d * 0.5, roof_h) + 0.35
+    for side in (-1.0, 1.0):
+        mid_y = side * d * 0.25
+        kit.add(LIT, mk.box(w + 0.5, slab, 0.18, 0.06),
+                frame @ place((0.0, mid_y + side * 0.06, wall_h + 0.3 + roof_h * 0.5 + 0.08), rot_x_deg=-side * math.degrees(slope)), MAT, SNOW, smooth=False)
+    top = frame @ Vector((0.0, 0.0, wall_h + 0.3 + roof_h))
+    if chimney:
+        cx = w * 0.28
+        kit.add(LIT, mk.box(0.55, 0.55, roof_h + 0.9, 0.02), frame @ place((cx, d * 0.12, wall_h + 0.3 + (roof_h + 0.9) * 0.5)), MAT, STONE, smooth=False)
+        kit.add(LIT, mk.box(0.62, 0.62, 0.10, 0.03), frame @ place((cx, d * 0.12, wall_h + 0.3 + roof_h + 0.95)), MAT, SNOW, smooth=False)
+        top = frame @ Vector((cx, d * 0.12, wall_h + 0.3 + roof_h + 1.0))
+    for i in range(windows):
+        wx = -w * 0.5 + w * (i + 0.5) / windows
+        lit = rng.random() < lit_share
+        color = WINDOW_LIGHT if lit else (0.05, 0.06, 0.09)
+        glass = mk.box(0.75, 0.04, 0.95, 0.0)
+        kit.add(GLOW if lit else LIT, glass, frame @ place((wx, -d * 0.5 - 0.01, wall_h * 0.55 + 0.3)), MAT_GLOW if lit else MAT, color, smooth=False)
+        for sx in (-1.0, 1.0):
+            kit.add(LIT, mk.box(0.06, 0.05, 1.05, 0.0), frame @ place((wx + sx * 0.40, -d * 0.5 - 0.02, wall_h * 0.55 + 0.3)), MAT, WALL_WHITE, smooth=False)
+        kit.add(LIT, mk.box(0.85, 0.08, 0.06, 0.0), frame @ place((wx, -d * 0.5 - 0.04, wall_h * 0.55 + 0.3 - 0.50)), MAT, SNOW, smooth=False)
+        if lit:
+            # The window's light falls on the snow in front of the house.
+            spot = frame @ Vector((wx, -d * 0.5 - 1.6, 0.0))
+            _light_pool(kit, spot.x, spot.y, 1.7, WINDOW_LIGHT, 0.20, 0.55, math.radians(facing))
+    return top[:]
+
+
+def _cottage(kit: Kit, rng: random.Random) -> Dict[str, Any]:
+    """The neighbours' cottage across the field, its front with three lit windows towards the clubhouse."""
+    x, y = L.EXTERIOR["cottage"]
+    facing = math.degrees(math.atan2(-x, y))                  # local -y (the front) towards the clubhouse
+    chimney = _house(kit, rng, x, y, 7.0, 5.5, 2.8, facing, WALL_RED, 3, True, 1.0)
+    # A lamp over the door: a small glow.
+    front = place((x, y, 0.0), rot_z_deg=facing) @ Vector((2.6, -2.9, 0.0))
+    kit.add(GLOW, mk.cylinder(0.10, 0.18, 6), place((front.x, front.y, ground_height(front.x, front.y) + 2.25)), MAT_GLOW, LAMP_LIGHT, smooth=False)
+    _light_pool(kit, front.x, front.y, 2.6, LAMP_LIGHT, 0.30)
+    return {"chimney": chimney}
+
+
+def _village(kit: Kit, rng: random.Random) -> List[List[float]]:
+    """A few houses and a church on the hill south of the door, their lit windows towards the clubhouse."""
+    vx, vy = L.EXTERIOR["village"]
+    chimneys: List[List[float]] = []
+    spots = [(-22.0, 6.0), (-13.0, -2.0), (-4.0, 4.0), (5.0, -1.0), (14.0, 5.0), (22.0, -3.0), (-17.0, -12.0), (10.0, -11.0), (-1.0, -14.0)]
+    walls = [WALL_OCHRE, WALL_WHITE, WALL_RED, WALL_WHITE, WALL_OCHRE, WALL_RED, WALL_WHITE, WALL_OCHRE, WALL_RED]
+    for (dx, dy), wall in zip(spots, walls):
+        x, y = vx + dx, vy + dy
+        facing = math.degrees(math.atan2(-x, y)) + rng.uniform(-14.0, 14.0)
+        top = _house(kit, rng, x, y, rng.uniform(5.0, 7.5), rng.uniform(4.5, 6.0), rng.uniform(2.6, 3.4), facing, wall, rng.choice((2, 3)), True, 0.7)
+        chimneys.append(list(top))
+    # The church: a nave, a tower with a spire and a lit round window.
+    cx, cy = vx + 3.0, vy - 6.0
+    z = ground_height(cx, cy) - 0.3
+    kit.add(LIT, mk.box(6.0, 13.0, 6.0, 0.02), place((cx, cy - 4.0, z + 3.0)), MAT, WALL_WHITE, smooth=False)
+    nave_roof = mk.prism([(-3.0, 0.0), (3.0, 0.0), (0.0, 3.2)], 13.4)
+    kit.add(LIT, nave_roof, place((cx, cy - 4.0, z + 6.0), rot_z_deg=90.0), MAT, SNOW, smooth=False)      # ridge along the nave (y)
+    kit.add(LIT, mk.box(3.4, 3.4, 13.0, 0.02), place((cx, cy + 3.6, z + 6.5)), MAT, WALL_WHITE, smooth=False)
+    kit.add(LIT, mk.cylinder(2.4, 6.5, 8, radius_top=0.05), place((cx, cy + 3.6, z + 16.25), rot_z_deg=22.5), MAT, (0.16, 0.22, 0.20), smooth=False)
+    kit.add(LIT, mk.cylinder(2.3, 2.2, 8, radius_top=1.3), place((cx, cy + 3.6, z + 14.0), rot_z_deg=22.5), MAT, SNOW, smooth=False)
+    kit.add(GLOW, mk.cylinder(0.65, 0.05, 12), place((cx, cy + 5.32, z + 10.0), rot_x_deg=90.0), MAT_GLOW, (1.0, 0.86, 0.55), smooth=False)
+    # Two lit windows on the nave's north end, one each side of the tower.
+    for sx in (-1.0, 1.0):
+        kit.add(GLOW, mk.box(0.6, 0.05, 1.6, 0.0), place((cx + sx * 2.35, cy + 2.52, z + 3.2)), MAT_GLOW, WINDOW_LIGHT, smooth=False)
+    return chimneys
+
+
+def _lane(kit: Kit, rng: random.Random) -> None:
+    """The lane past the gate with two ruts, the trodden path from the porch to the gate, and footprints on it."""
+    e = L.EXTERIOR
+    ly = e["lane_y"]
+    xs = [-150.0 + 6.0 * i for i in range(51)]
+    _strip(kit, LIT, [(x, ly) for x in xs], 4.2, 0.004, (SNOW[0] * 0.90, SNOW[1] * 0.90, SNOW[2] * 0.92))
+    for side in (-1.0, 1.0):
+        _strip(kit, LIT, [(x, ly + side * 0.75) for x in xs], 0.36, 0.008, (SNOW[0] * 0.66, SNOW[1] * 0.68, SNOW[2] * 0.74))
+    gx = e["gate"][0]
+    porch_end = -L.HALF_Y - L.DOOR["reveal"] - L.DOOR["porch"][1]
+    path = [(gx + 0.15 * math.sin(i * 0.9), porch_end - 0.05 - (ly + 2.0 - porch_end + 0.05) * -i / 10.0) for i in range(11)]
+    _strip(kit, LIT, path, 0.95, 0.005, (SNOW[0] * 0.92, SNOW[1] * 0.92, SNOW[2] * 0.94))
+    y = porch_end - 0.45
+    step = 0
+    while y > ly + 2.2:
+        side = 1.0 if step % 2 else -1.0
+        x = gx + 0.15 * math.sin((porch_end - y) * 0.9) + side * 0.11
+        _flat(kit, LIT, _ellipse(x, y, 0.055, 0.13, rng.uniform(-0.15, 0.15), 8), 0.009, (SNOW[0] * 0.70, SNOW[1] * 0.72, SNOW[2] * 0.80))
+        y -= 0.62
+        step += 1
+
+
+def _drifts(kit: Kit, rng: random.Random) -> None:
+    """Low drifts of snow along the fence and by the shed (flattened balls, half under the ground)."""
+    e = L.EXTERIOR
+    spots = [(e["fence_x"] - 0.4, y) for y in (-8.0, -3.5, 2.0, 7.5)] + [(x, e["fence_y"] + 0.4) for x in (5.0, -6.0)]
+    spots += [(e["woodshed"][0] + 1.2, e["woodshed"][1] + 1.9), (2.5, 6.5), (-4.5, -6.0)]
+    for x, y in spots:
+        bm = _icosphere(1.0, 2)
+        bmesh.ops.scale(bm, vec=Vector((rng.uniform(1.0, 2.2), rng.uniform(0.7, 1.2), rng.uniform(0.22, 0.38))), verts=bm.verts)
+        kit.add(LIT, bm, place((x, y, ground_height(x, y) - 0.05), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
+
+
+def build_exterior(kit: Kit) -> Dict[str, Any]:
+    """Build the world outside. Returns what the game needs for it (chimney tops for smoke, in Godot terms)."""
+    rng = random.Random(1409)
+    _check_flat_yard()
+    _ground(kit, rng)
+    _lane(kit, rng)
+    _fence(kit, rng)
+    _snowman(kit)
+    _woodshed(kit, rng)
+    _sled(kit)
+    _lamp_post(kit)
+    _drifts(kit, rng)
+    cottage = _cottage(kit, rng)
+    chimneys = _village(kit, rng)
+    _forest(kit, rng)
+    return {"chimneys": [L.to_godot(cottage["chimney"])] + [L.to_godot(c) for c in chimneys[:4]]}
+
+
+def shade_exterior(obj, moonlit: bool) -> None:
+    """Multiplies every face's colour (its albedo) by the light it gets: the sky from above and, unless `moonlit` is
+    False (the shadows), the moon from its direction."""
+    to_moon = -_moon()
+    sky = SKY_LIGHT
+    moon = MOON_COLOR
+    mesh = obj.data
+    data = mesh.color_attributes[mk.COLOR_NAME].data
+    for poly in mesh.polygons:
+        n = poly.normal
+        up = 0.62 + 0.38 * n.z
+        direct = max(n.dot(to_moon), 0.0) * MOON_STRENGTH if moonlit else 0.0
+        if not moonlit:
+            up = 1.0          # a shadow lies flat on the snow
+        light = [sky[c] * up + moon[c] * direct for c in range(3)]
+        for loop_index in poly.loop_indices:
+            col = data[loop_index].color
+            data[loop_index].color = (col[0] * light[0], col[1] * light[1], col[2] * light[2], 1.0)

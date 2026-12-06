@@ -1,0 +1,51 @@
+{
+  "art": "res://assets/records/record_art.png",
+  "artist": "Kevin MacLeod",
+  "source": "incompetech.com",
+  "license": "Licensed under Creative Commons: By Attribution 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "records": [
+    {
+      "title": "Večer u kamen",
+      "subtitle": "Klidné melodie na dlouhé večery",
+      "catalog": "KL-001",
+      "sleeve": [0.52, 0.20, 0.12],
+      "label": [0.86, 0.80, 0.66],
+      "ink": [0.30, 0.10, 0.06],
+      "crackle": 0.22,
+      "dusty": false,
+      "sides": [
+        {"track": "A Night in Venice", "file": "res://assets/music/night_in_venice.mp3"},
+        {"track": "Crinoline Dreams", "file": "res://assets/music/crinoline_dreams.mp3"}
+      ]
+    },
+    {
+      "title": "Rokenrol na ledě",
+      "subtitle": "Tancovačka pro mrazivé dny",
+      "catalog": "KL-002",
+      "sleeve": [0.14, 0.40, 0.46],
+      "label": [0.92, 0.72, 0.20],
+      "ink": [0.10, 0.20, 0.24],
+      "crackle": 0.22,
+      "dusty": false,
+      "sides": [
+        {"track": "Malt Shop Bop", "file": "res://assets/music/malt_shop_bop.mp3"},
+        {"track": "Surf Shimmy", "file": "res://assets/music/surf_shimmy.mp3"}
+      ]
+    },
+    {
+      "title": "NEPOUŠTĚT!",
+      "subtitle": "Strašidelné kousky",
+      "catalog": "KL-013",
+      "sleeve": [0.16, 0.15, 0.17],
+      "label": [0.62, 0.12, 0.12],
+      "ink": [0.95, 0.90, 0.80],
+      "crackle": 0.55,
+      "dusty": true,
+      "sides": [
+        {"track": "Graveyard Shift", "file": "res://assets/music/graveyard_shift.mp3"},
+        {"track": "Spy Glass", "file": "res://assets/music/spy_glass.mp3"}
+      ]
+    }
+  ]
+}

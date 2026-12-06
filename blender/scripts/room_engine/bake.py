@@ -1,11 +1,15 @@
 """Blender materials for the room, lightmap UVs and the Cycles light bake.
 
-Three lightmaps share one UV layout (`Lightmap`, second UV channel):
-    base  every light that never changes: fairy lights, neon, screens, floor lamp, moonlight (direct + bounced)
-    key   only the *bounced* light of the pendant lamp; its direct light is real-time in Godot
-    fire  the stove fire, direct + bounced; Godot scales it with the flicker
+Six lightmaps share one UV layout (`Lightmap`, second UV channel), one per light the game switches on its own:
+    base   what never goes out: moonlight and the screens (direct + bounced)
+    fairy  the fairy lights (direct + bounced)
+    floor  the floor lamp: its bulb and its glowing shade (direct + bounced)
+    neon   the neon sign (direct + bounced)
+    key    only the *bounced* light of the pendant lamp; its direct light is real-time in Godot
+    fire   the stove fire, direct + bounced; Godot scales it with the flicker
 
-All hold diffuse lighting without surface colour, so Godot multiplies them by the albedo.
+All hold diffuse lighting without surface colour, so Godot multiplies them by the albedo. Light adds up, so
+the sum of base, fairy, floor and neon is what one "base" lightmap held before the lights could be switched.
 """
 
 import math
@@ -36,19 +40,36 @@ LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
     "M_Paint": (1.0, 1.0, 1.0),
     "M_Gloss": (1.0, 1.0, 1.0),
     "M_Iron": (1.0, 1.0, 1.0),
+    "M_Glass": (0.30, 0.27, 0.26),      # the turntable's lid (a prop: never baked)
 }
-# Unlit materials: emission strength while baking (0 = does not light the room).
+# Unlit materials: emission strength while baking (0 = does not light the room). Each lightmap pass switches on
+# only its own emitters (`PASSES`).
 EMIT_MATERIALS: Dict[str, float] = {
     "M_EmitNeon": 34.0,
     "M_Screen": 5.0,
     "M_ScreenLive": 5.0,          # the arcade's live screen; the PC's is hidden while baking (it starts off)
     "M_EmitKey": 0.0,
     "M_EmitBulb": 0.0,
+    "M_EmitFairy": 0.0,           # the fairy bulbs: the fairy pass lights the room with point lights instead
     "M_EmitShade": 3.0,
     "M_EmitFire": 0.0,
     "M_Backdrop": 0.0,
     "M_Wire": 0.0,
+    "M_Exterior": 0.0,
+    "M_ExteriorGlow": 0.0,
+    "M_ExteriorAdd": 0.0,
 }
+# The lightmap passes: the lights (`make_lights` groups) and emitters on in each, the bake's filter and how hard
+# the result is denoised. The emissive meshes are shown only in passes with an emitter on.
+PASSES: List[Dict[str, Any]] = [
+    {"name": "base", "lights": ["moon"], "emit": ["M_Screen", "M_ScreenLive"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 2},
+    {"name": "fairy", "lights": ["fairy"], "emit": [], "filter": {"DIRECT", "INDIRECT"}, "denoise": 2},
+    {"name": "floor", "lights": ["floor"], "emit": ["M_EmitShade"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
+    {"name": "neon", "lights": [], "emit": ["M_EmitNeon"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
+    {"name": "key", "lights": ["key"], "emit": [], "filter": {"INDIRECT"}, "denoise": 4},
+    {"name": "fire", "lights": ["fire"], "emit": [], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
+]
+LIGHTMAP_KINDS = [p["name"] for p in PASSES]
 SCREEN_COLOR = L.SCREEN_BLUE
 
 
@@ -161,34 +182,44 @@ def _light(name: str, kind: str, location: Sequence[float], color: Sequence[floa
 
 
 def make_lights(info: Dict[str, Any]) -> Dict[str, List[bpy.types.Object]]:
-    """Cycles lights for the bake: fairy bulbs, floor lamp and moonlight (base), pendant lamp (key), stove (fire)."""
+    """Cycles lights for the bake, by the pass that uses them: moonlight, fairy bulbs, the floor lamp's bulb, the
+    pendant lamp (key) and the stove (fire)."""
     collection = bpy.data.collections.new("BakeLights")
     bpy.context.scene.collection.children.link(collection)
-    base: List[bpy.types.Object] = []
+    fairy: List[bpy.types.Object] = []
     for index, bulb in enumerate(info["bulbs"]):
         if index % L.FAIRY_BAKE_EVERY:
             continue
         light = _light("Fairy_%03d" % index, "POINT", (bulb.x, bulb.y, bulb.z - 0.024), L.WARM_BULB, L.FAIRY_BAKE_POWER_W * L.FAIRY_BAKE_EVERY, collection)
         light.data.shadow_soft_size = 0.02
-        base.append(light)
+        fairy.append(light)
     lamp = L.FLOOR_LAMP
     bulb = _light("FloorLamp", "POINT", (lamp["position"][0], lamp["position"][1], lamp["height"] - 0.14), L.WARM_BULB,
                   lamp["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
     bulb.data.shadow_soft_size = 0.03
-    base.append(bulb)
     # Moonlight through the window: a sun lamp, so the strength is already in W/m2.
     moon = _light("Moon", "SUN", (L.HALF_X + 3.0, L.WINDOW["center_y"], 3.0), L.MOON, L.MOON_LIGHT["strength"], collection)
     moon.data.angle = math.radians(3.0)
     moon.rotation_mode = "QUATERNION"
     moon.rotation_quaternion = Vector(L.MOON_LIGHT["direction"]).normalized().to_track_quat("-Z", "Y")
-    base.append(moon)
     fire = _light("Fire_Stove", "POINT", L.FIRE_LIGHT["position"], L.FIRE_LIGHT["color"], L.FIRE_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
     fire.data.shadow_soft_size = 0.07
     key = _light("Key_Pendant", "SPOT", L.KEY_LIGHT["position"], L.KEY_LIGHT["color"], L.KEY_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
     key.data.spot_size = math.radians(2.0 * L.KEY_LIGHT["angle_deg"])
     key.data.spot_blend = 0.35
     key.data.shadow_soft_size = 0.05
-    return {"base": base, "key": [key], "fire": [fire]}
+    return {"moon": [moon], "fairy": fairy, "floor": [bulb], "key": [key], "fire": [fire]}
+
+
+def set_emission(on: Sequence[str]) -> None:
+    """Every emissive material glows with its bake strength if it is in `on`, else not at all."""
+    for name, strength in EMIT_MATERIALS.items():
+        mat = bpy.data.materials.get(name)
+        if mat is None:
+            continue
+        for node in mat.node_tree.nodes:
+            if node.type == "EMISSION":
+                node.inputs["Strength"].default_value = strength if name in on else 0.0
 
 
 def setup_cycles(samples: int) -> None:
@@ -272,28 +303,20 @@ def _bake_pass(name: str, objects: Sequence[bpy.types.Object], size: int, passes
 
 def bake_lightmaps(objects: Sequence[bpy.types.Object], hidden: Sequence[bpy.types.Object], emissive: Sequence[bpy.types.Object],
                    lights: Dict[str, List[bpy.types.Object]], size: int, samples: int, paths: Dict[str, str]) -> Dict[str, Any]:
-    """Bake the three lightmaps; `paths` maps "base", "key" and "fire" to EXR files."""
+    """Bake one lightmap per entry of `PASSES`; `paths` maps each pass's name to its EXR file."""
     setup_cycles(samples)
     for obj in hidden:
         obj.hide_render = True
-
-    def only(active: str) -> None:
+    stats: Dict[str, Any] = {}
+    for spec in PASSES:
         for kind, group in lights.items():
             for light in group:
-                light.hide_render = kind != active
-
-    stats: Dict[str, Any] = {}
-    # Base: every fixed light and the emissive meshes, direct and bounced.
-    only("base")
-    stats["base"] = _bake_pass("LM_Base", objects, size, {"DIRECT", "INDIRECT"}, paths["base"], 2)
-    for obj in emissive:
-        obj.hide_render = True
-    # Key: only what the pendant lamp bounces around the room.
-    only("key")
-    stats["key"] = _bake_pass("LM_Key", objects, size, {"INDIRECT"}, paths["key"], 4)
-    # Fire: the stove on its own, so Godot can flicker it and put it out.
-    only("fire")
-    stats["fire"] = _bake_pass("LM_Fire", objects, size, {"DIRECT", "INDIRECT"}, paths["fire"], 3)
+                light.hide_render = kind not in spec["lights"]
+        set_emission(spec["emit"])
+        for obj in emissive:
+            obj.hide_render = not spec["emit"]
+        stats[spec["name"]] = _bake_pass("LM_" + spec["name"].title(), objects, size, spec["filter"], paths[spec["name"]], spec["denoise"])
+    set_emission(list(EMIT_MATERIALS))
     for obj in list(hidden) + list(emissive):
         obj.hide_render = False
     return stats

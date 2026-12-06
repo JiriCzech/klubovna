@@ -7,7 +7,8 @@ Groups (one exported object each):
     Emissive   neon tubes, the arcade marquee, lamp bulbs and shades, fire, cord   (unlit)
     ScreenArcade, ScreenPc   the live screens of the arcade and the PC: the game draws on them (unlit; only the arcade lights the bake)
     Fairy      fairy light wire and bulbs                                 (unlit, hidden while baking)
-    Backdrop   the night outside the window and the door, snow outside    (unlit, hidden while baking)
+    Backdrop   snow blown onto the porch floor                            (unlit, hidden while baking)
+    Exterior*  the world outside the window and the door: see `exterior.py` (unlit, hidden while baking)
     Prop_*     loose things the game moves: see `props.py`                (not lightmapped, hidden while baking)
 
 Wall-mounted things are built in a local frame that stands against the north wall: X to the right,
@@ -192,13 +193,7 @@ def build_porch(kit: Kit, frame: Matrix) -> None:
     _board(kit, rng, (pw, 0.10, 0.12), frame @ place((0.0, y1 - 0.05, ph - 0.06)), L.WOOD_TINT_BEAM, 0.008)
     for sx in (-1.0, 1.0):
         _board(kit, rng, (0.10, 0.10, ph - 0.12), frame @ place((sx * (pw * 0.5 - 0.05), y1 - 0.05, (ph - 0.12) * 0.5)), L.WOOD_TINT_BEAM, 0.008)
-    # Snow up to the night picture.
-    far = door["reveal"] + door["outside"]
-    snow = [(-3.5, y1, -0.005), (3.5, y1, -0.005), (3.5, far, -0.005), (-3.5, far, -0.005)]
-    kit.add("Backdrop", mk.quad(snow, [(u0, vb), (u1, vb), (u1, vt), (u0, vt)]), frame, "M_Backdrop", smooth=False)
-    bw, bh = 6.4, 3.2
-    night = [(-bw * 0.5, far, -0.5), (bw * 0.5, far, -0.5), (bw * 0.5, far, bh - 0.5), (-bw * 0.5, far, bh - 0.5)]
-    kit.add("Backdrop", atlas_quad("night", night), frame, "M_Backdrop", smooth=False)
+    # Beyond the porch: the world outside (`exterior.py`).
 
 
 def build_window(kit: Kit) -> None:
@@ -226,10 +221,7 @@ def build_window(kit: Kit) -> None:
     kit.paint("Shell", mk.box(0.03, 0.03, height - 0.09, 0.003), base @ place((0.0, y, mid)), cream)
     for fraction in (1.0 / 3.0, 2.0 / 3.0):
         kit.paint("Shell", mk.box(w - 0.09, 0.03, 0.03, 0.003), base @ place((0.0, y, sill + height * fraction)), cream)
-    # The night outside: far enough for parallax when the player moves.
-    bw, bh = 6.4, 3.2
-    backdrop = [(-bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, -0.5), (bw * 0.5, reveal + 2.0, bh - 0.5), (-bw * 0.5, reveal + 2.0, bh - 0.5)]
-    kit.add("Backdrop", atlas_quad("night", backdrop), base, "M_Backdrop", smooth=False)
+    # Outside the window: the world of `exterior.py`.
 
     # Curtain rod on two brackets. The curtains themselves are loose props (`props.py`): the game draws them.
     rod_z = top + win["rod_rise"]
@@ -1073,7 +1065,8 @@ def build_floor_lamp(kit: Kit) -> None:
     kit.add("Emissive", inner, place((x, y, 0.0)), "M_EmitShade", (1.0, 0.90, 0.68))
     r = 0.035
     bulb = mk.lathe([(r * math.sin(math.pi * i / 6.0), -r * math.cos(math.pi * i / 6.0)) for i in range(7)], 12)
-    kit.add("Emissive", bulb, place((x, y, height - 0.14)), "M_EmitBulb", (1.0, 0.92, 0.74))
+    # The bulb lights the room with the shade (the "floor" lightmap): it shares the shade's material.
+    kit.add("Emissive", bulb, place((x, y, height - 0.14)), "M_EmitShade", (1.0, 0.92, 0.74))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1255,8 +1248,229 @@ def build_fairy_lights(kit: Kit) -> List[Vector]:
                 else:
                     bm.faces.new((ra[j], ra[k], rb[k], rb[j]))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    kit.add("Fairy", bm, IDENTITY, "M_EmitBulb", L.WARM_BULB)
+    kit.add("Fairy", bm, IDENTITY, "M_EmitFairy", L.WARM_BULB)
     return bulbs
+
+
+# ----------------------------------------------------------------------------------------------
+# Chest of drawers, turntable, speaker; sockets, cables and the light switch
+# ----------------------------------------------------------------------------------------------
+
+KOMODA_TINT: Color = (0.86, 0.64, 0.52)
+WALNUT: Color = (0.62, 0.46, 0.36)
+DECK: Color = (0.075, 0.075, 0.085)
+ALUMINIUM: Color = (0.62, 0.63, 0.66)
+PLASTIC_WHITE: Color = (0.86, 0.85, 0.80)
+CABLE_WHITE: Color = (0.80, 0.79, 0.75)
+CABLE_DARK: Color = (0.06, 0.055, 0.05)
+BRASS: Color = (0.50, 0.40, 0.20)
+
+
+def komoda_frame() -> Matrix:
+    """The chest's frame: x along the west wall (towards north), -y into the room, z up from the floor."""
+    return wall_matrix("west", L.KOMODA["center_y"])
+
+
+def turntable_frame() -> Matrix:
+    """The turntable's frame: the chest's axes, origin on the chest's top under the middle of the plinth."""
+    k, t = L.KOMODA, L.TURNTABLE
+    return komoda_frame() @ place((t["at"][0], t["at"][1], k["height"]))
+
+
+def plinth_top() -> float:
+    """Height of the turntable's deck above the chest's top."""
+    t = L.TURNTABLE
+    return t["feet"] + t["plinth"][2] + t["deck"]
+
+
+def tray_frame() -> Matrix:
+    tray = L.RECORD_TRAY
+    return komoda_frame() @ place((tray["at"][0], tray["at"][1], L.KOMODA["height"]))
+
+
+def socket_frame(socket: Dict[str, Any]) -> Matrix:
+    """A socket's frame on its wall: x along the wall, -y into the room, origin on the wall at the socket's middle."""
+    return wall_matrix(socket["wall"], socket["along"], socket["z"])
+
+
+def socket_floor_point(socket: Dict[str, Any]) -> Vector:
+    """Where the plug's cable meets the floor under the socket."""
+    return Vector(L.wall_point(socket["wall"], socket["along"], 0.004, 0.025))
+
+
+def build_komoda(kit: Kit) -> None:
+    """The chest's carcass: top, sides, bottom, back, the shelves between the drawers and four legs. The drawers
+    themselves are loose props (`props.py`)."""
+    k = L.KOMODA
+    rng = random.Random(1201)
+    frame = komoda_frame()
+    w, d, h, legs, gap = k["width"], k["depth"], k["height"], k["legs"], k["wall_gap"]
+    y_mid = -gap - d * 0.5
+    t = 0.02
+    inner_w = w - 2.0 * t
+    body_h = h - legs - 0.025
+    _board(kit, rng, (w + 0.02, d + 0.012, 0.025), frame @ place((0.0, y_mid - 0.006, h - 0.0125)), KOMODA_TINT, 0.005, group="Furniture")
+    for sx in (-1.0, 1.0):
+        _board(kit, rng, (t, d, body_h), frame @ place((sx * (w - t) * 0.5, y_mid, legs + body_h * 0.5)), KOMODA_TINT, 0.003, group="Furniture")
+    _board(kit, rng, (inner_w, d, t), frame @ place((0.0, y_mid, legs + t * 0.5)), KOMODA_TINT, 0.002, group="Furniture")
+    _board(kit, rng, (inner_w, 0.012, body_h), frame @ place((0.0, -gap - 0.006, legs + body_h * 0.5)), shade(KOMODA_TINT, 0.8), 0.002,
+           group="Furniture")
+    fronts = k["drawer_fronts"]
+    # Shelves between the drawers (each drawer runs on the one under it) and the rails that show between the fronts.
+    for upper, lower in zip(fronts, fronts[1:]):
+        z = (lower[1] + upper[0]) * 0.5
+        _board(kit, rng, (inner_w, d - 0.02, 0.012), frame @ place((0.0, y_mid + 0.01, z)), shade(KOMODA_TINT, 0.9), 0.002, group="Furniture")
+        _board(kit, rng, (inner_w, 0.02, upper[0] - lower[1] + 0.004), frame @ place((0.0, -gap - d + 0.01, z)), KOMODA_TINT, 0.002,
+               group="Furniture")
+    for sx in (-1.0, 1.0):
+        for y in (-gap - 0.05, -gap - d + 0.05):
+            kit.paint("Furniture", mk.cylinder(0.024, legs, 10, 0.003, radius_top=0.018), frame @ place((sx * (w * 0.5 - 0.05), y, legs * 0.5)),
+                      shade(WALNUT, 0.7), "M_Wood")
+
+
+def build_turntable_base(kit: Kit) -> None:
+    """The turntable's fixed parts: feet, walnut plinth, dark deck, the tonearm's pillar and rest, the cue lever's
+    base; the record tray and the speaker on the chest. Platter, arm, lid and buttons are props."""
+    t = L.TURNTABLE
+    rng = random.Random(1213)
+    frame = turntable_frame()
+    pw, pd, ph = t["plinth"]
+    top = plinth_top()
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            kit.paint("Furniture", mk.cylinder(0.02, t["feet"], 12, 0.002), frame @ place((sx * (pw * 0.5 - 0.04), sy * (pd * 0.5 - 0.04), t["feet"] * 0.5)),
+                      (0.05, 0.05, 0.05), "M_Paint")
+    _board(kit, rng, (pw, pd, ph), frame @ place((0.0, 0.0, t["feet"] + ph * 0.5)), WALNUT, 0.007, group="Furniture")
+    kit.paint("Furniture", mk.box(pw - 0.02, pd - 0.02, t["deck"] + 0.002, 0.001), frame @ place((0.0, 0.0, top - t["deck"] * 0.5)), DECK, "M_Gloss")
+    # Platter well: a dark ring where the platter sits.
+    cx, cy = t["platter_center"]
+    kit.paint("Detail", mk.cylinder(t["platter_radius"] + 0.004, 0.002, 48), frame @ place((cx, cy, top + 0.0005)), (0.03, 0.03, 0.035), "M_Paint")
+    # Tonearm pillar: a base ring and the bearing post up to just under the arm.
+    px, py = t["pivot"]
+    kit.paint("Detail", mk.cylinder(0.030, 0.006, 24, 0.002), frame @ place((px, py, top + 0.003)), ALUMINIUM, "M_Gloss")
+    post = t["arm_height"] - t["arm_lift"] - 0.010
+    kit.paint("Detail", mk.cylinder(0.011, post, 16), frame @ place((px, py, top + post * 0.5)), ALUMINIUM, "M_Gloss")
+    # Arm rest: a post with a small cradle where the lowered arm lies.
+    rest_r = 0.15
+    a = math.radians(t["arm_rest_deg"])
+    rx, ry = px + rest_r * math.cos(a), py + rest_r * math.sin(a)
+    cradle = t["arm_height"] - t["arm_lift"] - 0.0045
+    kit.paint("Detail", mk.cylinder(0.0045, cradle, 10), frame @ place((rx, ry, top + cradle * 0.5)), ALUMINIUM, "M_Gloss")
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.box(0.003, 0.012, 0.010, 0.0008), frame @ place((rx + sx * 0.0065, ry, top + cradle + 0.003)), (0.08, 0.08, 0.09), "M_Paint")
+    # Cue lever's base and a small speed plate between the two front buttons.
+    qx, qy = t["cue"]
+    kit.paint("Detail", mk.box(0.022, 0.034, 0.012, 0.002), frame @ place((qx, qy, top + 0.006)), ALUMINIUM, "M_Gloss")
+    sx_, sy_ = t["speed"]
+    kit.paint("Detail", mk.box(0.040, 0.016, 0.002, 0.0005), frame @ place((sx_, sy_, top + 0.001)), (0.20, 0.20, 0.22), "M_Paint")
+    # Record crate: a walnut box open at the top, its front wall low so the sleeves show.
+    tray = L.RECORD_TRAY
+    tf = tray_frame()
+    tw, td, th = tray["size"]
+    floor = tray["floor"]
+    _board(kit, rng, (tw, td, floor), tf @ place((0.0, 0.0, floor * 0.5)), WALNUT, 0.002, group="Furniture")
+    for sx in (-1.0, 1.0):
+        _board(kit, rng, (0.01, td, th), tf @ place((sx * (tw - 0.01) * 0.5, 0.0, th * 0.5)), WALNUT, 0.002, group="Furniture")
+    for sy, height in ((-1.0, tray["front"]), (1.0, th)):
+        _board(kit, rng, (tw - 0.02, 0.01, height), tf @ place((0.0, sy * (td - 0.01) * 0.5, height * 0.5)), WALNUT, 0.002, group="Furniture")
+    # Speaker: a walnut box with a dark cloth front facing the room.
+    sp = L.SPEAKER
+    spf = komoda_frame() @ place((sp["at"][0], sp["at"][1], L.KOMODA["height"]))
+    sw, sd, sh = sp["size"]
+    _board(kit, rng, (sw, sd, sh), spf @ place((0.0, 0.0, sh * 0.5)), WALNUT, 0.006, group="Furniture")
+    cloth = mk.box(sw - 0.024, 0.004, sh - 0.03, 0.001)
+    mk.uv_grain(cloth, 0.12, 0, (rng.random(), rng.random()))       # own random numbers: the props after it keep theirs
+    kit.add("Furniture", cloth, spf @ place((0.0, -sd * 0.5 - 0.001, sh * 0.5 + 0.004)), "M_Fabric", (0.10, 0.09, 0.085))
+    # Cables: the turntable's power cord goes down behind the chest to the floor and on to the socket's riser;
+    # the speaker cable runs along the chest's top behind the turntable.
+    kf = komoda_frame()
+    tx, ty = t["at"]
+    socket = next(s for s in L.SOCKETS if s["id"] == "gramophone")
+    floor = kf.inverted() @ socket_floor_point(socket)
+    back = ty + pd * 0.5
+    power = [(tx - 0.12, back - 0.01, L.KOMODA["height"] + 0.05), (tx - 0.12, back + 0.03, L.KOMODA["height"] + 0.006),
+             (tx - 0.12, -0.012, L.KOMODA["height"] - 0.02), (tx - 0.12, -0.012, 0.03), (tx - 0.04, -0.012, 0.006),
+             (L.KOMODA["width"] * 0.5 + 0.02, -0.014, 0.004), (floor.x, floor.y, floor.z)]
+    kit.paint("Detail", mk.tube(power, 0.0028, 5), kf, CABLE_DARK, "M_Paint")
+    speaker = [(tx + 0.15, back - 0.01, L.KOMODA["height"] + 0.04), (tx + 0.15, back + 0.025, L.KOMODA["height"] + 0.0035),
+               (sp["at"][0] - 0.02, back + 0.025, L.KOMODA["height"] + 0.0035), (sp["at"][0] - 0.02, sp["at"][1] + sd * 0.5 + 0.004, L.KOMODA["height"] + 0.05)]
+    kit.paint("Detail", mk.tube(speaker, 0.0022, 5), kf, CABLE_DARK, "M_Paint")
+
+
+def _socket_plate(kit: Kit, frame: Matrix, fixed_plug: bool, height: float) -> None:
+    """A white socket on the wall (its middle `height` above the floor); a fixed one has its plug in, with the
+    cable down to the floor."""
+    kit.paint("Detail", mk.box(0.080, 0.012, 0.080, 0.004), frame @ place((0.0, -0.006, 0.0)), PLASTIC_WHITE)
+    kit.paint("Detail", mk.cylinder(0.024, 0.004, 20), frame @ place((0.0, -0.0115, 0.0), rot_x_deg=90.0), shade(PLASTIC_WHITE, 0.82))
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.cylinder(0.0028, 0.002, 8), frame @ place((sx * 0.0095, -0.0136, 0.0), rot_x_deg=90.0), (0.04, 0.04, 0.04))
+    if fixed_plug:
+        kit.paint("Detail", plug_mesh(), frame, PLASTIC_WHITE)
+        kit.paint("Detail", mk.tube([(0.0, -0.025, -0.035), (0.0, -0.025, 0.004 - height)], 0.0032, 6), frame, CABLE_WHITE)
+
+
+def plug_mesh() -> bmesh.types.BMesh:
+    """A round wall plug in its socket's frame: the body sticks out of the wall towards -y, the cable leaves it
+    downwards (to (0, -0.025, -0.035))."""
+    bm = mk.cylinder(0.0205, 0.030, 20, 0.004)
+    bmesh.ops.rotate(bm, verts=bm.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(90.0), 3, "X"))
+    bmesh.ops.translate(bm, verts=bm.verts, vec=(0.0, -0.027, 0.0))
+    grip = mk.cylinder(0.0075, 0.022, 10, 0.002)
+    bmesh.ops.translate(grip, verts=grip.verts, vec=(0.0, -0.025, -0.024))
+    temp = bpy.data.meshes.new("tmp_plug")
+    grip.to_mesh(temp)
+    grip.free()
+    bm.from_mesh(temp)
+    bpy.data.meshes.remove(temp)
+    return bm
+
+
+def build_sockets(kit: Kit) -> None:
+    """Every socket's plate. The interactive plugs are props; the fixed ones (PC, arcade) are built here with
+    their cables. Cables of the interactive devices run from the device to the floor under the socket."""
+    for socket in L.SOCKETS:
+        _socket_plate(kit, socket_frame(socket), socket.get("fixed", False), socket["z"])
+    floor = {s["id"]: socket_floor_point(s) for s in L.SOCKETS}
+    # Floor lamp: from the lamp's base along the floor to the riser under its socket.
+    lamp = L.FLOOR_LAMP
+    lx, ly = lamp["position"]
+    end = floor["floor_lamp"]
+    # The socket is south of the lamp (between it and the couch): the cable leaves the base towards the wall and south.
+    kit.paint("Detail", mk.tube([(lx + 0.13, ly - 0.05, 0.004), (lx + 0.24, ly - 0.10, 0.004), (end.x - 0.02, end.y + 0.03, 0.004), tuple(end)],
+                                0.0032, 5), IDENTITY, CABLE_WHITE)
+    # Neon: from behind the sign's left end along the wall, down beside the shelf, to the riser under its socket.
+    sign = L.NEON_SIGNS[0]
+    end = floor["neon"]
+    wall_y = L.HALF_Y - 0.012
+    neon = [(-0.62, L.HALF_Y - 0.03, sign["z"] - 0.06), (-0.66, wall_y, sign["z"] - 0.10), (end.x - 0.06, wall_y, sign["z"] - 0.10),
+            (end.x - 0.06, wall_y, 0.03), (end.x - 0.04, wall_y - 0.006, 0.004), tuple(end)]
+    kit.paint("Detail", mk.tube(neon, 0.0032, 5), IDENTITY, CABLE_WHITE)
+    # Arcade: from the floor under its socket to the cabinet's side.
+    end = floor["arcade"]
+    arcade_left = L.ARCADE["center_x"] - L.ARCADE["width"] * 0.5
+    kit.paint("Detail", mk.tube([(end.x, L.HALF_Y - 0.025, 0.004), (arcade_left - 0.04, L.HALF_Y - 0.10, 0.004), (arcade_left + 0.03, L.HALF_Y - 0.16, 0.004)],
+                                0.0032, 5), IDENTITY, CABLE_WHITE)
+    # PC: a power strip on the floor under the desk, its own cable to the wall socket, two plugs with cables to the tower.
+    desk = L.DESK
+    strip_frame = wall_matrix("west", desk["center_y"] + 0.05, 0.0, 0.10)
+    kit.paint("Detail", mk.box(0.30, 0.05, 0.035, 0.006), strip_frame @ place((0.0, 0.0, 0.0175)), PLASTIC_WHITE)
+    kit.paint("Detail", mk.box(0.02, 0.006, 0.012, 0.002), strip_frame @ place((-0.13, -0.026, 0.02)), (0.85, 0.12, 0.08), "M_Gloss")
+    for i, x in enumerate((-0.06, 0.03)):
+        kit.paint("Detail", mk.cylinder(0.019, 0.026, 16, 0.004), strip_frame @ place((x, 0.0, 0.048)), (0.10, 0.10, 0.10))
+        # The strip's frame starts 5 cm further north than the desk's; the tower's back is 4 cm further into the room.
+        tower_x = desk["tower"][0] - 0.05 - 0.02 + 0.04 * i
+        kit.paint("Detail", mk.tube([(x, 0.0, 0.061), (x, 0.0, 0.08), (x + 0.05, -0.02, 0.04), (tower_x - 0.05, -0.03, 0.006), (tower_x, -0.04, 0.006),
+                                     (tower_x, -0.05, 0.05)], 0.003, 5), strip_frame, CABLE_DARK)
+    wall_end = strip_frame.inverted() @ floor["pc"]
+    kit.paint("Detail", mk.tube([(-0.15, 0.0, 0.012), (-0.25, 0.01, 0.004), (wall_end.x, wall_end.y, 0.004)], 0.0032, 5), strip_frame, CABLE_WHITE)
+
+
+def build_switch_plate(kit: Kit) -> None:
+    """The plate of the double light switch by the door; the two rockers are props."""
+    s = L.LIGHT_SWITCH
+    frame = wall_matrix(s["wall"], s["along"], s["z"])
+    kit.paint("Detail", mk.box(0.086, 0.010, 0.086, 0.004), frame @ place((0.0, -0.005, 0.0)), PLASTIC_WHITE)
+    kit.paint("Detail", mk.box(0.074, 0.004, 0.070, 0.002), frame @ place((0.0, -0.0105, 0.0)), shade(PLASTIC_WHITE, 0.86))
 
 
 def build_all(kit: Kit) -> Dict[str, Any]:
@@ -1278,4 +1492,8 @@ def build_all(kit: Kit) -> Dict[str, Any]:
     # Built last: their own random numbers leave everything above as it was.
     build_side_table(kit)
     build_plant(kit)
+    build_komoda(kit)
+    build_turntable_base(kit)
+    build_sockets(kit)
+    build_switch_plate(kit)
     return {"pc": pc, "arcade": arcade, "neon": neon, "bulbs": bulbs}

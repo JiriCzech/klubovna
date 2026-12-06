@@ -57,6 +57,7 @@ func register_seat(seat_id: String) -> void:
 
 ## Advances time: the fire eats its fuel and goes out when nothing is left.
 func tick(delta: float) -> void:
+	turntable.tick(delta)
 	if not stove_lit:
 		return
 	_stove_burning_sec += delta
@@ -227,4 +228,87 @@ func report_broken(prop_id: String) -> bool:
 		return false
 	_props[prop_id]["gone"] = true
 	prop_broke.emit(prop_id)
+	return true
+
+
+# --------------------------------------------------------------------------------------------
+# Lights, plugs, drawers and the gramophone
+# --------------------------------------------------------------------------------------------
+
+## A switch flipped: the pendant lamp and the fairy lights (the wall switch), the floor lamp (its pull cord).
+signal switch_changed(switch_id: String, on: bool)
+## A plug was pulled out of its socket or put back.
+signal plug_changed(socket_id: String, plugged: bool)
+signal drawer_changed(index: int, open: bool)
+## Somebody took the dusty record out of the bottom drawer.
+signal dusty_record_taken(participant: int)
+
+const SWITCHES: PackedStringArray = ["pendant", "fairy", "floor_lamp"]
+const SOCKETS: PackedStringArray = ["gramophone", "floor_lamp", "neon"]
+const DRAWERS: int = 3
+## The drawer that holds the dusty record.
+const DUSTY_DRAWER: int = 2
+
+var switches: Dictionary[String, bool] = {"pendant": true, "fairy": true, "floor_lamp": true}
+var plugs: Dictionary[String, bool] = {"gramophone": true, "floor_lamp": true, "neon": true}
+var drawers: Array[bool] = [false, false, false]
+var dusty_record_found: bool = false
+## The gramophone's state (its own rules: `TurntableState`); two records lie in its tray from the start.
+var turntable: TurntableState = TurntableState.new()
+
+
+func _init() -> void:
+	turntable.add_record(VinylRecords.EVENING)
+	turntable.add_record(VinylRecords.ROCK)
+
+
+## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" (plugged in).
+func light_on(light_id: String) -> bool:
+	match light_id:
+		"pendant", "fairy":
+			return switches[light_id]
+		"floor_lamp":
+			return switches["floor_lamp"] and plugs["floor_lamp"]
+		"neon":
+			return plugs["neon"]
+	return false
+
+
+func request_toggle_switch(_participant: int, switch_id: String) -> bool:
+	if not switches.has(switch_id):
+		return false
+	switches[switch_id] = not switches[switch_id]
+	switch_changed.emit(switch_id, switches[switch_id])
+	return true
+
+
+func request_toggle_plug(_participant: int, socket_id: String) -> bool:
+	if not plugs.has(socket_id):
+		return false
+	plugs[socket_id] = not plugs[socket_id]
+	if socket_id == "gramophone":
+		turntable.set_powered(plugs[socket_id])
+	plug_changed.emit(socket_id, plugs[socket_id])
+	return true
+
+
+func request_toggle_drawer(_participant: int, index: int) -> bool:
+	if index < 0 or index >= DRAWERS:
+		return false
+	drawers[index] = not drawers[index]
+	drawer_changed.emit(index, drawers[index])
+	return true
+
+
+## The dusty record can be taken while its drawer is open, once.
+func can_take_dusty_record() -> bool:
+	return drawers[DUSTY_DRAWER] and not dusty_record_found
+
+
+func request_take_dusty_record(participant: int) -> bool:
+	if not can_take_dusty_record():
+		return false
+	dusty_record_found = true
+	turntable.add_record(VinylRecords.DUSTY)
+	dusty_record_taken.emit(participant)
 	return true

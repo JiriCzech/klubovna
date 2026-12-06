@@ -1,7 +1,8 @@
 class_name InteractZone
 extends Area3D
 ## A place in the room a participant can aim at and use: the stove, the curtains, a seat, the arcade,
-## the PC's tower (its power button) and its monitor.
+## the PC's tower (its power button) and its monitor, a rocker of the light switch, the floor lamp, a socket,
+## a drawer of the chest, the dusty record in the open bottom drawer, the gramophone.
 ## It only says what it is; the game decides what using it means.
 
 const KIND_STOVE: StringName = &"stove"
@@ -10,6 +11,12 @@ const KIND_SEAT: StringName = &"seat"
 const KIND_ARCADE: StringName = &"arcade"
 const KIND_PC_TOWER: StringName = &"pc_tower"
 const KIND_PC_MONITOR: StringName = &"pc_monitor"
+const KIND_LIGHT_SWITCH: StringName = &"light_switch"   # id: "pendant" or "fairy"
+const KIND_FLOOR_LAMP: StringName = &"floor_lamp"
+const KIND_SOCKET: StringName = &"socket"               # id: the socket's device ("gramophone", "floor_lamp", "neon")
+const KIND_DRAWER: StringName = &"drawer"               # id: "0" (top) .. "2" (bottom)
+const KIND_DUSTY_RECORD: StringName = &"dusty_record"
+const KIND_GRAMOPHONE: StringName = &"gramophone"
 
 var kind: StringName = &""
 ## Which one of its kind (a seat id); empty when there is only one.

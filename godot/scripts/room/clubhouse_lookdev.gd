@@ -17,6 +17,15 @@ const LOOK_SPEED: float = 0.0032
 const BENCH_SHOT: String = "02_seat_south"
 const FIRE_SHOT: String = "06_stove_corner"
 const FLAMES_SHOT: String = "10_stove_close"
+## Each switchable light and the shot it lights most; going off it must darken that shot below this share.
+const LIGHT_SHOTS: Dictionary[String, String] = {"fairy": "16_switch_door", "floor_lamp": "07_window_couch", "neon": "04_games_shelf"}
+const LIGHT_OFF_FACTOR: float = 0.97
+const ALL_LIGHTS: PackedStringArray = ["pendant", "fairy", "floor_lamp", "neon"]
+const ALL_LIGHTS_SHOT: String = "08_overview"
+## With every light off the burning stove keeps at least this share of its corner's brightness (measured 2026-12-06:
+## 0.11 with the fire's lightmap, 0.04 without it).
+const FIRE_KEEPS_SHARE: float = 0.07
+const WINDOW_SHOT: String = "15_window_view"
 const HAND_BONE_PARTS: PackedStringArray = ["Hand", "Thumb", "Index", "Middle", "Ring", "Little"]
 const BENCH_COOLDOWN_SEC: float = 4.0
 const BENCH_MEASURE_SEC: float = 3.0
@@ -295,6 +304,8 @@ func _run_autotest() -> void:
 	report["flames_move"] = snappedf(flames_diff, 0.0001)
 	if flames_diff < 0.0015:
 		problems.append("the flames in the stove stand still (mean difference %.4f)" % flames_diff)
+	problems.append_array(await _check_lights(report))
+	problems.append_array(await _check_window(report))
 	_go_to_shot(_shot_named(BENCH_SHOT))
 	await _settle(6)
 	if not _room.missing_materials.is_empty():
@@ -338,6 +349,92 @@ func _run_autotest() -> void:
 	print("LOOKDEV_REPORT %s" % JSON.stringify(report))
 	print("LOOKDEV_OK" if problems.is_empty() else "LOOKDEV_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Each switchable light darkens the view it lights when it goes off; with every light off the room is much darker,
+## and the burning stove still keeps its corner in sight.
+func _check_lights(report: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var levels: Dictionary = {}
+	for light_id: String in LIGHT_SHOTS:
+		_go_to_shot(_shot_named(LIGHT_SHOTS[light_id]))
+		await _settle(12)
+		var lit: float = _mean_luminance(await _capture())
+		_room.set_light_level(light_id, 0.0)
+		await _settle(12)
+		var dark_image: Image = await _capture()
+		dark_image.save_png(_autotest_dir.path_join("%s_off.png" % light_id))
+		var dark: float = _mean_luminance(dark_image)
+		_room.set_light_level(light_id, 1.0)
+		levels[light_id] = [snappedf(lit, 0.001), snappedf(dark, 0.001)]
+		if dark > lit * LIGHT_OFF_FACTOR:
+			problems.append("switching %s off barely changes %s (%.3f -> %.3f)" % [light_id, LIGHT_SHOTS[light_id], lit, dark])
+	report["lights_off"] = levels
+	_go_to_shot(_shot_named(ALL_LIGHTS_SHOT))
+	await _settle(12)
+	var all_on: float = _mean_luminance(await _capture())
+	_go_to_shot(_shot_named(FIRE_SHOT))
+	await _settle(12)
+	var corner_on: float = _mean_luminance(await _capture())
+	for light_id: String in ALL_LIGHTS:
+		_room.set_light_level(light_id, 0.0)
+	await _settle(12)
+	var corner_off_image: Image = await _capture()
+	corner_off_image.save_png(_autotest_dir.path_join("all_lights_off_stove.png"))
+	var corner_off: float = _mean_luminance(corner_off_image)
+	_go_to_shot(_shot_named(ALL_LIGHTS_SHOT))
+	await _settle(12)
+	var all_off_image: Image = await _capture()
+	all_off_image.save_png(_autotest_dir.path_join("all_lights_off.png"))
+	var all_off: float = _mean_luminance(all_off_image)
+	for light_id: String in ALL_LIGHTS:
+		_room.set_light_level(light_id, 1.0)
+	report["all_lights"] = [snappedf(all_on, 0.001), snappedf(all_off, 0.001)]
+	report["all_lights_stove_corner"] = [snappedf(corner_on, 0.001), snappedf(corner_off, 0.001)]
+	if all_off > all_on * 0.6:
+		problems.append("with every light off the room is barely darker (%.3f -> %.3f)" % [all_on, all_off])
+	if corner_off < corner_on * FIRE_KEEPS_SHARE:
+		problems.append("with every light off the stove's corner goes dark (%.3f -> %.3f)" % [corner_on, corner_off])
+	return problems
+
+
+## The window shows the winter night: the bluest of its six panes is bluish and not black.
+func _check_window(report: Dictionary) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var window: Dictionary = _room.data.get("window", {})
+	if window.is_empty():
+		return PackedStringArray(["room.json has no window"])
+	_go_to_shot(_shot_named(WINDOW_SHOT))
+	await _settle(12)
+	var image: Image = await _capture()
+	var center: Vector3 = ClubhouseRoom._vec(window["center"])
+	var normal: Vector3 = ClubhouseRoom._vec(window["normal"])
+	var side: Vector3 = normal.cross(Vector3.UP).normalized()
+	var best: float = -INF
+	var outside: Color = Color.BLACK
+	for column: float in [-0.25, 0.25]:
+		for row: float in [-0.33, 0.0, 0.33]:
+			var pane: Vector3 = center + side * column * float(window["width"]) + Vector3.UP * row * float(window["height"]) - normal * 0.02
+			var seen: Color = _patch(image, Vector2i(_camera.unproject_position(pane)), 20)
+			if seen.b - seen.r + seen.get_luminance() > best:
+				best = seen.b - seen.r + seen.get_luminance()
+				outside = seen
+	report["window_rgb"] = [snappedf(outside.r, 0.01), snappedf(outside.g, 0.01), snappedf(outside.b, 0.01)]
+	if outside.b < outside.r or outside.get_luminance() < 0.04:
+		problems.append("the window does not show the snowy night (rgb %.2f %.2f %.2f)" % [outside.r, outside.g, outside.b])
+	return problems
+
+
+## The average colour of a square of 2 × `half` px around `center` (pixels outside the image are left out).
+static func _patch(image: Image, center: Vector2i, half: int) -> Color:
+	var sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+	var count: int = 0
+	for y: int in range(center.y - half, center.y + half, 4):
+		for x: int in range(center.x - half, center.x + half, 4):
+			if x >= 0 and y >= 0 and x < image.get_width() and y < image.get_height():
+				sum += image.get_pixel(x, y)
+				count += 1
+	return sum / float(maxi(count, 1))
 
 
 ## World height of the lowest hand or finger bone, read after the skeleton modifiers have run.

@@ -1,4 +1,4 @@
-"""Sounds of the card game, the phone, the door, the arcade and the PC, synthesised by code (plain Python: no outside sound file, no numpy).
+"""Sounds of the card game, the phone, the door, the arcade, the PC, the room's switches and the gramophone, synthesised by code (plain Python: no outside sound file, no numpy).
 
     python tools/build_sounds.py --out godot/assets/sounds [--sheet <file.png>]
 
@@ -6,7 +6,10 @@ Writes 16-bit mono WAV files at 44.1 kHz: card_slide_1..3, card_tap_1..3, card_f
 lid_open, lid_close, for the phone phone_tap, phone_ding, phone_shutter, snake_eat, snake_crash, and
 for the clubhouse door door_knock, door_open, door_close, for the arcade arcade_start, arcade_shot,
 arcade_split, arcade_melt, arcade_log, arcade_lost, arcade_over, arcade_record, arcade_blip, arcade_saved,
-and for the old PC pc_power, pc_off, pc_fan (a loop), pc_hdd, pc_chime, pc_click, pc_error, pc_bsod.
+for the old PC pc_power, pc_off, pc_fan (a loop), pc_hdd, pc_chime, pc_click, pc_error, pc_bsod, for the room
+light_switch, drawer_open, drawer_close, plug_out, plug_in, pull_cord, neon_on, and for the gramophone tt_button,
+tt_motor (a loop), tt_needle_drop, tt_needle_lift, tt_scratch, tt_crackle (a loop), tt_runout_click, tt_arm_return,
+tt_lid, sleeve_slide, record_place, record_flip.
 Every random choice uses a fixed seed, so a run writes the same bytes every time.
 Each sound is checked before it is written: peak at most -1 dBFS, no DC offset, a quiet first sample
 and a quiet end (no click); a loop (LOOPS) instead needs an end that meets its start. Prints one SOUND line per file and SOUNDS_OK <files>, or exits with 1.
@@ -565,6 +568,246 @@ def pc_bsod() -> list[float]:
     return finish(chip(0.45, 760.0, None, 0.5, None), -15.0, 0.02)
 
 
+# The room: switches, drawers, plugs, the neon ----------------------------------------------------
+
+def plastic_click(rng: random.Random, freq: float, tau: float = 0.003) -> list[float]:
+    """A small plastic click: a bright snap over a short knock."""
+    count = int(0.04 * RATE)
+    snap = mul(biquad(noise(count, rng), "band", freq, 1.8), decay(count, tau))
+    knock = mul(tone(count, freq * 0.28, freq * 0.18), decay(count, tau * 2.5))
+    return mul([0.9 * s + 0.35 * k for s, k in zip(snap, knock)], rise(count, 0.0004))
+
+
+def light_switch() -> list[float]:
+    """A wall rocker switch flips: a click and its spring."""
+    rng = random.Random(301)
+    out = silence(0.08)
+    add_at(out, plastic_click(rng, 2600.0, 0.004), 0.0, 1.0)
+    add_at(out, plastic_click(rng, 4200.0, 0.002), 0.012, 0.35)
+    return finish(out, -10.0, 0.01)
+
+
+def wood_slide(rng: random.Random, seconds: float, freq_from: float, freq_to: float) -> list[float]:
+    """Wood rubbing on wood: band noise whose pitch glides, with a little judder."""
+    count = int(seconds * RATE)
+    rub = biquad(noise(count, rng), "band", math.sqrt(freq_from * freq_to), 0.8)
+    rub = biquad(rub, "low", max(freq_from, freq_to) * 1.6)
+    judder = [0.65 + 0.35 * math.sin(2.0 * math.pi * (17.0 + 6.0 * i / count) * i / RATE) for i in range(count)]
+    shape = [math.sin(math.pi * min(i / count, 1.0)) ** 0.6 for i in range(count)]
+    return [r * j * s for r, j, s in zip(rub, judder, shape)]
+
+
+def drawer_open() -> list[float]:
+    """A drawer of the chest slides out, the things inside shift."""
+    rng = random.Random(311)
+    out = silence(0.55)
+    add_at(out, wood_slide(rng, 0.42, 380.0, 520.0), 0.02, 1.0)
+    add_at(out, wood_knock(rng, 160.0), 0.44, 0.35)
+    return finish(out, -12.0, 0.04)
+
+
+def drawer_close() -> list[float]:
+    """A drawer slides in and bumps shut."""
+    rng = random.Random(321)
+    out = silence(0.5)
+    add_at(out, wood_slide(rng, 0.30, 520.0, 360.0), 0.0, 0.9)
+    add_at(out, wood_knock(rng, 120.0), 0.30, 1.0)
+    return finish(out, -10.0, 0.05)
+
+
+def plug_out() -> list[float]:
+    """A plug pulled out of its socket: a scrape and a pop of the contacts."""
+    rng = random.Random(331)
+    out = silence(0.22)
+    count = int(0.07 * RATE)
+    scrape = mul(biquad(noise(count, rng), "band", 2400.0, 1.2), [math.sin(math.pi * i / count) for i in range(count)])
+    add_at(out, scrape, 0.0, 0.5)
+    add_at(out, plastic_click(rng, 1800.0, 0.005), 0.07, 1.0)
+    return finish(out, -12.0, 0.02)
+
+
+def plug_in() -> list[float]:
+    """A plug pushed into its socket: a scrape and a firm click."""
+    rng = random.Random(341)
+    out = silence(0.2)
+    count = int(0.06 * RATE)
+    scrape = mul(biquad(noise(count, rng), "band", 2000.0, 1.2), [math.sin(math.pi * i / count) for i in range(count)])
+    add_at(out, scrape, 0.0, 0.45)
+    add_at(out, plastic_click(rng, 2200.0, 0.006), 0.06, 1.0)
+    return finish(out, -11.0, 0.02)
+
+
+def pull_cord() -> list[float]:
+    """The floor lamp's pull switch: the cord's tug and the switch's click inside the lamp."""
+    rng = random.Random(351)
+    out = silence(0.12)
+    add_at(out, plastic_click(rng, 3000.0, 0.003), 0.0, 0.5)
+    add_at(out, plastic_click(rng, 2100.0, 0.005), 0.035, 1.0)
+    return finish(out, -12.0, 0.02)
+
+
+def neon_on() -> list[float]:
+    """The neon sign comes on: the starter ticks, the tube pings and buzzes, then settles quiet."""
+    rng = random.Random(361)
+    count = int(0.9 * RATE)
+    out = [0.0] * count
+    for at in (0.0, 0.07, 0.21, 0.28):
+        add_at(out, plastic_click(rng, 3600.0, 0.002), at, 0.6)
+    buzz = [0.0] * count
+    for index in range(count):
+        t = index / RATE
+        buzz[index] = 0.5 * math.sin(2.0 * math.pi * 100.0 * t) + 0.3 * math.sin(2.0 * math.pi * 200.0 * t) + 0.15 * math.sin(2.0 * math.pi * 300.0 * t)
+    gate = [1.0 if 0.30 * RATE < i else (0.6 if (i // int(0.035 * RATE)) % 2 else 0.0) for i in range(count)]
+    shape = mul(decay(count, 0.25, int(0.35 * RATE)), rise(count, 0.01))
+    add_at(out, [b * g * s for b, g, s in zip(buzz, gate, shape)], 0.0, 0.25)
+    ping = mul(tone(int(0.4 * RATE), 5200.0, 4800.0), decay(int(0.4 * RATE), 0.08))
+    add_at(out, ping, 0.30, 0.08)
+    return finish(out, -14.0, 0.06)
+
+
+# The gramophone ----------------------------------------------------------------------------------
+
+def tt_button() -> list[float]:
+    """The turntable's start button or speed switch: a short, solid click."""
+    rng = random.Random(401)
+    out = silence(0.07)
+    add_at(out, plastic_click(rng, 2000.0, 0.004), 0.0, 1.0)
+    add_at(out, plastic_click(rng, 3200.0, 0.002), 0.018, 0.4)
+    return finish(out, -12.0, 0.01)
+
+
+def tt_motor() -> list[float]:
+    """The motor and belt while the platter turns (a quiet loop: whole cycles in 2 s, filters run around)."""
+    rng = random.Random(411)
+    seconds = 2.0
+    count = int(seconds * RATE)
+    air = loop_filter(loop_filter(noise(count, rng), "band", 420.0, 0.7), "low", 900.0)
+    out = [0.0] * count
+    for index in range(count):
+        t = index / RATE
+        hum = 0.5 * math.sin(2.0 * math.pi * 50.0 * t) + 0.3 * math.sin(2.0 * math.pi * 100.0 * t)
+        belt = 0.25 * math.sin(2.0 * math.pi * 0.5 * t) + 1.0
+        out[index] = 0.3 * hum + 0.7 * air[index] * belt
+    return finish_loop(out, -24.0)
+
+
+def tt_needle_drop() -> list[float]:
+    """The needle touches the record: a soft thump through the speaker and a burst of surface noise."""
+    rng = random.Random(421)
+    count = int(0.45 * RATE)
+    out = [0.0] * count
+    thump = mul(tone(int(0.12 * RATE), 90.0, 45.0), decay(int(0.12 * RATE), 0.03))
+    add_at(out, mul(thump, rise(len(thump), 0.002)), 0.0, 1.0)
+    hiss = mul(biquad(noise(count, rng), "band", 2600.0, 0.6), decay(count, 0.12))
+    add_at(out, hiss, 0.0, 0.25)
+    for _ in range(9):
+        pop = mul(biquad(noise(int(0.004 * RATE), rng), "high", 1500.0), decay(int(0.004 * RATE), 0.0007))
+        add_at(out, pop, rng.uniform(0.01, 0.35), rng.uniform(0.3, 0.8))
+    return finish(out, -10.0, 0.05)
+
+
+def tt_needle_lift() -> list[float]:
+    """The needle leaves the record (or the arm settles on its rest): a small soft pop."""
+    rng = random.Random(431)
+    count = int(0.12 * RATE)
+    pop = mul(tone(count, 140.0, 70.0), decay(count, 0.012))
+    tick = mul(biquad(noise(count, rng), "band", 2200.0, 1.0), decay(count, 0.004))
+    return finish(mul([0.8 * p + 0.3 * t for p, t in zip(pop, tick)], rise(count, 0.001)), -16.0, 0.03)
+
+
+def tt_scratch() -> list[float]:
+    """The arm is dragged across a playing record: a rough zip."""
+    rng = random.Random(441)
+    count = int(0.32 * RATE)
+    zip_ = [0.0] * count
+    raw = noise(count, rng)
+    for index in range(count):
+        share = index / count
+        zip_[index] = raw[index] * (0.6 + 0.4 * math.sin(2.0 * math.pi * (40.0 + 160.0 * share) * index / RATE))
+    zip_ = biquad(biquad(zip_, "band", 1600.0, 0.7), "low", 4000.0)
+    shape = [math.sin(math.pi * min(i / count, 1.0)) for i in range(count)]
+    return finish(mul(zip_, shape), -12.0, 0.03)
+
+
+def tt_crackle() -> list[float]:
+    """The record's surface noise under the music: hiss with crackles and pops (a loop; nothing crosses the seam)."""
+    rng = random.Random(451)
+    seconds = 2.0
+    count = int(seconds * RATE)
+    out = [0.06 * s for s in loop_filter(loop_filter(noise(count, rng), "band", 3000.0, 0.5), "low", 6000.0)]
+    pop_len = int(0.006 * RATE)
+    for _ in range(70):
+        at = rng.uniform(0.0, seconds - 0.01)
+        pop = mul(biquad(noise(pop_len, rng), "high", 1200.0), decay(pop_len, rng.uniform(0.0004, 0.0012)))
+        add_at(out, mul(pop, rise(pop_len, 0.0002)), at, rng.uniform(0.15, 0.9) ** 2)
+    # A bigger click once per turn (1.8 s) would beat against the music; two soft thumps instead.
+    for at in (0.6, 1.5):
+        thump = mul(tone(int(0.03 * RATE), 120.0, 60.0), decay(int(0.03 * RATE), 0.008))
+        add_at(out, mul(thump, rise(len(thump), 0.001)), at, 0.12)
+    return finish_loop(out, -15.0)
+
+
+def tt_runout_click() -> list[float]:
+    """The needle in the locked groove at the end of the side: a soft thump-click once a turn."""
+    rng = random.Random(461)
+    count = int(0.18 * RATE)
+    thump = mul(tone(count, 75.0, 45.0), decay(count, 0.035))
+    click = mul(biquad(noise(count, rng), "band", 1400.0, 1.2), decay(count, 0.003))
+    return finish(mul([0.9 * t + 0.45 * c for t, c in zip(thump, click)], rise(count, 0.001)), -11.0, 0.04)
+
+
+def tt_arm_return() -> list[float]:
+    """The automatic return: a mechanism whirs while the arm swings back, then it settles."""
+    rng = random.Random(471)
+    count = int(1.8 * RATE)
+    out = [0.0] * count
+    whir = loop_filter(noise(count, rng), "band", 700.0, 1.5)
+    gear = [0.5 + 0.5 * math.sin(2.0 * math.pi * 38.0 * i / RATE) for i in range(count)]
+    shape = [math.sin(math.pi * min(i / (1.65 * RATE), 1.0)) ** 0.5 if i < 1.65 * RATE else 0.0 for i in range(count)]
+    add_at(out, [w * g * s for w, g, s in zip(whir, gear, shape)], 0.0, 0.35)
+    add_at(out, plastic_click(rng, 1500.0, 0.006), 1.66, 0.9)
+    return finish(mul(out, rise(count, 0.02)), -16.0, 0.05)
+
+
+def tt_lid() -> list[float]:
+    """The acrylic lid is lifted or lowered: the hinges creak and it taps home."""
+    rng = random.Random(481)
+    count = int(0.5 * RATE)
+    out = [0.0] * count
+    creak = mul(tone(int(0.32 * RATE), 520.0, 610.0), [0.5 + 0.5 * math.sin(2.0 * math.pi * 28.0 * i / RATE) for i in range(int(0.32 * RATE))])
+    creak = mul(creak, [math.sin(math.pi * i / int(0.32 * RATE)) for i in range(int(0.32 * RATE))])
+    add_at(out, biquad(creak, "band", 600.0, 2.0), 0.0, 0.5)
+    add_at(out, plastic_click(rng, 1700.0, 0.008), 0.34, 0.9)
+    return finish(out, -15.0, 0.04)
+
+
+def sleeve_slide() -> list[float]:
+    """A record slides in or out of its paper sleeve."""
+    rng = random.Random(491)
+    count = int(0.55 * RATE)
+    rub = biquad(biquad(noise(count, rng), "band", 3500.0, 0.5), "high", 900.0)
+    shape = [math.sin(math.pi * i / count) ** 1.5 for i in range(count)]
+    return finish(mul(rub, shape), -18.0, 0.04)
+
+
+def record_place() -> list[float]:
+    """A record set down on the platter (or picked up): a soft flat tap."""
+    rng = random.Random(501)
+    count = int(0.15 * RATE)
+    tap = mul(tone(count, 210.0, 120.0), decay(count, 0.018))
+    air = mul(biquad(noise(count, rng), "band", 900.0, 0.8), decay(count, 0.01))
+    return finish(mul([0.7 * t + 0.4 * a for t, a in zip(tap, air)], rise(count, 0.001)), -15.0, 0.03)
+
+
+def record_flip() -> list[float]:
+    """The record turned over in the hands: a quick whoosh."""
+    rng = random.Random(511)
+    count = int(0.35 * RATE)
+    whoosh = biquad(noise(count, rng), "band", 1100.0, 0.6)
+    shape = [math.sin(math.pi * i / count) ** 2 for i in range(count)]
+    return finish(mul(whoosh, shape), -18.0, 0.04)
+
+
 SOUNDS = {
     "card_slide_1": lambda: card_slide(11),
     "card_slide_2": lambda: card_slide(12),
@@ -603,9 +846,28 @@ SOUNDS = {
     "pc_click": pc_click,
     "pc_error": pc_error,
     "pc_bsod": pc_bsod,
+    "light_switch": light_switch,
+    "drawer_open": drawer_open,
+    "drawer_close": drawer_close,
+    "plug_out": plug_out,
+    "plug_in": plug_in,
+    "pull_cord": pull_cord,
+    "neon_on": neon_on,
+    "tt_button": tt_button,
+    "tt_motor": tt_motor,
+    "tt_needle_drop": tt_needle_drop,
+    "tt_needle_lift": tt_needle_lift,
+    "tt_scratch": tt_scratch,
+    "tt_crackle": tt_crackle,
+    "tt_runout_click": tt_runout_click,
+    "tt_arm_return": tt_arm_return,
+    "tt_lid": tt_lid,
+    "sleeve_slide": sleeve_slide,
+    "record_place": record_place,
+    "record_flip": record_flip,
 }
 ## Sounds the game plays in a loop: no quiet ends, but the end must meet the start.
-LOOPS = {"pc_fan"}
+LOOPS = {"pc_fan", "tt_motor", "tt_crackle"}
 
 
 # --------------------------------------------------------------------------------------------
