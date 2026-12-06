@@ -5,8 +5,8 @@
 Every mode first compiles all game scripts with the debugger (tests/script_warnings_test.gd) and
 fails on any GDScript warning; the windowed autotests do not show warnings. Then, by MODE:
     warnings  nothing more
-    headless  card rules, card art, rule invariant, phone, social, evening, arcade/PC and gramophone logic tests,
-              the character generator test (no window)
+    headless  card rules, card art, rule invariant, phone, social, evening, arcade/PC, gramophone and zombie finale
+              logic tests, the character generator test (no window)
     game      the game autotest (window)
     phone     phone logic tests and only the phone part of the game autotest (window)
     social    the friends' moods and table talk logic test
@@ -14,7 +14,9 @@ fails on any GDScript warning; the windowed autotests do not show warnings. Then
     stations  the arcade/PC logic test and only the arcade and PC part of the game autotest (window)
     devices   the gramophone logic test and only the room controls and gramophone part of the game autotest (window)
     creator   the character generator test and the creator autotest (window)
-    window    card hold look-check, game autotest, room look-check, wardrobe line-up, creator autotest (window)
+    finale    the zombie finale logic test and the finale autotest (window)
+    window    card hold look-check, game autotest, room look-check, wardrobe line-up, creator autotest,
+              finale autotest (window)
     all       headless and window (default)
 
 Writes one log per step and summary.txt into DIR (pictures of the window steps into subfolders).
@@ -48,6 +50,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "characters": (170, ["--headless", "--script", "res://tests/character_generator_test.gd"]),
     "arcade_logic": (170, ["--headless", "--script", "res://tests/arcade_logic_test.gd"]),
     "gramophone_logic": (170, ["--headless", "--script", "res://tests/gramophone_logic_test.gd"]),
+    "finale_logic": (170, ["--headless", "--script", "res://tests/finale_logic_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (850, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -57,27 +60,29 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "stations": (240, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--station-test={out}"]),
     "devices": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--devices-test={out}"]),
     "creator": (300, ["res://scenes/creator/character_creator.tscn", *WINDOW, "--", "--autotest={out}"]),
+    "finale": (300, ["res://scenes/finale/zombie_finale.tscn", *WINDOW, "--", "--finale-test={out}"]),
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "characters"],
+                 "finale_logic", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
-    "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator"],
+    "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "creator": ["warnings", "characters", "creator"],
     "social": ["warnings", "social_logic"],
     "evening": ["warnings", "evening_logic", "arrival"],
     "stations": ["warnings", "arcade_logic", "stations"],
     "devices": ["warnings", "gramophone_logic", "devices"],
+    "finale": ["warnings", "finale_logic", "finale"],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-            "characters", "hold", "auto", "lookdev", "wardrobe", "creator"],
+            "finale_logic", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
 }
-WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices"}
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
-    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK"
+    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
