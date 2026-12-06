@@ -72,7 +72,7 @@ void fragment() {
 	// Blood: old and dried with fresher middles, spattered at the edges.
 	float blood_field = fbm(p * 3.6 + 17.3) + fine * 0.12;
 	// Patches, not a coat: even at full decay most of the surface stays clean of blood.
-	float blood_edge = 0.80 - 0.14 * grow;
+	float blood_edge = 0.84 - 0.14 * grow;
 	float blood = smoothstep(blood_edge, blood_edge + 0.025, blood_field) * smoothstep(0.0, 0.25, grow);
 	float fresh = smoothstep(blood_edge + 0.06, blood_edge + 0.12, blood_field);
 	color = mix(color, mix(blood_old, blood_fresh, fresh), blood);
@@ -81,7 +81,7 @@ void fragment() {
 
 	// Tears in the cloth: grey flesh with a dark frayed rim and a wound in the middle.
 	float tear_field = fbm(p * 6.0 + 93.1) + (fine - 0.5) * 0.10;
-	float tear_edge = 0.79 - 0.13 * grow;
+	float tear_edge = 0.82 - 0.12 * grow;
 	float rim = cloth * smoothstep(tear_edge - 0.045, tear_edge - 0.015, tear_field) * step(0.02, grow);
 	float hole = cloth * smoothstep(tear_edge, tear_edge + 0.012, tear_field) * step(0.02, grow);
 	float wound = smoothstep(tear_edge + 0.05, tear_edge + 0.09, tear_field);

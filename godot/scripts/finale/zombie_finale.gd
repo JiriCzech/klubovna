@@ -1310,6 +1310,8 @@ func _run_test() -> void:
 	await _frames(10)
 	print("FINALE_TEST pool of %d bodies ready after %d ms, %d ms per body built" % [_actors.size(), Time.get_ticks_msec() - started,
 			int(_pool_usec / 1000.0 / maxf(float(_looks_made), 1.0))])
+	var view_size: Vector2 = get_viewport_rect().size
+	_expect(hud.size.distance_to(view_size) < 1.0, "the HUD does not cover the view (%s of %s)" % [hud.size, view_size])
 	await _shot("01_intro")
 	# The evening's first words.
 	await _seconds(1.8)
