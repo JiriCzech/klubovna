@@ -37,6 +37,8 @@ const CARD_BOX_ID: String = "card_game"
 ## (G3 slice B; the phone's roles a, b, c).
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
 const FRIEND_OUTFIT_SEED: int = 7
+## The friends stay young adults (`plan_engine_postav.md`, E7): the generator draws their age from this list only.
+const FRIEND_AGES: Array[int] = [CharacterAge.DEFAULT_AGE]
 const DEAL_REPEAT_SEC: float = 0.11
 const ZOOM_STEP: float = 0.25           # focus mode: one notch of the mouse wheel (the whole zoom is 0..1)
 const ZOOM_SPEED: float = 10.0          # how fast the view follows the wheel
@@ -292,7 +294,7 @@ func _build_friends() -> void:
 			continue
 		var look: CharacterAppearance = null
 		for attempt: int in range(8):
-			look = CharacterGenerator.random_appearance(FRIEND_SEATS[seat_id] + attempt * 101, catalog)
+			look = CharacterGenerator.random_appearance(FRIEND_SEATS[seat_id] + attempt * 101, catalog, FRIEND_AGES)
 			if not taken_names.has(look.display_name):
 				break
 		taken_names.append(look.display_name)

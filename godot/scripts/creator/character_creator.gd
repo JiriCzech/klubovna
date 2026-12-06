@@ -26,6 +26,10 @@ const FOCUS_FACE: Dictionary = {"height": 1.27, "distance": 1.75, "pitch": 3.0}
 const BACKDROP: Color = Color(0.085, 0.065, 0.055)
 const TURN_PER_PIXEL: float = 0.011
 const START_YAW: float = deg_to_rad(-16.0)
+## The face framing's centre lies this far below the eyes (1.27 m for the 25-year-old's eyes at 1.345 m).
+const FACE_BELOW_EYES: float = 0.075
+## Autotest: every age's eyes within this share of the view's height of the 25-year-old's place.
+const FRAMING_TOLERANCE: float = 0.03
 
 const COL_PANEL: Color = Color(0.075, 0.062, 0.054, 0.90)
 const COL_PANEL_EDGE: Color = Color(0.45, 0.36, 0.26, 0.55)
@@ -101,7 +105,7 @@ func _process(delta: float) -> void:
 	var blend: float = 1.0 - exp(-9.0 * delta)
 	_yaw_shown = lerp_angle(_yaw_shown, _yaw, 1.0 - exp(-14.0 * delta))
 	_turntable.rotation.y = _yaw_shown
-	_cam_height = lerpf(_cam_height, float(_focus["height"]), blend)
+	_cam_height = lerpf(_cam_height, _focus_height(), blend)
 	_cam_distance = lerpf(_cam_distance, float(_focus["distance"]), blend)
 	_cam_pitch = lerpf(_cam_pitch, float(_focus["pitch"]), blend)
 	_place_camera()
@@ -232,7 +236,7 @@ func _build_stage() -> void:
 
 
 func _snap_camera() -> void:
-	_cam_height = float(_focus["height"])
+	_cam_height = _focus_height()
 	_cam_distance = float(_focus["distance"])
 	_cam_pitch = float(_focus["pitch"])
 	_yaw_shown = _yaw
@@ -250,6 +254,28 @@ func _place_camera() -> void:
 	var covered: float = (PANEL_WIDTH + PANEL_MARGIN) / maxf(view.x, 1.0)
 	var visible_width: float = 2.0 * _cam_distance * tan(deg_to_rad(CAMERA_FOV) * 0.5) * view.x / maxf(view.y, 1.0)
 	_camera.h_offset = visible_width * covered * 0.5
+
+
+## The framing's height. For the face it follows the eyes, so a teenager and a stooped senior are framed alike.
+func _focus_height() -> float:
+	var base: float = float(_focus["height"])
+	if _focus != FOCUS_FACE:
+		return base
+	var eyes: float = _eye_height()
+	return eyes - FACE_BELOW_EYES if eyes > 0.0 else base
+
+
+## Height of the eyes' midpoint above the turntable in the animated pose (-1 without a skeleton).
+func _eye_height() -> float:
+	var skel: Skeleton3D = _rig.get_skeleton() if _rig != null else null
+	if skel == null:
+		return -1.0
+	var left: int = skel.find_bone("LeftEye")
+	var right: int = skel.find_bone("RightEye")
+	if left < 0 or right < 0:
+		return -1.0
+	var to_world: Transform3D = skel.global_transform
+	return ((to_world * skel.get_bone_global_pose(left).origin).y + (to_world * skel.get_bone_global_pose(right).origin).y) * 0.5
 
 
 func _starting_look() -> CharacterAppearance:
@@ -419,6 +445,21 @@ func _build_row(row: Dictionary) -> Control:
 			for i: int in range(swatches.size()):
 				_mark_swatch(swatches[i], colors[i], i == current)
 		)
+	elif String(row["kind"]) == "choice":
+		var choice_group: ButtonGroup = ButtonGroup.new()
+		var choice_buttons: Array[Button] = []
+		var choice_ids: Array = []
+		for option: Dictionary in row["options"]:
+			var choice_button: Button = _toggle_button(String(option["label"]), choice_group)
+			choice_button.pressed.connect(_set_choice.bind(prop, option["id"]))
+			flow.add_child(choice_button)
+			choice_buttons.append(choice_button)
+			choice_ids.append(option["id"])
+		_row_refresh.append(func() -> void:
+			var current: Variant = _choice_value(prop)
+			for i: int in range(choice_buttons.size()):
+				choice_buttons[i].set_pressed_no_signal(choice_ids[i] == current)
+		)
 	else:
 		var options: Array[Dictionary] = _catalog.axis_options(String(row["axis"])) if String(row["kind"]) == "axis" \
 				else _catalog.part_options(String(row["slot"]))
@@ -467,6 +508,28 @@ func _set_prop(prop: String, value: Variant) -> void:
 	_look.set(prop, value)
 	_rig.apply_appearance(_look)
 	_refresh_rows()
+
+
+## The value a choice row shows: "sex" and "build" are read from the body id, the rest are properties.
+func _choice_value(prop: String) -> Variant:
+	if prop == "sex":
+		return CharacterBody.sex_of(_look.body_type)
+	if prop == "build":
+		return CharacterBody.build_of(_look.body_type)
+	return _look.get(prop)
+
+
+## A choice row's click. A new sex keeps the build and brings its face (lashes, brows); a new build keeps the sex.
+func _set_choice(prop: String, value: Variant) -> void:
+	if prop == "sex":
+		var sex: String = String(value)
+		if sex != CharacterBody.sex_of(_look.body_type):
+			CharacterBody.apply_face(_look, sex)
+		_set_prop("body_type", CharacterBody.body_id(sex, CharacterBody.build_of(_look.body_type)))
+	elif prop == "build":
+		_set_prop("body_type", CharacterBody.body_id(CharacterBody.sex_of(_look.body_type), String(value)))
+	else:
+		_set_prop(prop, value)
 
 
 func _on_name_typed(text: String) -> void:
@@ -597,6 +660,22 @@ func _shot(file_name: String) -> void:
 	img.save_png(_autotest_dir.path_join(file_name))
 
 
+## The eyes' midpoint as drawn (after the posture), read in `skeleton_updated` before the skeleton restores it.
+func _drawn_eyes() -> Vector3:
+	var skel: Skeleton3D = _rig.get_skeleton()
+	var got: Array[Vector3] = []
+	var grab: Callable = func() -> void:
+		var to_world: Transform3D = skel.global_transform
+		got.append((to_world * skel.get_bone_global_pose(skel.find_bone("LeftEye")).origin
+				+ to_world * skel.get_bone_global_pose(skel.find_bone("RightEye")).origin) * 0.5)
+	skel.skeleton_updated.connect(grab, CONNECT_ONE_SHOT)
+	for _frame: int in range(30):
+		if not got.is_empty():
+			break
+		await get_tree().process_frame
+	return got[0] if not got.is_empty() else Vector3.ZERO
+
+
 func _run_autotest() -> void:
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	var problems: PackedStringArray = PackedStringArray()
@@ -636,6 +715,50 @@ func _run_autotest() -> void:
 	_yaw = deg_to_rad(150.0)
 	await _shot("06_clothes_back.png")
 	_yaw = START_YAW
+
+	# Sex and build through the Postava rows: each pair picks its body file, a woman brings lashes and calm brows.
+	_select_tab("body")
+	for sex: String in CharacterBody.SEXES:
+		for build: String in CharacterBody.BUILDS:
+			_set_choice("sex", sex)
+			_set_choice("build", build)
+			await get_tree().process_frame
+			if _look.body_type != CharacterBody.body_id(sex, build) or _rig.get_skeleton() == null:
+				problems.append("Pohlaví %s with Stavba těla %s gave body '%s'" % [sex, build, _look.body_type])
+			if _look.lashes != (sex == CharacterBody.FEMALE) or (_look.brow_relax > 0.0) != (sex == CharacterBody.FEMALE):
+				problems.append("Pohlaví %s: lashes %s, brow relax %.2f" % [sex, _look.lashes, _look.brow_relax])
+	_set_choice("lashes", true)
+	if not _look.lashes:
+		problems.append("the Řasy row did not turn the lashes on")
+	# Every age: the face framing follows the eyes as drawn (the stoop included).
+	_set_choice("sex", CharacterBody.FEMALE)
+	_set_choice("build", "average")
+	_select_tab("hair")
+	var eye_place: Dictionary[int, float] = {}
+	for age: int in CharacterAge.STEPS:
+		_set_choice("age", age)
+		for _i: int in range(3):
+			await get_tree().process_frame
+		_snap_camera()
+		var eyes: Vector3 = await _drawn_eyes()
+		eye_place[age] = _camera.unproject_position(eyes).y / get_viewport().get_visible_rect().size.y
+		if _look.age != age:
+			problems.append("the Věk row set %d, not %d" % [_look.age, age])
+		if age == 15 or age == 80:
+			await _shot("09_woman_%d_face.png" % age)
+	for age: int in eye_place:
+		if absf(eye_place[age] - eye_place[CharacterAge.DEFAULT_AGE]) > FRAMING_TOLERANCE:
+			problems.append("the face framing misses the eyes at %d: %.3f of the view, %.3f at 25" % [
+				age, eye_place[age], eye_place[CharacterAge.DEFAULT_AGE]])
+	_select_tab("body")
+	_set_choice("sex", CharacterBody.MALE)
+	_set_choice("build", "stocky")
+	await _shot("10_man_80_stocky.png")
+	_set_choice("sex", CharacterBody.FEMALE)
+	_set_choice("build", "slim")
+	_set_choice("age", 15)
+	await _shot("11_woman_15_slim.png")
+	_set_choice("age", CharacterAge.DEFAULT_AGE)
 
 	# Every archetype and part once: all of them must attach without an error.
 	for body: Dictionary in _catalog.axis_options("body"):

@@ -6,6 +6,8 @@ extends RefCounted
 ##   axis  : one archetype axis of the part catalog ("body", "head", "face") -> appearance property
 ##   slot  : the parts of one catalog slot ("hair", "hat", "top", ...)        -> appearance property
 ##   color : swatches of one CharacterPalettes palette                         -> appearance property
+##   choice: the listed options (id, label)                                    -> appearance property, or
+##           "sex" / "build", which pick the body id together (`CharacterBody`)
 ## `focus` is the camera framing of the tab: "body" or "face".
 ## `needs` hides a row unless the named slot property holds a real part (no hat -> no hat colours).
 
@@ -13,7 +15,16 @@ const TABS: Array[Dictionary] = [
 	{
 		"id": "body", "label": "Postava", "focus": "body",
 		"rows": [
-			{"kind": "axis", "axis": "body", "prop": "body_type", "label": "Typ postavy"},
+			{"kind": "choice", "prop": "sex", "label": "Pohlaví", "options": [
+				{"id": CharacterBody.FEMALE, "label": "Žena"}, {"id": CharacterBody.MALE, "label": "Muž"},
+			]},
+			{"kind": "choice", "prop": "build", "label": "Stavba těla", "options": [
+				{"id": "average", "label": "Střední"}, {"id": "slim", "label": "Štíhlá"}, {"id": "stocky", "label": "Statná"},
+			]},
+			{"kind": "choice", "prop": "age", "label": "Věk", "options": [
+				{"id": 15, "label": "15 let"}, {"id": 25, "label": "25 let"}, {"id": 40, "label": "40 let"},
+				{"id": 60, "label": "60 let"}, {"id": 80, "label": "80 let"},
+			]},
 			{"kind": "color", "palette": "skin", "prop": "skin_color", "label": "Pleť"},
 		],
 	},
@@ -29,6 +40,9 @@ const TABS: Array[Dictionary] = [
 		"rows": [
 			{"kind": "slot", "slot": "hair", "prop": "hair_id", "label": "Účes"},
 			{"kind": "color", "palette": "hair", "prop": "hair_color", "label": "Barva vlasů"},
+			{"kind": "choice", "prop": "lashes", "label": "Řasy", "options": [
+				{"id": false, "label": "Bez řas"}, {"id": true, "label": "S řasami"},
+			]},
 		],
 	},
 	{

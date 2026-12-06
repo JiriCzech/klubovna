@@ -5,12 +5,14 @@
 Every mode first compiles all game scripts with the debugger (tests/script_warnings_test.gd) and
 fails on any GDScript warning; the windowed autotests do not show warnings. Then, by MODE:
     warnings  nothing more
-    headless  card rules, card art, rule invariant, phone, social and evening logic tests (no window)
+    headless  card rules, card art, rule invariant, phone, social and evening logic tests, the character
+              generator test (no window)
     game      the game autotest (window)
     phone     phone logic tests and only the phone part of the game autotest (window)
     social    the friends' moods and table talk logic test
     evening   the evening logic test and only the arrival part of the game autotest (window)
-    window    card hold look-check, game autotest, room look-check, wardrobe line-up (window)
+    creator   the character generator test and the creator autotest (window)
+    window    card hold look-check, game autotest, room look-check, wardrobe line-up, creator autotest (window)
     all       headless and window (default)
 
 Writes one log per step and summary.txt into DIR (pictures of the window steps into subfolders).
@@ -41,27 +43,32 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "phone_logic": (170, ["--headless", "--script", "res://tests/phone_logic_test.gd"]),
     "social_logic": (170, ["--headless", "--script", "res://tests/social_logic_test.gd"]),
     "evening_logic": (170, ["--headless", "--script", "res://tests/evening_logic_test.gd"]),
+    "characters": (170, ["--headless", "--script", "res://tests/character_generator_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (500, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
     "wardrobe": (300, ["res://scenes/harness/wardrobe_lineup.tscn", *WINDOW, "--", "--out={out}"]),
     "phone": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--phone-test={out}"]),
     "arrival": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--arrival-test={out}"]),
+    "creator": (300, ["res://scenes/creator/character_creator.tscn", *WINDOW, "--", "--autotest={out}"]),
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
-    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic"],
+    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
-    "window": ["warnings", "hold", "auto", "lookdev", "wardrobe"],
+    "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator"],
+    "creator": ["warnings", "characters", "creator"],
     "social": ["warnings", "social_logic"],
     "evening": ["warnings", "evening_logic", "arrival"],
-    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "hold", "auto", "lookdev", "wardrobe"],
+    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "characters", "hold", "auto",
+            "lookdev", "wardrobe", "creator"],
 }
-WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone"}
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
-    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
+    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
+    r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
 

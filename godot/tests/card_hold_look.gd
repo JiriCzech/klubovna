@@ -1,5 +1,6 @@
 extends SceneTree
-## Look-check of the card hold: every body type sits at the table and holds a card. Saves screenshots
+## Look-check of the card hold: every body type sits at the table and holds a card, the friends at 25 as in the game,
+## the local player at every age in turn (15 to 80, the creator offers them all). Saves screenshots
 ## (from the table view, from the holder's eyes, from the front and from the side) and checks the grip
 ## by numbers. Needs a window, so not headless:
 ##
@@ -56,7 +57,8 @@ func _run() -> void:
 	# Friends: one body type on each of the three far seats, each with a card in the hand.
 	var friends: Array[Dictionary] = []
 	for index: int in range(FRIEND_SEATS.size()):
-		friends.append(await _seat(catalog, bodies[index % bodies.size()], FRIEND_SEATS[index], 30 + index, CardArt.BLANK, false))
+		friends.append(await _seat(catalog, bodies[index % bodies.size()], CharacterAge.DEFAULT_AGE, FRIEND_SEATS[index], 30 + index,
+				CardArt.BLANK, false))
 	await _frames(SETTLE_FRAMES)
 	_table_view(_seat_dir(LOCAL_SEAT))
 	await _shot("friends_table_view")
@@ -66,9 +68,10 @@ func _run() -> void:
 		(friend["rig"] as Node).queue_free()
 		(friend["card"] as Node).queue_free()
 
-	# The local player: every body type in turn on the near seat, seen from the table view of that seat.
+	# The local player: every body type in turn on the near seat, each at the next age, seen from the table view.
 	for index: int in range(bodies.size()):
-		var me: Dictionary = await _seat(catalog, bodies[index], LOCAL_SEAT, 50 + index, 13 + 7, true)
+		var age: int = CharacterAge.STEPS[index % CharacterAge.STEPS.size()]
+		var me: Dictionary = await _seat(catalog, bodies[index], age, LOCAL_SEAT, 50 + index, 13 + 7, true)
 		await _frames(SETTLE_FRAMES)
 		_grip_checks(me)
 		_table_view(_seat_dir(LOCAL_SEAT))
@@ -85,9 +88,9 @@ func _run() -> void:
 	_finish()
 
 
-## Seats a character of `body` and puts a card in its hand. Returns {body, seat, rig, hold, card, goal}.
-func _seat(catalog: CharacterCatalog, body: String, seat_id: String, seed_value: int, face: int, local: bool) -> Dictionary:
-	var look: CharacterAppearance = CharacterGenerator.random_appearance(seed_value, catalog)
+## Seats a character of `body` and `age` and puts a card in its hand. Returns {body, age, seat, rig, hold, card, goal}.
+func _seat(catalog: CharacterCatalog, body: String, age: int, seat_id: String, seed_value: int, face: int, local: bool) -> Dictionary:
+	var look: CharacterAppearance = CharacterGenerator.random_appearance(seed_value, catalog, [age])
 	look.body_type = body
 	var rig: CharacterRig = CharacterRig.new()
 	rig.appearance = look
@@ -118,7 +121,8 @@ func _seat(catalog: CharacterCatalog, body: String, seat_id: String, seed_value:
 	hold.card = card
 	hold.weight = 1.0
 	hold.attach = 1.0
-	return {"body": body, "seat": seat_id, "rig": rig, "hold": hold, "card": card, "goal": goal, "local": local, "probes": probes}
+	return {"body": body, "age": age, "seat": seat_id, "rig": rig, "hold": hold, "card": card, "goal": goal, "local": local,
+		"probes": probes}
 
 
 func _seat_dir(seat_id: String) -> Vector3:
@@ -156,7 +160,7 @@ func _look_from(eye: Vector3, at: Vector3) -> void:
 
 ## The grip by numbers, in the space of the card (X width, +Y out of the face, -Z to the top edge).
 func _grip_checks(who: Dictionary) -> void:
-	var tag: String = "%s on %s" % [who["body"], who["seat"]]
+	var tag: String = "%s %d on %s" % [who["body"], who["age"], who["seat"]]
 	var card: Node3D = who["card"]
 	var goal: Transform3D = who["goal"]
 	var probes: Dictionary[String, BoneAttachment3D] = who["probes"]

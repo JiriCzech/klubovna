@@ -10,8 +10,11 @@ extends SkeletonModifier3D
 ##
 ## Card axes (as `CardArt` builds it): X along the width, +Y out of the face, -Z to the top edge.
 ## Hand bone axes: +Y from the wrist to the fingers, -X to the thumb, -Z out of the palm.
+##
+## The sockets are measured on the hero's hand; `socket()` scales them to the hand of the skeleton (a woman's hand
+## is 0.88 to 0.95 of it), so every hand pinches the card the same way.
 
-## The card in the space of the hand bone: face to the thumb side, top edge beyond the knuckles.
+## The card in the space of the hero's hand bone: face to the thumb side, top edge beyond the knuckles.
 const SOCKET: Transform3D = Transform3D(
 		Basis(Vector3(0.0, 0.0, 1.0), Vector3(-1.0, 0.0, 0.0), Vector3(0.0, -1.0, 0.0)), Vector3(-0.062, 0.128, -0.014))
 ## The fist: bone (without "Right") -> turn about the bone's own X axis in degrees; negative closes the finger.
@@ -26,6 +29,8 @@ const CURL: Dictionary[String, float] = {
 const THUMB_AIM: Vector3 = Vector3(-0.30, 0.94, 0.14)
 ## Part of the hand's turn about the forearm that the forearm takes over, so the wrist is not wrung.
 const FOREARM_TWIST: float = 0.5
+## The hero's palm the sockets are measured on: RightHand to RightMiddleProximal at rest, in metres.
+const SOCKET_PALM: float = 0.08562
 
 ## Where the card should be, in the world (no scale).
 var goal: Transform3D = Transform3D.IDENTITY
@@ -40,11 +45,33 @@ var _upper: int = -1
 var _lower: int = -1
 var _hand: int = -1
 var _fingers: Dictionary[int, Quaternion] = {}       # bone -> its local rotation in the grip
+var _hand_scale: float = 0.0                          # 0 = not measured on this skeleton yet
 
 
-## Where the held thing sits in the space of the hand bone (a subclass holds something else).
+## Where the held thing sits in the space of the hand bone, scaled to this skeleton's hand.
 func socket() -> Transform3D:
+	var place: Transform3D = _socket()
+	return Transform3D(place.basis, place.origin * hand_scale())
+
+
+## The held thing's place on the hero's hand (a subclass holds something else).
+func _socket() -> Transform3D:
 	return SOCKET
+
+
+## This skeleton's hand against the hero's (the palm's length), 1 without a skeleton or its bones.
+func hand_scale() -> float:
+	if _hand_scale > 0.0:
+		return _hand_scale
+	var skel: Skeleton3D = get_skeleton()
+	if skel == null:
+		return 1.0
+	var hand: int = skel.find_bone("RightHand")
+	var knuckle: int = skel.find_bone("RightMiddleProximal")
+	if hand < 0 or knuckle < 0:
+		return 1.0
+	_hand_scale = skel.get_bone_global_rest(hand).origin.distance_to(skel.get_bone_global_rest(knuckle).origin) / SOCKET_PALM
+	return _hand_scale
 
 
 ## The grip's finger turns, bone (without "Right") -> degrees about the bone's X axis.
@@ -100,6 +127,7 @@ func _bone_world(bone_name: String) -> Vector3:
 
 func _skeleton_changed(_old_skeleton: Skeleton3D, _new_skeleton: Skeleton3D) -> void:
 	_hand = -1
+	_hand_scale = 0.0
 	_fingers.clear()
 
 
@@ -115,7 +143,10 @@ func _process_modification_with_delta(_delta: float) -> void:
 	if weight > 0.001:
 		var amount: float = smoothstep(0.0, 1.0, weight)
 		var now: Transform3D = skel.get_bone_global_pose(_hand)
-		var wanted: Transform3D = (to_world.affine_inverse() * goal * socket().affine_inverse()).orthonormalized()
+		# The goal in the skeleton's space without the model's scale (an age's height), then the socket in the hand's
+		# own units: the hand goes where the card below is drawn.
+		var goal_local: Transform3D = to_world.affine_inverse() * goal
+		var wanted: Transform3D = Transform3D(goal_local.basis.orthonormalized(), goal_local.origin) * socket().affine_inverse()
 		var target: Transform3D = now.orthonormalized().interpolate_with(wanted, amount)
 		CharacterHandRest.solve_arm(skel, _upper, _lower, _hand, target.origin)
 		_turn_hand(skel, target.basis)

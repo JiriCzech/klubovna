@@ -10,6 +10,7 @@ extends Control
 
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
 const SEATED: Dictionary[String, int] = {"north": 11, "east": 23, "west": 42}   # seat -> generator seed
+const SEATED_AGES: Array[int] = [CharacterAge.DEFAULT_AGE]                        # young adults, as the game's friends
 const SEAT_FORWARD: float = 0.04        # the sitting pose keeps the hips this far in front of the seat centre
 const MOVE_SPEED: float = 2.2
 const LOOK_SPEED: float = 0.0032
@@ -89,7 +90,7 @@ func _build() -> void:
 	if catalog != null and not _room.data.is_empty():
 		for seat: String in SEATED:
 			var rig: CharacterRig = CharacterRig.new()
-			rig.appearance = CharacterGenerator.random_appearance(SEATED[seat], catalog)
+			rig.appearance = CharacterGenerator.random_appearance(SEATED[seat], catalog, SEATED_AGES)
 			rig.initial_animation = CharacterRig.ANIM_SIT_TABLE
 			var seat_xform: Transform3D = _room.seat_transform(seat)
 			rig.transform = seat_xform.translated_local(Vector3(0.0, 0.0, SEAT_FORWARD))

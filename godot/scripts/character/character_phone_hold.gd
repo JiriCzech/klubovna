@@ -27,7 +27,7 @@ const PHONE_CURL: Dictionary[String, float] = {
 const PHONE_THUMB_AIM: Vector3 = Vector3(-0.85, -0.25, 0.45)
 
 
-func socket() -> Transform3D:
+func _socket() -> Transform3D:
 	return PHONE_SOCKET
 
 

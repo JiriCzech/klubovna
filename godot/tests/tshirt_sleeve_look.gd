@@ -91,7 +91,7 @@ func _run() -> void:
 
 ## Seats a character of `body` in the T-shirt. Returns {rig, card, Left, Right}: the last two follow the upper arms.
 func _seat(catalog: CharacterCatalog, body: String, holding: bool) -> Dictionary:
-	var look: CharacterAppearance = CharacterGenerator.random_appearance(41, catalog)
+	var look: CharacterAppearance = CharacterGenerator.random_appearance(41, catalog, [CharacterAge.DEFAULT_AGE])
 	look.body_type = body
 	look.hoodie_id = "tshirt_basic"
 	look.hoodie_color = SHIRT
