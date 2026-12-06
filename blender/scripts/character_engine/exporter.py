@@ -41,9 +41,9 @@ FACE_SUBD_L2_NAMES: Set[str] = {
 }
 
 
-# Head meshes a character shows only by choice (Godot's `CharacterAppearance.lashes`): the part export keeps
-# them in the head file, the baked export (one fixed look, the default one) leaves them out.
-OPTIONAL_HEAD_NAMES: Set[str] = {"Char_Lashes_L", "Char_Lashes_R"}
+# Head meshes a character shows only by choice (Godot's `CharacterAppearance.lashes` and `age`): the part export
+# keeps them in the head file, the baked export (one fixed look, the default one) leaves them out.
+OPTIONAL_HEAD_NAMES: Set[str] = {"Char_Lashes_L", "Char_Lashes_R", "Char_Wrinkles_1", "Char_Wrinkles_2", "Char_Wrinkles_3"}
 
 
 EXPOSED_FACE_ATTR = "klub_exposed"

@@ -178,8 +178,8 @@ func hidden_region_mask(appearance: CharacterAppearance) -> int:
 	return mask
 
 
-## Names of the head-file meshes to hide: those a worn part covers (its `hides_head`, the ears under a bob)
-## and the eyelashes when the appearance has none.
+## Names of the head-file meshes to hide: those a worn part covers (its `hides_head`, the ears under a bob),
+## the eyelashes when the appearance has none, and the wrinkles beyond its age (`CharacterAge`).
 func hidden_head_nodes(appearance: CharacterAppearance) -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
 	var worn: Dictionary[String, String] = worn_parts(appearance)
@@ -190,6 +190,7 @@ func hidden_head_nodes(appearance: CharacterAppearance) -> PackedStringArray:
 	if not appearance.lashes:
 		for node_name: String in LASH_NODES:
 			out.append(node_name)
+	out.append_array(CharacterAge.hidden_wrinkle_nodes(appearance.age))
 	return out
 
 

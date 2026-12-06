@@ -437,6 +437,56 @@ def add_mouth_shape_keys(head_obj: bpy.types.Object, spec: CharacterSpec) -> Lis
     return ["Basis", "Mouth_Smile", "Mouth_Shock", "Mouth_Frown"]
 
 
+def transfer_mouth_shape_keys(head_obj: bpy.types.Object, target_obj: bpy.types.Object) -> int:
+    """Give a rigid head item that lies on the skin (the wrinkles) the head's shape keys: every vertex moves like
+    the nearest point of the head's cage, interpolated over that face. Returns how many vertices move at all."""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.interpolate import poly_3d_calc
+
+    keys = head_obj.data.shape_keys
+    if keys is None:
+        return 0
+    basis = keys.reference_key
+    head_world = head_obj.matrix_world
+    base = [head_world @ d.co for d in basis.data]
+    polys = [tuple(poly.vertices) for poly in head_obj.data.polygons]
+    bvh = BVHTree.FromPolygons(base, polys)
+    others = [kb for kb in keys.key_blocks if kb != basis]
+    moved_by = [[head_world.to_3x3() @ (kb.data[i].co - basis.data[i].co) for i in range(len(base))] for kb in others]
+
+    mesh = target_obj.data
+    to_local = target_obj.matrix_world.inverted().to_3x3()
+    deltas: List[List[Vector]] = [[] for _kb in others]
+    moving = 0
+    for v in mesh.vertices:
+        world = target_obj.matrix_world @ v.co
+        loc, _nrm, face, _dist = bvh.find_nearest(world)
+        corners = polys[face]
+        weights = poly_3d_calc([base[i] for i in corners], loc)
+        moves = False
+        for k in range(len(others)):
+            d = Vector((0.0, 0.0, 0.0))
+            for w, i in zip(weights, corners):
+                d += moved_by[k][i] * w
+            d = to_local @ d
+            deltas[k].append(d)
+            moves = moves or d.length > 1e-6
+        moving += int(moves)
+
+    if mesh.shape_keys is not None:
+        target_obj.shape_key_clear()
+    target_obj.shape_key_add(name="Basis", from_mix=False)
+    for k, kb in enumerate(others):
+        new_key = target_obj.shape_key_add(name=kb.name, from_mix=False)
+        for i, v in enumerate(mesh.vertices):
+            new_key.data[i].co = v.co + deltas[k][i]
+        new_key.value = 0.0
+        new_key.slider_min = 0.0
+        new_key.slider_max = 1.0
+    mesh.update()
+    return moving
+
+
 def _bind_body_with_clean_weights(body_obj: bpy.types.Object, arm_obj: bpy.types.Object, spec: CharacterSpec) -> None:
     """Bind `Char_Body` via ARMATURE_AUTO (excluding face & spring bones), refine groin/hips, cap to 4 influences."""
     arm_data = arm_obj.data
@@ -1023,6 +1073,10 @@ def build_character_rig(
     _assign_rigid_bone(char_objs["Char_Eyebrow_R"], arm_obj, "RightEyebrow")
     _assign_rigid_bone(char_objs["Char_Lashes_L"], arm_obj, "Head")
     _assign_rigid_bone(char_objs["Char_Lashes_R"], arm_obj, "Head")
+    from .wrinkles import WRINKLE_NAMES
+    for wrinkle_name in WRINKLE_NAMES:
+        transfer_mouth_shape_keys(char_objs["Char_Head"], char_objs[wrinkle_name])
+        _assign_rigid_bone(char_objs[wrinkle_name], arm_obj, "Head")
 
     for hair_obj in outfit_groups.get("hair", []):
         _assign_rigid_bone(hair_obj, arm_obj, "Head")

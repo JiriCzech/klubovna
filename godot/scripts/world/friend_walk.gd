@@ -37,6 +37,7 @@ var seconds: float = 0.0
 var _next: int = 0
 var _stuck_left: float = STUCK_SEC
 var _nearest: float = INF
+var _pace: float = 1.0                 # older friends walk slower (`CharacterAge.walk_share`)
 
 
 ## The floor points from `door_inside` to the place behind the chair `seat` (its floor point, +Z
@@ -68,6 +69,8 @@ static func _ring_dir(angle: float) -> Vector3:
 func _init(walker: PlayerController, points: PackedVector3Array) -> void:
 	body = walker
 	path = points
+	if walker != null and walker.appearance != null:
+		_pace = CharacterAge.walk_share(walker.appearance.age)
 
 
 ## True once the last point is reached (the body then stands still).
@@ -92,7 +95,7 @@ func step(delta: float) -> bool:
 		return false
 	var off: float = wrapf(atan2(-to.x, -to.z) - body.rotation.y, -PI, PI)
 	body.add_look(clampf(off, -TURN_SPEED * delta, TURN_SPEED * delta), 0.0)
-	var forward: float = 0.0 if absf(off) > TURN_IN_PLACE else WALK_SHARE * (1.0 - 0.5 * absf(off) / TURN_IN_PLACE)
+	var forward: float = 0.0 if absf(off) > TURN_IN_PLACE else WALK_SHARE * _pace * (1.0 - 0.5 * absf(off) / TURN_IN_PLACE)
 	body.set_move(Vector2(0.0, forward))
 	if distance < _nearest - PROGRESS:
 		_nearest = distance

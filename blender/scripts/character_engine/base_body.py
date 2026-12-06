@@ -1328,6 +1328,7 @@ def build_character_base(
 ) -> Dict[str, bpy.types.Object]:
     """Generate all base character objects in collection 'Character_Base'."""
     from . import face_features  # lazy import (face_features reuses helpers from this module)
+    from . import wrinkles
 
     collection = _get_or_create_collection("Character_Base")
 
@@ -1350,6 +1351,7 @@ def build_character_base(
     created["Char_Eyebrow_R"] = face_features.build_eyebrow("Char_Eyebrow_R", -1.0, spec, surf, collection, materials)
     created["Char_Lashes_L"] = _build_lashes("Char_Lashes_L", eye_l_center, 1.0, spec, surf, collection, materials)
     created["Char_Lashes_R"] = _build_lashes("Char_Lashes_R", eye_r_center, -1.0, spec, surf, collection, materials)
+    created.update(wrinkles.build_wrinkles(spec, surf, collection, materials))
 
     created["Char_Nose"] = face_features.build_nose(spec, surf, collection, materials)
     created["Char_Ear_L"] = face_features.build_ear("Char_Ear_L", 1.0, spec, surf, collection, materials)

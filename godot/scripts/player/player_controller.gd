@@ -161,7 +161,7 @@ func _physics_process(delta: float) -> void:
 	if speed > 0.25:
 		if rig.get_current_anim() != CharacterRig.ANIM_WALK_LOOP:
 			rig.play_anim(CharacterRig.ANIM_WALK_LOOP, 0.15)
-		rig.set_animation_speed(clampf(speed / WALK_CLIP_SPEED, 0.6, 2.4))
+		rig.set_animation_speed(clampf(speed / (WALK_CLIP_SPEED * rig.stride_scale()), 0.6, 2.4))
 	elif rig.get_current_anim() != CharacterRig.ANIM_IDLE_STAND:
 		rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.2)
 		rig.set_animation_speed(1.0)

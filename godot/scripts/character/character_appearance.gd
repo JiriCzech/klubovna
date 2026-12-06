@@ -36,6 +36,8 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export var body_type: String = DEFAULT_ARCHETYPE_ID
 @export var head_shape: String = DEFAULT_ARCHETYPE_ID
 @export var face_id: String = DEFAULT_ARCHETYPE_ID
+## Age in years, one of CharacterAge.STEPS: height, head size, posture, pace, wrinkles and brows follow it.
+@export_enum("15:15", "25:25", "40:40", "60:60", "80:80") var age: int = CharacterAge.DEFAULT_AGE
 
 ## Part ids of the catalog slots "top", "bottoms" and "shoes". The top keeps its first name, `hoodie_id`
 ## (and `hoodie_color` / `hoodie_accent_color`), so saved characters stay readable.
@@ -75,6 +77,7 @@ func to_dict() -> Dictionary:
 		"body_type": body_type,
 		"head_shape": head_shape,
 		"face_id": face_id,
+		"age": age,
 		"hoodie_id": hoodie_id,
 		"bottoms_id": bottoms_id,
 		"shoes_id": shoes_id,
@@ -104,6 +107,7 @@ static func from_dict(data: Dictionary) -> CharacterAppearance:
 	appearance.body_type = _parse_string(data.get("body_type", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
 	appearance.head_shape = _parse_string(data.get("head_shape", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
 	appearance.face_id = _parse_string(data.get("face_id", DEFAULT_ARCHETYPE_ID), DEFAULT_ARCHETYPE_ID)
+	appearance.age = CharacterAge.snap(roundi(_parse_float(data.get("age", CharacterAge.DEFAULT_AGE), CharacterAge.DEFAULT_AGE)))
 	appearance.hoodie_id = _parse_string(data.get("hoodie_id", DEFAULT_HOODIE_ID), DEFAULT_HOODIE_ID)
 	appearance.bottoms_id = _parse_string(data.get("bottoms_id", DEFAULT_BOTTOMS_ID), DEFAULT_BOTTOMS_ID)
 	appearance.shoes_id = _parse_string(data.get("shoes_id", DEFAULT_SHOES_ID), DEFAULT_SHOES_ID)

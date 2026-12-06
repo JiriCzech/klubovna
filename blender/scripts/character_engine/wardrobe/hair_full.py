@@ -182,9 +182,12 @@ def _band_lo(abs_phi: float) -> float:
 
 
 def _band_hi(abs_phi: float) -> float:
-    """Upper edge of the hair ring: up to the bulge at the back of the head (1.462 m), waving; the crown stays
-    bare; the ring thins out at the temples."""
-    high = 1.462 - 0.010 * _smooth(abs_phi / 90.0) + 0.0045 * math.cos(math.radians(abs_phi * 8.0))
+    """Upper edge of the hair ring: up to the bulge at the back of the head (about 1.465 m) in uneven tufts (two
+    waves of different length, together up to 8 mm, so the edge does not read as a band); the crown stays bare;
+    the ring thins out at the temples."""
+    a = math.radians(abs_phi)
+    tufts = 0.0050 * math.cos(a * 7.0 + 0.6) + 0.0030 * math.cos(a * 12.0 + 1.9)
+    high = 1.465 - 0.012 * _smooth(abs_phi / 90.0) + tufts
     t = _smooth((abs_phi - 100.0) / 22.0)
     return high * (1.0 - t) + (_band_lo(abs_phi) + 0.016) * t
 
@@ -193,9 +196,12 @@ _BAND_ROWS = (0.0, 0.06, 0.22, 0.42, 0.62, 0.80, 0.93, 1.0)
 
 
 def _thick_band(phi: float, t: float) -> float:
-    """4 mm at the nape line, 11 mm over the middle, 2.5 mm at the upper edge; thinner at the temple ends."""
+    """4 mm at the nape line, 11 mm over the middle, 2.5 mm at the upper edge; thinner at the temple ends. Round
+    the head the middle ripples by up to 30 % in uneven clumps, so the ring shows locks instead of one cushion."""
     ends = 1.0 - 0.6 * _smooth((abs(phi) - 105.0) / 17.0)
-    body = 0.0025 + 0.0080 * math.sin(math.pi * t ** 0.85) ** 0.7 + 0.0015 * (1.0 - t)
+    a = math.radians(phi)
+    clumps = 1.0 + (0.20 * math.cos(a * 19.0 + 0.7) + 0.10 * math.cos(a * 31.0 + 2.1)) * math.sin(math.pi * t)
+    body = 0.0025 + 0.0080 * math.sin(math.pi * t ** 0.85) ** 0.7 * clumps + 0.0015 * (1.0 - t)
     return body * ends
 
 
@@ -209,7 +215,7 @@ _STYLES: Dict[str, Dict[str, object]] = {
     "hair_bun": {"rim": _rim_soft, "thickness": _thick_soft, "extras": _bun},
     "hair_receding": {"rim": _rim_receding, "thickness": _thick_receding, "z_split": 1.535},
     "hair_horseshoe": {"band": {"phi_max": 122.0, "lo": _band_lo, "hi": _band_hi, "thickness": _thick_band,
-                                "rows": _BAND_ROWS}},
+                                "rows": _BAND_ROWS, "n_cols": 72}},
 }
 FULL_HAIR_IDS = tuple(_STYLES)
 
@@ -229,7 +235,7 @@ def build_hair_full(
     band = style.get("band")
     if band is not None:
         build_head_band(bm, surf, phi_max=band["phi_max"], rim_lo=band["lo"], rim_hi=band["hi"],
-                        thickness=band["thickness"], rows=band.get("rows"), bury=0.003)
+                        thickness=band["thickness"], rows=band.get("rows"), n_cols=band.get("n_cols", 44), bury=0.003)
     else:
         build_head_shell(
             bm,

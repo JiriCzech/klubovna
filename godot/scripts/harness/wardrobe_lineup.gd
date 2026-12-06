@@ -5,7 +5,8 @@ extends Node3D
 ##   godot --path godot res://scenes/harness/wardrobe_lineup.tscn -- --out=<dir>
 ##
 ## Fails when a garment, a hairstyle or a body type of the catalog is not worn in any outfit below, a
-## character was not assembled, or a head mesh is shown or hidden against the look (lashes, ears under a bob).
+## character was not assembled, a head mesh is shown or hidden against the look (lashes, ears under a bob,
+## the wrinkle set of the age), or an age does not change the body as `CharacterAge` says (`_age_problems`).
 
 const SHOT_SIZE: Vector2i = Vector2i(1600, 900)
 const SPACING: float = 0.86
@@ -105,6 +106,60 @@ const OUTFITS_E: Array[Dictionary] = [
 		"shoe": Color(0.13, 0.45, 0.48), "sole": Color(0.93, 0.93, 0.91)},
 ]
 
+## Sixth and seventh rows: ages (`CharacterAge`) on men and on women: 15, 40, 60 and 80 (25 is every other row),
+## in grey, silver and white hair for the older ones, the oldest with glasses.
+const OUTFITS_F: Array[Dictionary] = [
+	{"top": "hoodie_basic", "bottoms": "shorts_relaxed", "shoes": "sneakers_chunky", "body": "slim", "age": 15,
+		"head": "hero", "face": "big_eyes", "hair": "hair_fringe", "hair_color": Color(0.35, 0.22, 0.14),
+		"main": Color(0.13, 0.45, 0.48), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.93, 0.93, 0.91), "sole": Color(0.12, 0.12, 0.13)},
+	{"top": "sweater_crew", "bottoms": "jeans_straight", "shoes": "sneakers_chunky", "body": "hero", "age": 40,
+		"head": "wide", "face": "hero", "hair": "hair_short", "hair_color": Color(0.22, 0.14, 0.09),
+		"main": Color(0.16, 0.38, 0.27), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.20, 0.36, 0.62),
+		"shoe": Color(0.36, 0.22, 0.12), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "tee_long", "bottoms": "jeans_straight", "shoes": "plimsolls", "body": "stocky", "age": 60,
+		"head": "round", "face": "small_close", "hair": "hair_receding", "hair_color": Color(0.62, 0.62, 0.62),
+		"brow_relax": 0.5,
+		"main": Color(0.20, 0.36, 0.62), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.21, 0.21, 0.22), "sole": Color(0.93, 0.93, 0.91)},
+	{"top": "sweater_crew", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "hero", "age": 80,
+		"head": "pear", "face": "wide_mouth", "hair": "hair_horseshoe", "hair_color": Color(0.93, 0.92, 0.89),
+		"glasses": "glasses_round", "brow_relax": 0.6,
+		"main": Color(0.42, 0.28, 0.55), "accent": Color(0.80, 0.65, 0.20), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.36, 0.22, 0.12), "sole": Color(0.84, 0.82, 0.76)},
+]
+const OUTFITS_G: Array[Dictionary] = [
+	{"top": "hoodie_basic", "bottoms": "jeans_straight", "shoes": "sneakers_chunky", "body": "female_slim", "age": 15,
+		"head": "egg", "face": "big_eyes", "hair": "hair_ponytail", "hair_color": Color(0.52, 0.33, 0.18),
+		"lashes": true, "brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.82, 0.50, 0.60), "accent": Color(0.93, 0.92, 0.88), "pants": Color(0.20, 0.36, 0.62),
+		"shoe": Color(0.93, 0.93, 0.91), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "tee_long", "bottoms": "jeans_straight", "shoes": "plimsolls", "body": "female", "age": 40,
+		"head": "long", "face": "hero", "hair": "hair_bob", "hair_color": Color(0.09, 0.07, 0.06),
+		"lashes": true, "brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.70, 0.20, 0.18), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.21, 0.21, 0.22), "sole": Color(0.93, 0.93, 0.91)},
+	{"top": "sweater_crew", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "female_stocky", "age": 60,
+		"head": "round", "face": "small_close", "hair": "hair_bun", "hair_color": Color(0.80, 0.80, 0.78),
+		"lashes": true, "brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.13, 0.45, 0.48), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.64, 0.65, 0.66), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "sweater_crew", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "female", "age": 80,
+		"head": "pear", "face": "wide_mouth", "hair": "hair_curly", "hair_color": Color(0.93, 0.92, 0.89),
+		"glasses": "glasses_round", "lashes": true, "brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.85, 0.48, 0.15), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.42, 0.28, 0.55), "sole": Color(0.84, 0.82, 0.76)},
+]
+## Least forward lean of the head (metres, the Head bone against the hips, over the same character at 25) at
+## the ages that stoop; other ages stay within AGE_STILL. The gaze may tilt down by at most AGE_GAZE_DEG.
+const AGE_STOOP_MIN: Dictionary[int, float] = {60: 0.020, 80: 0.060}
+const AGE_STILL: float = 0.005
+const AGE_GAZE_DEG: float = 4.0
+## The card table's top (`assets/room/room.json`): seated characters of every age rest their hands on it, the lowest
+## hand bone between HANDS_ABOVE_TABLE (the game's `seated_hands_above_table` limits).
+const AGE_TABLE_TOP: float = 0.70
+const HANDS_ABOVE_TABLE: Vector2 = Vector2(0.006, 0.04)
+
 ## Views: file name, outfits, animation, turn of the characters (degrees), camera position and target.
 var _views: Array[Dictionary] = [
 	{"name": "a1_stand_front", "set": OUTFITS_A, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
@@ -175,6 +230,38 @@ var _views: Array[Dictionary] = [
 		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
 	{"name": "e6_heads_back", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 180.0,
 		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "f1_stand_front", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "f2_stand_side", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 85.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "f3_heads_left", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(-0.86, 1.36, 1.8), "at": Vector3(-0.86, 1.30, 0.0)},
+	{"name": "f4_heads_right", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.86, 1.36, 1.8), "at": Vector3(0.86, 1.30, 0.0)},
+	{"name": "f5_sit_side", "set": OUTFITS_F, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 95.0,
+		"eye": Vector3(0.0, 1.05, 5.0), "at": Vector3(0.0, 0.66, 0.0)},
+	{"name": "f6_walk", "set": OUTFITS_F, "anim": CharacterRig.ANIM_WALK_LOOP, "yaw": 62.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "f7_face_80", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(1.29, 1.29, 1.0), "at": Vector3(1.29, 1.27, 0.0)},
+	{"name": "f8_face_40", "set": OUTFITS_F, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(-0.43, 1.37, 1.0), "at": Vector3(-0.43, 1.35, 0.0)},
+	{"name": "g1_stand_front", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "g2_stand_side", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 85.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "g3_heads_left", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(-0.86, 1.36, 1.8), "at": Vector3(-0.86, 1.30, 0.0)},
+	{"name": "g4_heads_right", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.86, 1.36, 1.8), "at": Vector3(0.86, 1.30, 0.0)},
+	{"name": "g5_sit_side", "set": OUTFITS_G, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 95.0,
+		"eye": Vector3(0.0, 1.05, 5.0), "at": Vector3(0.0, 0.66, 0.0)},
+	{"name": "g6_walk", "set": OUTFITS_G, "anim": CharacterRig.ANIM_WALK_LOOP, "yaw": 62.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "g7_face_80", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(1.29, 1.27, 1.0), "at": Vector3(1.29, 1.25, 0.0)},
+	{"name": "g8_face_60", "set": OUTFITS_G, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.43, 1.31, 1.0), "at": Vector3(0.43, 1.29, 0.0)},
 ]
 
 var _out_dir: String = ""
@@ -241,6 +328,7 @@ func _run() -> void:
 			problems.append("character %d was not assembled" % i)
 
 	DirAccess.make_dir_recursive_absolute(_out_dir)
+	problems.append_array(await _age_problems(rigs))
 	var current_set: Array = []
 	for view: Dictionary in _views:
 		var outfits: Array = view["set"]
@@ -272,6 +360,9 @@ func _head_problems(rig: CharacterRig, outfit: Dictionary) -> PackedStringArray:
 	var wanted: Dictionary[String, bool] = {
 		"Char_Lashes_L": lashes, "Char_Lashes_R": lashes, "Char_Ear_L": ears, "Char_Ear_R": ears,
 	}
+	var level: int = CharacterAge.wrinkle_level(int(outfit.get("age", CharacterAge.DEFAULT_AGE)))
+	for index: int in range(CharacterAge.WRINKLE_NODES.size()):
+		wanted[CharacterAge.WRINKLE_NODES[index]] = index == level - 1
 	var skeleton: Skeleton3D = rig.get_skeleton()
 	for node_name: String in wanted:
 		var mesh_node: MeshInstance3D = skeleton.get_node_or_null(node_name) as MeshInstance3D if skeleton != null else null
@@ -282,6 +373,116 @@ func _head_problems(rig: CharacterRig, outfit: Dictionary) -> PackedStringArray:
 	return out
 
 
+## Age (`CharacterAge`): every outfit of the age rows is measured at 25 and at its age, standing and seated with
+## its hands on a table (bone poses as drawn, after the modifiers). Its eyes stand at the age's height share, its
+## head has the age's size, at 60 and 80 the head leans forward of the hips (AGE_STOOP_MIN) with the gaze nearly
+## level, the seated hips rest where they rest at 25, the hands lie on the table, and no bone is NaN.
+func _age_problems(rigs: Array[CharacterRig]) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for outfits: Array[Dictionary] in [OUTFITS_F, OUTFITS_G]:
+		var measured: Array[Array] = []        # [at 25, at the age] of per-rig dictionaries
+		for aged: bool in [false, true]:
+			var looks: Array[Dictionary] = []
+			for i: int in range(rigs.size()):
+				var look: CharacterAppearance = _look(outfits[i], i)
+				if not aged:
+					look.age = CharacterAge.DEFAULT_AGE
+				rigs[i].apply_appearance(look)
+				rigs[i].rotation.y = 0.0
+				rigs[i].play_anim(CharacterRig.ANIM_IDLE_STAND, 0.0)
+				looks.append({"eye": (rigs[i].rest_height("LeftEye", NAN) + rigs[i].rest_height("RightEye", NAN)) * 0.5})
+			var stand: Array[Dictionary] = await _drawn_poses(rigs)
+			for i: int in range(rigs.size()):
+				rigs[i].play_anim(CharacterRig.ANIM_SIT_TABLE, 0.0)
+				rigs[i].set_hand_rest_height(AGE_TABLE_TOP)
+			var sit: Array[Dictionary] = await _drawn_poses(rigs)
+			for i: int in range(rigs.size()):
+				rigs[i].clear_hand_rest()
+				looks[i]["stand"] = stand[i]
+				looks[i]["sit"] = sit[i]
+			measured.append(looks)
+		for i: int in range(rigs.size()):
+			var age: int = int(outfits[i]["age"])
+			var tag: String = "age %d on %s" % [age, outfits[i]["body"]]
+			var young: Dictionary = measured[0][i]
+			var old: Dictionary = measured[1][i]
+			var height: float = float(old["eye"]) / float(young["eye"])
+			if absf(height - CharacterAge.height_scale(age)) > 0.005:
+				out.append("%s: eyes at %.3f of the height at 25, not %.3f" % [tag, height, CharacterAge.height_scale(age)])
+			var old_stand: Dictionary = old["stand"]
+			var young_stand: Dictionary = young["stand"]
+			var head: float = (old_stand["Head"] as Transform3D).basis.get_scale().x / height
+			if absf(head - CharacterAge.head_scale(age)) > 0.01:
+				out.append("%s: head %.3f of its size at 25, not %.3f" % [tag, head, CharacterAge.head_scale(age)])
+			var lean: float = _lean(old_stand) - _lean(young_stand)
+			var wanted_lean: float = AGE_STOOP_MIN.get(age, 0.0)
+			if wanted_lean > 0.0 and lean < wanted_lean:
+				out.append("%s: head %.3f m further forward than at 25, not at least %.3f" % [tag, lean, wanted_lean])
+			elif wanted_lean == 0.0 and absf(lean) > AGE_STILL:
+				out.append("%s: head moved %.3f m forward of the hips" % [tag, lean])
+			var gaze: float = _gaze_pitch(old_stand) - _gaze_pitch(young_stand)
+			if absf(gaze) > AGE_GAZE_DEG:
+				out.append("%s: gaze tilted %.1f deg against the gaze at 25" % [tag, gaze])
+			var hips: float = (old["sit"]["Hips"] as Transform3D).origin.y - (young["sit"]["Hips"] as Transform3D).origin.y
+			if absf(hips) > 0.005:
+				out.append("%s: seated hips %.3f m off the seat height at 25" % [tag, hips])
+			var hands: float = _lowest_hand(old["sit"]) - AGE_TABLE_TOP
+			if hands < HANDS_ABOVE_TABLE.x or hands > HANDS_ABOVE_TABLE.y:
+				out.append("%s: seated hands %.3f m above the table" % [tag, hands])
+			for pose_set: Dictionary in [old_stand, old["sit"]]:
+				for bone_name: String in pose_set:
+					var pose: Transform3D = pose_set[bone_name]
+					if not (pose.origin.is_finite() and pose.basis.x.is_finite() and pose.basis.y.is_finite()
+							and pose.basis.z.is_finite()):
+						out.append("%s: bone %s is not finite" % [tag, bone_name])
+	return out
+
+
+## Height of the lowest bone of either hand and its fingers (rig space; the rigs stand on the floor).
+func _lowest_hand(poses: Dictionary) -> float:
+	var lowest: float = INF
+	for bone_name: String in poses:
+		for part: String in ["Hand", "Thumb", "Index", "Middle", "Ring", "Little"]:
+			if bone_name.contains(part):
+				lowest = minf(lowest, (poses[bone_name] as Transform3D).origin.y)
+	return lowest
+
+
+## Forward lean of the head: the Head bone's origin ahead of the hips (rig space, the face towards +Z).
+func _lean(poses: Dictionary) -> float:
+	return (poses["Head"] as Transform3D).origin.z - (poses["Hips"] as Transform3D).origin.z
+
+
+## Pitch of the left eye's gaze in degrees (the eye bone's +Y looks forward; up is positive).
+func _gaze_pitch(poses: Dictionary) -> float:
+	var forward: Vector3 = (poses["LeftEye"] as Transform3D).basis.y.normalized()
+	return rad_to_deg(asin(clampf(forward.y, -1.0, 1.0)))
+
+
+## The bone poses of every rig as drawn (in rig space), read in `skeleton_updated` after SETTLE_FRAMES: the
+## skeleton restores the poses the modifiers changed once it has drawn them.
+func _drawn_poses(rigs: Array[CharacterRig]) -> Array[Dictionary]:
+	for _i: int in range(SETTLE_FRAMES):
+		await get_tree().process_frame
+	var out: Array[Dictionary] = []
+	var pending: Array[int] = [rigs.size()]
+	for rig: CharacterRig in rigs:
+		var poses: Dictionary[String, Transform3D] = {}
+		out.append(poses)
+		var skeleton: Skeleton3D = rig.get_skeleton()
+		var grab: Callable = func() -> void:
+			var to_rig: Transform3D = rig.global_transform.affine_inverse() * skeleton.global_transform
+			for bone: int in range(skeleton.get_bone_count()):
+				poses[skeleton.get_bone_name(bone)] = to_rig * skeleton.get_bone_global_pose(bone)
+			pending[0] -= 1
+		skeleton.skeleton_updated.connect(grab, CONNECT_ONE_SHOT)
+	for _frame: int in range(30):
+		if pending[0] <= 0:
+			break
+		await get_tree().process_frame
+	return out
+
+
 func _all_outfits() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	out.append_array(OUTFITS_A)
@@ -289,6 +490,8 @@ func _all_outfits() -> Array[Dictionary]:
 	out.append_array(OUTFITS_C)
 	out.append_array(OUTFITS_D)
 	out.append_array(OUTFITS_E)
+	out.append_array(OUTFITS_F)
+	out.append_array(OUTFITS_G)
 	return out
 
 
@@ -298,6 +501,8 @@ func _look(outfit: Dictionary, index: int) -> CharacterAppearance:
 	look.head_shape = String(outfit.get("head", CharacterCatalog.HERO_ID))
 	look.face_id = String(outfit.get("face", CharacterCatalog.HERO_ID))
 	look.lashes = bool(outfit.get("lashes", false))
+	look.age = int(outfit.get("age", CharacterAge.DEFAULT_AGE))
+	look.glasses_id = String(outfit.get("glasses", "none"))
 	look.brow_relax = float(outfit.get("brow_relax", 0.0))
 	look.brow_thickness = float(outfit.get("brow_thickness", CharacterAppearance.DEFAULT_BROW_THICKNESS))
 	look.hoodie_id = outfit["top"]

@@ -184,6 +184,7 @@ BASE_COLORS: Dict[str, Any] = {
     "Mat_MouthInner": ["skin_color", 0.66],
     "Mat_Brow": ["hair_color", 0.18],
     "Mat_Lash": ["hair_color", 0.60],
+    "Mat_Wrinkle": ["skin_color", 0.30],
     "Mat_EyeWhite": None,
     "Mat_EyePupil": None,
 }

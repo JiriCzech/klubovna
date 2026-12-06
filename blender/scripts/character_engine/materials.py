@@ -90,6 +90,11 @@ def build_character_materials(spec: CharacterSpec) -> Dict[str, bpy.types.Materi
         "Mat_Lash", tuple(c * 0.45 for c in spec.brow_srgb), roughness=0.70, spec_ior=0.32
     )
 
+    # 4c. Mat_Wrinkle - age wrinkles on the skin (Godot: the skin colour darkened)
+    materials["Mat_Wrinkle"] = _make_pbr_mat(
+        "Mat_Wrinkle", tuple(c * 0.70 for c in spec.skin_srgb), roughness=0.55, spec_ior=0.40
+    )
+
     # 5. Mat_MouthInner - Subtle dark warm interior for clean mouth readability
     materials["Mat_MouthInner"] = _make_pbr_mat("Mat_MouthInner", spec.mouth_inner_srgb, roughness=0.68, spec_ior=0.35)
 

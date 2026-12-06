@@ -84,6 +84,18 @@ var _impulse_duration: float = 0.42
 var _impulse_strength: float = 0.0
 var _model_rest_pos: Vector3 = Vector3.ZERO
 var _model_rest_rot: Vector3 = Vector3.ZERO
+var _model_base_pos: Vector3 = Vector3.ZERO
+
+# Age (`CharacterAge`): the model's scale, the hips' height in the sit clip (the Model's own space) for the
+# seated lift, and the posture modifier.
+var _age_scale: float = 1.0
+var _sit_hips: float = NAN
+var _posture: CharacterPosture = null
+
+# Head-file meshes other than the head that carry the mouth's shape keys (the wrinkles), and their indices
+# of Mouth_Smile, Mouth_Shock and Mouth_Frown (-1 = missing).
+var _mouth_meshes: Array[MeshInstance3D] = []
+var _mouth_shape_idx: Array[Vector3i] = []
 
 
 func _ready() -> void:
@@ -93,6 +105,7 @@ func _ready() -> void:
 	_resolve_rig_nodes()
 	_duplicate_instance_materials()
 	_setup_animations()
+	_setup_posture()
 	_setup_face_modifier()
 	_setup_spring_bones()
 	_apply_hand_rest()
@@ -126,14 +139,65 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 	else:
 		_apply_baked(new_appearance)
 
+	_apply_age(new_appearance)
 	if _face_modifier != null:
 		_face_modifier.eye_scale_factor = clampf(new_appearance.eye_scale, 0.5, 1.5)
-		_face_modifier.brow_thickness_factor = clampf(new_appearance.brow_thickness, 0.5, 1.5)
+		_face_modifier.brow_thickness_factor = clampf(
+				new_appearance.brow_thickness * CharacterAge.brow_scale(new_appearance.age), 0.5, 1.5)
 		_face_modifier.brow_relax_factor = clampf(new_appearance.brow_relax, 0.0, 1.0)
 
 
 func is_modular() -> bool:
 	return _assembler != null
+
+
+## Height, head size and posture of the appearance's age (`CharacterAge`). The wrinkles are head-file meshes
+## that the assembler shows by age.
+func _apply_age(look: CharacterAppearance) -> void:
+	_age_scale = CharacterAge.height_scale(look.age)
+	if _model_root != null:
+		_model_root.scale = Vector3.ONE * _age_scale
+	if _posture != null:
+		_posture.stoop_degrees = CharacterAge.stoop_degrees(look.age)
+		_posture.head_scale = CharacterAge.head_scale(look.age)
+	_update_model_rest()
+
+
+## Length of the character's stride against the one the walk clip is made for (the age's height): for the same
+## speed a shorter stride needs a faster clip.
+func stride_scale() -> float:
+	return _age_scale
+
+
+## The Model's resting place: where the GLB put it, raised while the character sits by what a smaller model
+## would sink below the seat (the sit clip puts the hips on the seat at full size), so every age sits on it.
+## The model moves there over a few frames (`_update_spring_impulse`), with the clip's own blend.
+func _update_model_rest() -> void:
+	var lift: float = 0.0
+	if _current_anim == ANIM_SIT_TABLE and not is_nan(_sit_hips):
+		lift = (1.0 - _age_scale) * _sit_hips
+	_model_rest_pos = _model_base_pos + Vector3(0.0, lift, 0.0)
+
+
+## Height of the hips above the feet in the sit clip, in the Model's own space (before its scale), or NAN when
+## the clip or its Hips track is missing.
+func _sit_hips_height() -> float:
+	if _anim_player == null or _skeleton == null or _model_root == null or not _anim_player.has_animation(ANIM_SIT_TABLE):
+		return NAN
+	var to_model: Transform3D = Transform3D.IDENTITY
+	var node: Node = _skeleton
+	while node != null and node != _model_root:
+		var spatial: Node3D = node as Node3D
+		if spatial != null:
+			to_model = spatial.transform * to_model
+		node = node.get_parent()
+	var anim: Animation = _anim_player.get_animation(ANIM_SIT_TABLE)
+	for track: int in range(anim.get_track_count()):
+		var path: NodePath = anim.track_get_path(track)
+		if anim.track_get_type(track) == Animation.TYPE_POSITION_3D and path.get_subname_count() > 0 \
+				and String(path.get_subname(0)) == "Hips":
+			return (to_model * anim.position_track_interpolate(track, 0.0)).y
+	return NAN
 
 
 ## Swap the parts that changed, then recolour. The skeleton, animation player, spring bones and face
@@ -196,6 +260,9 @@ func play_anim(anim_name: StringName, blend_time: float = 0.25) -> void:
 		return
 	_current_anim = anim_name
 	_anim_player.play(resolved, blend_time)
+	_update_model_rest()
+	if blend_time <= 0.01 and _model_root != null and _impulse_time_left <= 0.0:
+		_model_root.position = _model_rest_pos       # no blend: the seated lift does not slide in either
 	if _spring_simulator != null and blend_time <= 0.01:
 		_spring_simulator.reset()
 
@@ -389,6 +456,7 @@ func _resolve_rig_nodes() -> void:
 
 	_model_rest_pos = _model_root.position
 	_model_rest_rot = _model_root.rotation
+	_model_base_pos = _model_root.position
 	_skeleton = _model_root.get_node_or_null("Char_Armature/Skeleton3D") as Skeleton3D
 	_anim_player = _model_root.get_node_or_null("AnimationPlayer") as AnimationPlayer
 	if _skeleton != null:
@@ -408,6 +476,19 @@ func _resolve_head_mesh() -> void:
 		_idx_bs_smile = _head_mesh.find_blend_shape_by_name("Mouth_Smile")
 		_idx_bs_shock = _head_mesh.find_blend_shape_by_name("Mouth_Shock")
 		_idx_bs_frown = _head_mesh.find_blend_shape_by_name("Mouth_Frown")
+	_mouth_meshes.clear()
+	_mouth_shape_idx.clear()
+	if _skeleton == null:
+		return
+	for child: Node in _skeleton.get_children():
+		var mesh_node: MeshInstance3D = child as MeshInstance3D
+		if mesh_node == null or mesh_node == _head_mesh or mesh_node.mesh == null:
+			continue
+		var idx: Vector3i = Vector3i(mesh_node.find_blend_shape_by_name("Mouth_Smile"),
+				mesh_node.find_blend_shape_by_name("Mouth_Shock"), mesh_node.find_blend_shape_by_name("Mouth_Frown"))
+		if idx.x >= 0 or idx.y >= 0 or idx.z >= 0:
+			_mouth_meshes.append(mesh_node)
+			_mouth_shape_idx.append(idx)
 
 
 ## Give every surface a per-instance material, one per material name. Safe to call again after parts
@@ -445,6 +526,9 @@ func _tune_vinyl_pbr_material(mat_name: StringName, mat: StandardMaterial3D) -> 
 		mat.subsurf_scatter_enabled = true
 		mat.subsurf_scatter_skin_mode = true
 		mat.subsurf_scatter_strength = 0.18
+	elif mat_name == &"Mat_Wrinkle":
+		mat.roughness = clampf(mat.roughness, 0.48, 0.58)    # the skin's sheen, without its scattering
+		mat.metallic_specular = 0.40
 	elif mat_name == &"Mat_EyeWhite" or mat_name == &"Mat_EyePupil":
 		mat.roughness = clampf(mat.roughness, 0.08, 0.16)
 		mat.metallic_specular = 0.50
@@ -485,6 +569,8 @@ func _setup_animations() -> void:
 	# The importer drops tracks that only hold the rest pose. Without this a bone that the next clip does
 	# not animate keeps the pose of the previous clip (toes stay bent after walking).
 	_anim_player.deterministic = true
+	_sit_hips = _sit_hips_height()
+	_update_model_rest()
 
 
 ## Remove the tracks of `bones`: on a modular character the bones under Head rest where the head part
@@ -494,6 +580,15 @@ func _strip_bone_tracks(anim: Animation, bones: PackedStringArray) -> void:
 		var path: NodePath = anim.track_get_path(track)
 		if path.get_subname_count() > 0 and bones.has(String(path.get_subname(0))):
 			anim.remove_track(track)
+
+
+## The age posture runs first, before the face modifier, the spring bones and the hand modifiers made later.
+func _setup_posture() -> void:
+	if _skeleton == null:
+		return
+	_posture = CharacterPosture.new()
+	_posture.name = "CharacterPosture"
+	_skeleton.add_child(_posture)
 
 
 func _setup_face_modifier() -> void:
@@ -608,6 +703,17 @@ func _update_mouth_blend_shapes(delta: float) -> void:
 		_head_mesh.set_blend_shape_value(_idx_bs_shock, _cur_bs_shock)
 	if _idx_bs_frown >= 0:
 		_head_mesh.set_blend_shape_value(_idx_bs_frown, _cur_bs_frown)
+	for index: int in range(_mouth_meshes.size()):
+		var mesh_node: MeshInstance3D = _mouth_meshes[index]
+		if not is_instance_valid(mesh_node):
+			continue
+		var idx: Vector3i = _mouth_shape_idx[index]
+		if idx.x >= 0:
+			mesh_node.set_blend_shape_value(idx.x, _cur_bs_smile)
+		if idx.y >= 0:
+			mesh_node.set_blend_shape_value(idx.y, _cur_bs_shock)
+		if idx.z >= 0:
+			mesh_node.set_blend_shape_value(idx.z, _cur_bs_frown)
 
 
 func _update_spring_impulse(delta: float) -> void:

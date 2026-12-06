@@ -11,7 +11,7 @@ const SKIN: Array[Color] = [
 const HAIR: Array[Color] = [
 	Color(0.35, 0.22, 0.14), Color(0.09, 0.07, 0.06), Color(0.22, 0.14, 0.09), Color(0.52, 0.33, 0.18),
 	Color(0.72, 0.53, 0.28), Color(0.86, 0.72, 0.45), Color(0.60, 0.22, 0.12), Color(0.62, 0.62, 0.62),
-	Color(0.25, 0.42, 0.70), Color(0.78, 0.35, 0.55),
+	Color(0.25, 0.42, 0.70), Color(0.78, 0.35, 0.55), Color(0.80, 0.80, 0.78), Color(0.93, 0.92, 0.89),
 ]
 
 const CLOTH: Array[Color] = [
