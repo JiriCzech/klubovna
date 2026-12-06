@@ -33,6 +33,12 @@ const SUSPICIOUS_BROW_ROT_Z_L_DEG: float = 6.5
 const SUSPICIOUS_BROW_ROT_Z_R_DEG: float = -8.0
 const SUSPICIOUS_GAZE_BIAS_DEG: Vector2 = Vector2(-11.0, -1.5)
 
+# Calmer brows (`brow_relax_factor` 1.0): the rest slant turned 13 deg towards level, the brows 3 mm higher.
+# The turn adds to the expression's; the sum stays within the SHOCK range.
+const BROW_RELAX_ROT_DEG: float = 13.0
+const BROW_RELAX_LIFT: float = 0.003
+const BROW_ROT_LIMIT_DEG: float = 21.0
+
 var eye_tracking_enabled: bool = true
 var eye_target: Node3D = null
 
@@ -47,6 +53,7 @@ var target_gaze_bias_deg: Vector2 = Vector2.ZERO
 var blink_weight: float = 0.0
 var eye_scale_factor: float = 1.0
 var brow_thickness_factor: float = 1.0
+var brow_relax_factor: float = 0.0
 
 var _bones_cached: bool = false
 var _idx_head: int = -1
@@ -251,13 +258,17 @@ func _process_modification_with_delta(delta: float) -> void:
 
 	# 4. Expressive Eyebrows (local offset in Head + Z slant + thickness scale)
 	var brow_scale_vec: Vector3 = Vector3(1.0, brow_thickness_factor, 1.0)
+	var relax: float = clampf(brow_relax_factor, 0.0, 1.0)
+	var relax_lift: Vector3 = Vector3(0.0, BROW_RELAX_LIFT * relax, 0.0)
 	if _idx_brow_l >= 0:
-		var q_bl: Quaternion = Quaternion(Vector3.BACK, deg_to_rad(_cur_brow_rot_z_l_deg))
-		skel.set_bone_pose_position(_idx_brow_l, _rest_brow_l.origin + _cur_brow_offset_l)
+		var rot_l: float = clampf(_cur_brow_rot_z_l_deg - BROW_RELAX_ROT_DEG * relax, -BROW_ROT_LIMIT_DEG, BROW_ROT_LIMIT_DEG)
+		var q_bl: Quaternion = Quaternion(Vector3.BACK, deg_to_rad(rot_l))
+		skel.set_bone_pose_position(_idx_brow_l, _rest_brow_l.origin + _cur_brow_offset_l + relax_lift)
 		skel.set_bone_pose_rotation(_idx_brow_l, _rest_brow_l.basis.get_rotation_quaternion() * q_bl)
 		skel.set_bone_pose_scale(_idx_brow_l, brow_scale_vec)
 	if _idx_brow_r >= 0:
-		var q_br: Quaternion = Quaternion(Vector3.BACK, deg_to_rad(_cur_brow_rot_z_r_deg))
-		skel.set_bone_pose_position(_idx_brow_r, _rest_brow_r.origin + _cur_brow_offset_r)
+		var rot_r: float = clampf(_cur_brow_rot_z_r_deg + BROW_RELAX_ROT_DEG * relax, -BROW_ROT_LIMIT_DEG, BROW_ROT_LIMIT_DEG)
+		var q_br: Quaternion = Quaternion(Vector3.BACK, deg_to_rad(rot_r))
+		skel.set_bone_pose_position(_idx_brow_r, _rest_brow_r.origin + _cur_brow_offset_r + relax_lift)
 		skel.set_bone_pose_rotation(_idx_brow_r, _rest_brow_r.basis.get_rotation_quaternion() * q_br)
 		skel.set_bone_pose_scale(_idx_brow_r, brow_scale_vec)

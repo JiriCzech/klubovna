@@ -4,12 +4,16 @@ extends Node3D
 ##
 ##   godot --path godot res://scenes/harness/wardrobe_lineup.tscn -- --out=<dir>
 ##
-## Fails when a garment or a body type of the catalog is not worn in any outfit below, or a character was
-## not assembled.
+## Fails when a garment, a hairstyle or a body type of the catalog is not worn in any outfit below, a
+## character was not assembled, or a head mesh is shown or hidden against the look (lashes, ears under a bob).
 
 const SHOT_SIZE: Vector2i = Vector2i(1600, 900)
 const SPACING: float = 0.86
 const SETTLE_FRAMES: int = 24
+## Hairstyle of an outfit that names none.
+const DEFAULT_HAIR: String = "hair_short"
+## Hairstyles that cover the ears (the ear meshes must be hidden under them).
+const HAIR_OVER_EARS: Array[String] = ["hair_bob"]
 
 ## Outfits of the first row: each top once, with bottoms and shoes that suit it.
 const OUTFITS_A: Array[Dictionary] = [
@@ -56,6 +60,50 @@ const OUTFITS_C: Array[Dictionary] = [
 		"main": Color(0.16, 0.38, 0.27), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
 		"shoe": Color(0.85, 0.84, 0.80), "sole": Color(0.12, 0.12, 0.13)},
 ]
+## Fourth row: hairstyles on the female bodies with eyelashes and calm, thinner brows, on other head shapes and
+## faces. The bob and the ponytail go with a hoodie: its hood lies right under the hair that hangs below the head.
+const OUTFITS_D: Array[Dictionary] = [
+	{"top": "hoodie_basic", "bottoms": "jeans_straight", "shoes": "sneakers_chunky", "body": "female",
+		"head": "egg", "face": "big_eyes", "hair": "hair_bob", "hair_color": Color(0.09, 0.07, 0.06), "lashes": true,
+		"brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.82, 0.50, 0.60), "accent": Color(0.93, 0.92, 0.88), "pants": Color(0.20, 0.36, 0.62),
+		"shoe": Color(0.93, 0.93, 0.91), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "hoodie_basic", "bottoms": "shorts_relaxed", "shoes": "plimsolls", "body": "female_slim",
+		"head": "long", "face": "hero", "hair": "hair_ponytail", "hair_color": Color(0.72, 0.53, 0.28), "lashes": true,
+		"brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.13, 0.45, 0.48), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.70, 0.20, 0.18), "sole": Color(0.93, 0.93, 0.91)},
+	{"top": "sweater_crew", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "female_stocky",
+		"head": "round", "face": "small_close", "hair": "hair_bun", "hair_color": Color(0.86, 0.72, 0.45), "lashes": true,
+		"brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.42, 0.28, 0.55), "accent": Color(0.80, 0.65, 0.20), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.64, 0.65, 0.66), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "tee_long", "bottoms": "jeans_straight", "shoes": "sneakers_chunky", "body": "female",
+		"head": "pear", "face": "wide_mouth", "hair": "hair_curly", "hair_color": Color(0.60, 0.22, 0.12), "lashes": true,
+		"brow_relax": 1.0, "brow_thickness": 0.72,
+		"main": Color(0.85, 0.84, 0.80), "accent": Color(0.16, 0.38, 0.27), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.21, 0.21, 0.22), "sole": Color(0.93, 0.93, 0.91)},
+]
+## Fifth row: the other hairstyles (the receding and the horseshoe in grey) on the male bodies.
+const OUTFITS_E: Array[Dictionary] = [
+	{"top": "sweater_crew", "bottoms": "jeans_straight", "shoes": "plimsolls", "body": "hero",
+		"head": "wide", "face": "hero", "hair": "hair_receding", "hair_color": Color(0.62, 0.62, 0.62),
+		"brow_relax": 0.5,
+		"main": Color(0.20, 0.36, 0.62), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.36, 0.22, 0.12), "sole": Color(0.12, 0.12, 0.13)},
+	{"top": "hoodie_basic", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "stocky",
+		"head": "round", "face": "wide_mouth", "hair": "hair_horseshoe", "hair_color": Color(0.86, 0.85, 0.82),
+		"main": Color(0.21, 0.21, 0.22), "accent": Color(0.85, 0.48, 0.15), "pants": Color(0.64, 0.65, 0.66),
+		"shoe": Color(0.70, 0.20, 0.18), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "tshirt_basic", "bottoms": "shorts_relaxed", "shoes": "sneakers_chunky", "body": "slim",
+		"head": "long", "face": "small_close", "hair": "hair_fringe", "hair_color": Color(0.09, 0.07, 0.06),
+		"main": Color(0.80, 0.65, 0.20), "accent": Color(0.21, 0.21, 0.22), "pants": Color(0.20, 0.36, 0.62),
+		"shoe": Color(0.93, 0.93, 0.91), "sole": Color(0.12, 0.12, 0.13)},
+	{"top": "tee_long", "bottoms": "sweatpants_relaxed", "shoes": "plimsolls", "body": "hero",
+		"head": "pear", "face": "big_eyes", "hair": "hair_bun", "hair_color": Color(0.22, 0.14, 0.09),
+		"main": Color(0.70, 0.20, 0.18), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.13, 0.45, 0.48), "sole": Color(0.93, 0.93, 0.91)},
+]
 
 ## Views: file name, outfits, animation, turn of the characters (degrees), camera position and target.
 var _views: Array[Dictionary] = [
@@ -101,6 +149,32 @@ var _views: Array[Dictionary] = [
 		"eye": Vector3(0.0, 1.22, 3.3), "at": Vector3(0.0, 1.06, 0.0)},
 	{"name": "c7_sit_side", "set": OUTFITS_C, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 95.0,
 		"eye": Vector3(0.0, 1.05, 5.0), "at": Vector3(0.0, 0.66, 0.0)},
+	{"name": "d1_stand_front", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "d2_heads_left", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(-0.86, 1.40, 1.8), "at": Vector3(-0.86, 1.34, 0.0)},
+	{"name": "d3_heads_right", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.86, 1.40, 1.8), "at": Vector3(0.86, 1.34, 0.0)},
+	{"name": "d4_heads_three_q", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 35.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "d5_heads_side", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 85.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "d6_heads_back", "set": OUTFITS_D, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 180.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "d7_sit_side", "set": OUTFITS_D, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 95.0,
+		"eye": Vector3(0.0, 1.05, 5.0), "at": Vector3(0.0, 0.66, 0.0)},
+	{"name": "e1_stand_front", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "e2_heads_left", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(-0.86, 1.40, 1.8), "at": Vector3(-0.86, 1.34, 0.0)},
+	{"name": "e3_heads_right", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.86, 1.40, 1.8), "at": Vector3(0.86, 1.34, 0.0)},
+	{"name": "e4_heads_three_q", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 35.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "e5_heads_side", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 85.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
+	{"name": "e6_heads_back", "set": OUTFITS_E, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 180.0,
+		"eye": Vector3(0.0, 1.42, 3.3), "at": Vector3(0.0, 1.30, 0.0)},
 ]
 
 var _out_dir: String = ""
@@ -133,18 +207,26 @@ func _run() -> void:
 	for slot_id: String in ["top", "bottoms", "shoes"]:
 		for option: Dictionary in catalog.part_options(slot_id):
 			var worn: bool = false
-			for outfit: Dictionary in OUTFITS_A + OUTFITS_B + OUTFITS_C:
+			for outfit: Dictionary in _all_outfits():
 				if outfit[slot_id] == option["id"]:
 					worn = true
 			if not worn:
 				problems.append("%s '%s' is not in any outfit" % [slot_id, option["id"]])
 	for option: Dictionary in catalog.axis_options("body"):
 		var shown: bool = false
-		for outfit: Dictionary in OUTFITS_A + OUTFITS_B + OUTFITS_C:
+		for outfit: Dictionary in _all_outfits():
 			if outfit["body"] == option["id"]:
 				shown = true
 		if not shown:
 			problems.append("body '%s' is not in any outfit" % option["id"])
+	var hair_none: String = catalog.slot_none_id("hair")
+	for option: Dictionary in catalog.part_options("hair"):
+		var styled: bool = String(option["id"]) == hair_none
+		for outfit: Dictionary in _all_outfits():
+			if String(outfit.get("hair", DEFAULT_HAIR)) == String(option["id"]):
+				styled = true
+		if not styled:
+			problems.append("hair '%s' is not in any outfit" % option["id"])
 
 	var rigs: Array[CharacterRig] = []
 	for i: int in range(OUTFITS_A.size()):
@@ -165,6 +247,7 @@ func _run() -> void:
 		for i: int in range(rigs.size()):
 			if outfits != current_set:
 				rigs[i].apply_appearance(_look(outfits[i], i))
+				problems.append_array(_head_problems(rigs[i], outfits[i]))
 			rigs[i].rotation.y = deg_to_rad(float(view["yaw"]))
 			rigs[i].play_anim(view["anim"], 0.0)
 		current_set = outfits
@@ -179,9 +262,44 @@ func _run() -> void:
 	get_tree().quit(0 if problems.is_empty() else 1)
 
 
+## The head meshes that must hide or show for the outfit: the lashes follow `lashes`, the ears hide under
+## the hairstyles of HAIR_OVER_EARS.
+func _head_problems(rig: CharacterRig, outfit: Dictionary) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var hair: String = String(outfit.get("hair", DEFAULT_HAIR))
+	var lashes: bool = bool(outfit.get("lashes", false))
+	var ears: bool = not HAIR_OVER_EARS.has(hair)
+	var wanted: Dictionary[String, bool] = {
+		"Char_Lashes_L": lashes, "Char_Lashes_R": lashes, "Char_Ear_L": ears, "Char_Ear_R": ears,
+	}
+	var skeleton: Skeleton3D = rig.get_skeleton()
+	for node_name: String in wanted:
+		var mesh_node: MeshInstance3D = skeleton.get_node_or_null(node_name) as MeshInstance3D if skeleton != null else null
+		if mesh_node == null:
+			out.append("%s on %s has no %s" % [hair, outfit["body"], node_name])
+		elif mesh_node.visible != wanted[node_name]:
+			out.append("%s on %s: %s %s" % [hair, outfit["body"], node_name, "shown" if mesh_node.visible else "hidden"])
+	return out
+
+
+func _all_outfits() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	out.append_array(OUTFITS_A)
+	out.append_array(OUTFITS_B)
+	out.append_array(OUTFITS_C)
+	out.append_array(OUTFITS_D)
+	out.append_array(OUTFITS_E)
+	return out
+
+
 func _look(outfit: Dictionary, index: int) -> CharacterAppearance:
 	var look: CharacterAppearance = CharacterAppearance.new()
 	look.body_type = outfit["body"]
+	look.head_shape = String(outfit.get("head", CharacterCatalog.HERO_ID))
+	look.face_id = String(outfit.get("face", CharacterCatalog.HERO_ID))
+	look.lashes = bool(outfit.get("lashes", false))
+	look.brow_relax = float(outfit.get("brow_relax", 0.0))
+	look.brow_thickness = float(outfit.get("brow_thickness", CharacterAppearance.DEFAULT_BROW_THICKNESS))
 	look.hoodie_id = outfit["top"]
 	look.bottoms_id = outfit["bottoms"]
 	look.shoes_id = outfit["shoes"]
@@ -191,7 +309,8 @@ func _look(outfit: Dictionary, index: int) -> CharacterAppearance:
 	look.shoe_primary_color = outfit["shoe"]
 	look.shoe_sole_color = outfit["sole"]
 	look.hat_id = "none"
-	look.hair_id = String(outfit.get("hair", "hair_short"))
+	look.hair_id = String(outfit.get("hair", DEFAULT_HAIR))
+	look.hair_color = outfit.get("hair_color", CharacterAppearance.DEFAULT_HAIR_COLOR)
 	look.skin_color = CharacterPalettes.SKIN[(index * 3) % CharacterPalettes.SKIN.size()]
 	return look
 

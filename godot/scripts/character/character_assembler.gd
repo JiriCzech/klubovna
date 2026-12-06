@@ -94,6 +94,7 @@ func sync(appearance: CharacterAppearance) -> Dictionary[String, bool]:
 	if mask != _region_mask or changed["body"]:
 		_apply_region_mask(mask)
 		changed["meshes"] = true
+	_apply_head_visibility(catalog.hidden_head_nodes(appearance))
 
 	if changed["rests"]:
 		skeleton.reset_bone_poses()
@@ -225,6 +226,13 @@ func _head_children(skel: Skeleton3D) -> PackedInt32Array:
 		out.append(idx)
 		stack.append_array(skel.get_bone_children(idx))
 	return out
+
+
+## Hide the head file's meshes that a worn part covers or the appearance leaves out; show the rest.
+func _apply_head_visibility(hidden: PackedStringArray) -> void:
+	for node: Variant in _nodes.get(CharacterCatalog.KEY_HEAD, []):
+		var mesh_node: MeshInstance3D = node
+		mesh_node.visible = not hidden.has(String(mesh_node.name))
 
 
 func _apply_region_mask(mask: int) -> void:

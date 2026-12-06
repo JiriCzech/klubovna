@@ -139,6 +139,8 @@ def build_catalog(cat, axes: Dict[str, List[Tuple[str, Optional[str]]]], manifes
             }
             if "under_hair" in info:
                 part["under_hair"] = info["under_hair"]
+            if "hides_head" in info:
+                part["hides_head"] = list(info["hides_head"])
             parts.append(part)
         slots.append({
             "id": slot["id"], "label": slot["label"], "none_id": slot["none_id"], "default": slot["default"],

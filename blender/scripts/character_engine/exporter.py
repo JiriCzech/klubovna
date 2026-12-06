@@ -41,6 +41,11 @@ FACE_SUBD_L2_NAMES: Set[str] = {
 }
 
 
+# Head meshes a character shows only by choice (Godot's `CharacterAppearance.lashes`): the part export keeps
+# them in the head file, the baked export (one fixed look, the default one) leaves them out.
+OPTIONAL_HEAD_NAMES: Set[str] = {"Char_Lashes_L", "Char_Lashes_R"}
+
+
 EXPOSED_FACE_ATTR = "klub_exposed"
 REGION_FACE_ATTR = "klub_region"
 REGION_UV_NAME = "KlubRegion"
@@ -428,7 +433,7 @@ def export_character_glb(
     outfit_spec: OutfitSpec,
 ) -> Dict[str, Any]:
     """Non-destructively bake selective SubD + hidden-skin mask on temporary copies and export `.glb`."""
-    src_meshes: List[bpy.types.Object] = list(char_objs.values())
+    src_meshes: List[bpy.types.Object] = [obj for name, obj in char_objs.items() if name not in OPTIONAL_HEAD_NAMES]
     for objs in outfit_groups.values():
         src_meshes.extend(objs)
     return _export_meshes(

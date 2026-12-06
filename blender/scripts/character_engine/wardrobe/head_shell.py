@@ -1,7 +1,9 @@
 """Shared builders for things that sit on the head.
 
 `build_head_shell` wraps a closed 100 % quad shell around the canonical head between a rim line and the crown
-(full hairstyles, beanie). `add_tube` / `add_ring_tube` sweep quad tubes (glasses frames).
+(full hairstyles, beanie); below `hang_z` it hangs straight down instead (a bob). `build_head_band` lays an open
+band around the back of the head (hair on the sides only). `add_tube` / `add_ring_tube` sweep quad tubes
+(glasses frames), `add_tapered_tube` one with a radius per point (a ponytail), `add_blob` a rounded lump (a bun).
 
 Everything is built on the canonical hero head. Other head shapes come from the proportion morph, which
 deforms these meshes together with the skin (`morph.py`, role 'head').
@@ -61,6 +63,7 @@ def build_head_shell(
     n_cap: int = 12,
     cap_elev_deg: float = 56.0,
     bury: float = 0.004,
+    hang_z: Optional[Callable[[float], float]] = None,
 ) -> None:
     """Add a closed shell that hugs the head from the rim line up over the crown.
 
@@ -69,6 +72,8 @@ def build_head_shell(
     material(point)     : material slot per face (sampled at the face's lower ring)
     z_split             : height where the horizontal band hands over to the dome; above every rim height
     rim_levels          : extra rings at fixed heights above the rim (crisp cuff / fringe edges)
+    hang_z(abs_phi_deg) : below this height the shell hangs straight down from the skin point at that height
+                          (a curtain off the jaw and neck), unless the skin there stands further out
     Rings share the 4 * n_cap azimuths of the top grid cap, so the whole shell is quads.
     """
     coords, angles = _perimeter(n_cap)
@@ -118,7 +123,18 @@ def build_head_shell(
             else:
                 start = min(top_fixed, z_split - 0.004)
                 z = start + (z_split - start) * band_fracs[row - 1 - len(rim_levels)]
-            loc, nrm = _skin(Vector((dx * 0.45, dy * 0.45, z)), Vector((-dx, -dy, 0.0)))
+            hang = hang_z(abs(phi)) if hang_z is not None else None
+            if hang is not None and z < hang:
+                loc, nrm = _skin(Vector((dx * 0.45, dy * 0.45, hang)), Vector((-dx, -dy, 0.0)))
+                level = surf.bvh.ray_cast(Vector((dx * 0.45, dy * 0.45, z)), Vector((-dx, -dy, 0.0)))
+                if level[0] is not None and level[0].xy.length > loc.xy.length:
+                    loc, nrm = level[0], level[1]
+                else:
+                    flat = Vector((nrm.x, nrm.y, 0.0))
+                    nrm = flat.normalized() if flat.length > 1e-6 else Vector((dx, dy, 0.0))
+                    loc = Vector((loc.x, loc.y, z))
+            else:
+                loc, nrm = _skin(Vector((dx * 0.45, dy * 0.45, z)), Vector((-dx, -dy, 0.0)))
             frac = (z - z0) / (z_split - z0)
             sp = ShellPoint(phi_deg=phi, u=0.45 * frac, dz=z - z0, elev_deg=0.0)
             pts.append((loc, nrm, sp, 0.35 + 0.65 * frac))
@@ -174,6 +190,81 @@ def build_head_shell(
             ))
 
 
+def build_head_band(
+    bm: bmesh.types.BMesh,
+    surf: HeadSurface,
+    phi_max: float,
+    rim_lo: Callable[[float], float],
+    rim_hi: Callable[[float], float],
+    thickness: Callable[[float, float], float],
+    n_cols: int = 44,
+    n_rows: int = 5,
+    bury: float = 0.004,
+    rows: Optional[Sequence[float]] = None,
+) -> None:
+    """Add an open quad band on the head between two lines, from -phi_max round the back (phi 0) to +phi_max.
+
+    rim_lo / rim_hi(abs_phi_deg) : lower and upper edge heights
+    thickness(phi_deg, t)       : metres above the skin, t = 0 at the lower edge .. 1 at the upper edge
+    rows                        : t of every row (0 .. 1, rising); default `n_rows` even steps. Rows close to the
+                                  edges keep a thin band's edges out of the skin after the subdivision.
+    The band is closed: outer and buried inner surface, lower and upper border, and a wall at each end.
+    """
+    ts = list(rows) if rows is not None else [ir / n_rows for ir in range(n_rows + 1)]
+    if ts[0] != 0.0 or ts[-1] != 1.0 or any(b <= a for a, b in zip(ts, ts[1:])):
+        raise ValueError(f"head band: rows must rise from 0 to 1, got {ts}")
+    n_rows = len(ts) - 1
+    outer: List[List[bmesh.types.BMVert]] = []
+    inner: List[List[bmesh.types.BMVert]] = []
+    for ic in range(n_cols + 1):
+        phi = -phi_max + 2.0 * phi_max * ic / n_cols
+        a = math.radians(phi)
+        d = Vector((math.sin(a), math.cos(a), 0.0))
+        lo, hi = rim_lo(abs(phi)), rim_hi(abs(phi))
+        if hi <= lo:
+            raise ValueError(f"head band: upper edge {hi:.3f} not above lower edge {lo:.3f} at phi {phi:.0f}")
+        col_out, col_in = [], []
+        for t in ts:
+            z = lo + (hi - lo) * t
+            loc, nrm, _idx, _dist = surf.bvh.ray_cast(Vector((d.x * 0.45, d.y * 0.45, z)), -d)
+            if loc is None:
+                raise ValueError(f"head band: ray at phi {phi:.0f}, z {z:.3f} missed the head")
+            out_dir = Vector((nrm.x, nrm.y, nrm.z * 0.6)).normalized()
+            col_out.append(bm.verts.new(loc + out_dir * max(0.0005, thickness(phi, t))))
+            col_in.append(bm.verts.new(loc - out_dir * bury))
+        outer.append(col_out)
+        inner.append(col_in)
+    for ic in range(n_cols):
+        for ir in range(n_rows):
+            bm.faces.new((outer[ic][ir], outer[ic + 1][ir], outer[ic + 1][ir + 1], outer[ic][ir + 1]))
+            bm.faces.new((inner[ic][ir + 1], inner[ic + 1][ir + 1], inner[ic + 1][ir], inner[ic][ir]))
+        bm.faces.new((inner[ic][0], inner[ic + 1][0], outer[ic + 1][0], outer[ic][0]))
+        bm.faces.new((outer[ic][n_rows], outer[ic + 1][n_rows], inner[ic + 1][n_rows], inner[ic][n_rows]))
+    for ir in range(n_rows):
+        bm.faces.new((outer[0][ir], outer[0][ir + 1], inner[0][ir + 1], inner[0][ir]))
+        bm.faces.new((inner[n_cols][ir], inner[n_cols][ir + 1], outer[n_cols][ir + 1], outer[n_cols][ir]))
+
+
+def add_blob(
+    bm: bmesh.types.BMesh, centre: Vector, radii: Tuple[float, float, float], mat_index: int = 0
+) -> None:
+    """Rounded lump: a cube cut once on every edge, pushed onto an ellipsoid (24 quads; SubD rounds it)."""
+    first = len(bm.verts)                       # bmesh appends new vertices; wrappers are no stable set members
+    made = bmesh.ops.create_cube(bm, size=2.0)
+    cube_edges = list({e for v in made["verts"] for e in v.link_edges})
+    bmesh.ops.subdivide_edges(bm, edges=cube_edges, cuts=1, use_grid_fill=True)
+    bm.verts.ensure_lookup_table()
+    new_verts = [bm.verts[i] for i in range(first, len(bm.verts))]
+    for v in new_verts:
+        n = v.co.normalized()
+        v.co = centre + Vector((n.x * radii[0], n.y * radii[1], n.z * radii[2]))
+    new_faces = {f for v in new_verts for f in v.link_faces}
+    if any(len(f.verts) != 4 for f in new_faces) or len(new_faces) != 24:
+        raise ValueError(f"add_blob: expected 24 quads, got {len(new_faces)}")
+    for f in new_faces:
+        f.material_index = mat_index
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Tubes
 # ---------------------------------------------------------------------------------------------------------------
@@ -215,6 +306,31 @@ def add_tube(
         normal = (normal - tangent * normal.dot(tangent)).normalized()
         side = tangent.cross(normal).normalized()
         rings.append(_section(bm, p, side, normal, radius, radius * flat, 8))
+    for a, b in zip(rings[:-1], rings[1:]):
+        _bridge_rings(bm, a, b, mat_index=mat_index)
+    _cap_section(bm, rings[0], mat_index)
+    _cap_section(bm, rings[-1], mat_index)
+
+
+def add_tapered_tube(
+    bm: bmesh.types.BMesh,
+    points: Sequence[Vector],
+    radii: Sequence[float],
+    up_hint: Vector,
+    mat_index: int = 0,
+    flat: float = 1.0,
+) -> None:
+    """Like `add_tube`, with its own radius at every point (capped at both ends)."""
+    assert len(points) == len(radii) >= 2
+    rings = []
+    normal = up_hint.normalized()
+    for i, p in enumerate(points):
+        nxt = points[min(i + 1, len(points) - 1)]
+        prv = points[max(i - 1, 0)]
+        tangent = (nxt - prv).normalized()
+        normal = (normal - tangent * normal.dot(tangent)).normalized()
+        side = tangent.cross(normal).normalized()
+        rings.append(_section(bm, p, side, normal, radii[i], radii[i] * flat, 8))
     for a, b in zip(rings[:-1], rings[1:]):
         _bridge_rings(bm, a, b, mat_index=mat_index)
     _cap_section(bm, rings[0], mat_index)

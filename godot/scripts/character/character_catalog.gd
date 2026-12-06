@@ -2,10 +2,10 @@ class_name CharacterCatalog
 extends RefCounted
 ## Read-only part catalog for modular characters (data layer, no nodes).
 ##
-## Reads `catalog.json` written by `tools/build_parts.py` and answers three questions for a
+## Reads `catalog.json` written by `tools/build_parts.py` and answers four questions for a
 ## CharacterAppearance: which part files make up the character, which body skin regions are covered,
-## and which colour every material gets. The parts are generated assets: when they are missing,
-## `load_default()` returns null and the caller reports it.
+## which head meshes are hidden, and which colour every material gets. The parts are generated assets:
+## when they are missing, `load_default()` returns null and the caller reports it.
 
 const DEFAULT_DIR: String = "res://assets/characters/parts"
 const CATALOG_FILE: String = "catalog.json"
@@ -15,6 +15,8 @@ const AXES: Array[String] = ["body", "head", "face"]
 
 const KEY_BODY: String = "body"
 const KEY_HEAD: String = "head"
+## Head-file meshes of the eyelashes: shown only when the appearance has `lashes` on.
+const LASH_NODES: Array[String] = ["Char_Lashes_L", "Char_Lashes_R"]
 
 var parts_dir: String = DEFAULT_DIR
 
@@ -174,6 +176,21 @@ func hidden_region_mask(appearance: CharacterAppearance) -> int:
 			if idx >= 0:
 				mask |= 1 << idx
 	return mask
+
+
+## Names of the head-file meshes to hide: those a worn part covers (its `hides_head`, the ears under a bob)
+## and the eyelashes when the appearance has none.
+func hidden_head_nodes(appearance: CharacterAppearance) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var worn: Dictionary[String, String] = worn_parts(appearance)
+	for slot_id: String in worn:
+		for node_name: Variant in part(slot_id, worn[slot_id]).get("hides_head", []):
+			if not out.has(String(node_name)):
+				out.append(String(node_name))
+	if not appearance.lashes:
+		for node_name: String in LASH_NODES:
+			out.append(node_name)
+	return out
 
 
 func region_u_steps() -> int:

@@ -606,6 +606,122 @@ def _build_eyelid(
     )
 
 
+def _build_lashes(
+    name: str,
+    center: Tuple[float, float, float],
+    side_sign: float,
+    spec: CharacterSpec,
+    surf,
+    collection: bpy.types.Collection,
+    materials: Dict[str, bpy.types.Material],
+) -> bpy.types.Object:
+    """Upper eyelashes: a thin dark band on the upper rim of the eye socket, bound to `Head`.
+
+    The upper lid rests buried in the head (its leading edge 4-14 mm under the skin), so the band sits where
+    the eye leaves the head: per column across the eye, the angle above the eye's front at which a point on the
+    eyeball's surface enters the head is found by bisection. From there the band rises up and 31 deg forward
+    (in world space: at the rim the skin faces forward and down, so a direction taken from the skin would point
+    the lashes at the viewer and hide their length), 4 mm (inner corner) to 7 mm (outer corner) long, 3.2 mm
+    thick at the root, the outer corner flicking outward; a band point that would sink into the skin is pushed
+    out along the skin normal. The brow starts only 12 mm above the eye's top, so the look rests on three spikes
+    at the outer corner (12, 9.8 and 7.9 mm), pointing outward and up where no brow is in the way. The sizes suit
+    the big cartoon eyes (7 cm across): smaller lashes vanish at the distance the game shows faces from. It does
+    not move with a blink. Godot shows it only for characters with `lashes` on.
+    """
+    c_eye = Vector(center)
+    r_probe = spec.eye_radius + 0.0004
+    n_cols, n_rows = 9, 3
+    u_span = 0.86
+
+    def _smooth(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    def _probe(x0: float, alpha: float) -> Vector:
+        ryz = math.sqrt(max(1e-8, r_probe * r_probe - x0 * x0))
+        return c_eye + Vector((x0, -ryz * math.cos(alpha), ryz * math.sin(alpha)))
+
+    rims: List[Tuple[float, float, float]] = []          # (u, x0, rim angle)
+    for ic in range(n_cols + 1):
+        u = -u_span + 2.0 * u_span * ic / n_cols
+        x0 = u * spec.eye_radius * 0.96
+        lo, hi = math.radians(-30.0), math.radians(89.0)
+        if surf.signed_distance(_probe(x0, lo)) <= 0.0 or surf.signed_distance(_probe(x0, hi)) >= 0.0:
+            continue                                # the eye does not show in this column (deep corner)
+        for _step in range(30):
+            mid = 0.5 * (lo + hi)
+            if surf.signed_distance(_probe(x0, mid)) > 0.0:
+                lo = mid
+            else:
+                hi = mid
+        rims.append((u, x0, 0.5 * (lo + hi)))
+    if len(rims) < 6:
+        raise ValueError(f"{name}: the socket rim was found in only {len(rims)} of {n_cols + 1} columns")
+    n_cols = len(rims) - 1
+
+    front: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
+    back: Dict[Tuple[int, int], bmesh.types.BMVert] = {}
+    bm = bmesh.new()
+    direction = Vector((0.0, -0.60, 1.0)).normalized()            # up, 31 deg forward (the face looks to -Y)
+    across = Vector((1.0, 0.0, 0.0)).cross(direction).normalized()  # band thickness: the front grid forward-down
+    for ic, (u, x0, alpha) in enumerate(rims):
+        outer = u * side_sign                       # +1 at the outer corner, -1 at the inner corner
+        root = _probe(x0, alpha)
+        length = 0.0040 + 0.0030 * _smooth((outer + 1.0) * 0.5)
+        flick = Vector((side_sign, 0.0, 0.0)) * 0.0040 * max(0.0, outer) ** 2
+        for ir in range(n_rows + 1):
+            t = ir / n_rows
+            centre = root + direction * (length * t - 0.0008) + flick * t * t
+            half = 0.0016 + (0.0004 - 0.0016) * t
+            depth = surf.signed_distance(centre)
+            if ir > 0 and depth < half:             # keep the band out of the skin above the rim
+                _loc, skin_n, _i, _d = surf.bvh.find_nearest(centre)
+                centre = centre + skin_n.normalized() * (half - depth)
+            for grid, s in ((front, 1.0), (back, -1.0)):
+                grid[(ic, ir)] = bm.verts.new(centre + across * (s * half))
+
+    for ic in range(n_cols):
+        for ir in range(n_rows):
+            bm.faces.new((front[(ic, ir)], front[(ic + 1, ir)], front[(ic + 1, ir + 1)], front[(ic, ir + 1)]))
+            bm.faces.new((back[(ic, ir + 1)], back[(ic + 1, ir + 1)], back[(ic + 1, ir)], back[(ic, ir)]))
+        bm.faces.new((back[(ic, 0)], back[(ic + 1, 0)], front[(ic + 1, 0)], front[(ic, 0)]))
+        bm.faces.new((front[(ic, n_rows)], front[(ic + 1, n_rows)], back[(ic + 1, n_rows)], back[(ic, n_rows)]))
+    for ir in range(n_rows):
+        bm.faces.new((front[(0, ir)], front[(0, ir + 1)], back[(0, ir + 1)], back[(0, ir)]))
+        bm.faces.new((back[(n_cols, ir)], back[(n_cols, ir + 1)], front[(n_cols, ir + 1)], front[(n_cols, ir)]))
+
+    # Three spikes at the outer corner: 4-sided tapered tubes leaning outward and up, the outermost furthest.
+    for k, (u, x0, alpha) in enumerate(sorted(rims, key=lambda r: -r[0] * side_sign)[:3]):
+        root = _probe(x0, alpha)
+        _loc, skin_n, _i, _d = surf.bvh.find_nearest(root)
+        skin_n = skin_n.normalized()
+        axis = (direction + Vector((side_sign * (1.3 - 0.35 * k), 0.0, 0.0))).normalized()
+        side_a = axis.cross(Vector((0.0, 0.0, 1.0))).normalized()
+        side_b = axis.cross(side_a).normalized()
+        scale = 1.0 - 0.18 * k
+        rings = []
+        for along, radius in ((-0.0008, 0.0018), (0.0060 * scale, 0.0011), (0.0120 * scale, 0.0003)):
+            c_ring = root + axis * along
+            rings.append([bm.verts.new(c_ring + (side_a * math.cos(k * math.pi / 2.0)
+                                                 + side_b * math.sin(k * math.pi / 2.0)) * radius)
+                          for k in range(4)])
+        for ra, rb in zip(rings[:-1], rings[1:]):
+            for k in range(4):
+                bm.faces.new((ra[k], ra[(k + 1) % 4], rb[(k + 1) % 4], rb[k]))
+        bm.faces.new(tuple(reversed(rings[0])))
+        bm.faces.new(tuple(rings[-1]))
+
+    return _finalize_quad_object(
+        bm=bm,
+        name=name,
+        collection=collection,
+        materials=[materials["Mat_Lash"]],
+        origin=center,
+        subd_viewport=1,
+        subd_render=1,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. Unified Watertight Body Generator (Pronated Expressive Hands + Sturdy Legs)
 # ---------------------------------------------------------------------------
@@ -1232,6 +1348,8 @@ def build_character_base(
 
     created["Char_Eyebrow_L"] = face_features.build_eyebrow("Char_Eyebrow_L", 1.0, spec, surf, collection, materials)
     created["Char_Eyebrow_R"] = face_features.build_eyebrow("Char_Eyebrow_R", -1.0, spec, surf, collection, materials)
+    created["Char_Lashes_L"] = _build_lashes("Char_Lashes_L", eye_l_center, 1.0, spec, surf, collection, materials)
+    created["Char_Lashes_R"] = _build_lashes("Char_Lashes_R", eye_r_center, -1.0, spec, surf, collection, materials)
 
     created["Char_Nose"] = face_features.build_nose(spec, surf, collection, materials)
     created["Char_Ear_L"] = face_features.build_ear("Char_Ear_L", 1.0, spec, surf, collection, materials)

@@ -129,6 +129,7 @@ func apply_appearance(new_appearance: CharacterAppearance) -> void:
 	if _face_modifier != null:
 		_face_modifier.eye_scale_factor = clampf(new_appearance.eye_scale, 0.5, 1.5)
 		_face_modifier.brow_thickness_factor = clampf(new_appearance.brow_thickness, 0.5, 1.5)
+		_face_modifier.brow_relax_factor = clampf(new_appearance.brow_relax, 0.0, 1.0)
 
 
 func is_modular() -> bool:

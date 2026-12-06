@@ -75,6 +75,14 @@ PART_INFO: Dict[str, Dict[str, Dict[str, Any]]] = {
         "hair_short": {"label": "Krátké", "colors": {"Mat_Hair": "hair_color"}},
         "hair_fringe": {"label": "Ofina", "colors": {"Mat_Hair": "hair_color"}},
         "hair_curly": {"label": "Husté", "colors": {"Mat_Hair": "hair_color"}},
+        # hides_head: nodes of the head file that the part covers (Godot hides them while it is worn).
+        "hair_bob": {"label": "Mikádo", "colors": {"Mat_Hair": "hair_color"},
+                     "hides_head": ["Char_Ear_L", "Char_Ear_R"]},
+        "hair_ponytail": {"label": "Culík",
+                          "colors": {"Mat_Hair": "hair_color", "Mat_HairTie": ["hair_color", 0.55]}},
+        "hair_bun": {"label": "Drdol", "colors": {"Mat_Hair": "hair_color"}},
+        "hair_receding": {"label": "Kouty", "colors": {"Mat_Hair": "hair_color"}},
+        "hair_horseshoe": {"label": "Věnec", "colors": {"Mat_Hair": "hair_color"}},
         # Thin band worn under every hat instead of the chosen hairstyle; not offered in the creator.
         "hair_short_cap": {"label": "Pod čepici", "colors": {"Mat_Hair": "hair_color"}, "selectable": False},
     },
@@ -175,6 +183,7 @@ BASE_COLORS: Dict[str, Any] = {
     "Mat_Skin": "skin_color",
     "Mat_MouthInner": ["skin_color", 0.66],
     "Mat_Brow": ["hair_color", 0.18],
+    "Mat_Lash": ["hair_color", 0.60],
     "Mat_EyeWhite": None,
     "Mat_EyePupil": None,
 }

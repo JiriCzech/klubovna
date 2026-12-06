@@ -1021,6 +1021,8 @@ def build_character_rig(
     _assign_rigid_bone(char_objs["Char_Eyelid_Lower_R"], arm_obj, "RightEyelidLower")
     _assign_rigid_bone(char_objs["Char_Eyebrow_L"], arm_obj, "LeftEyebrow")
     _assign_rigid_bone(char_objs["Char_Eyebrow_R"], arm_obj, "RightEyebrow")
+    _assign_rigid_bone(char_objs["Char_Lashes_L"], arm_obj, "Head")
+    _assign_rigid_bone(char_objs["Char_Lashes_R"], arm_obj, "Head")
 
     for hair_obj in outfit_groups.get("hair", []):
         _assign_rigid_bone(hair_obj, arm_obj, "Head")

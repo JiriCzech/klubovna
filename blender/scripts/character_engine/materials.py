@@ -85,6 +85,11 @@ def build_character_materials(spec: CharacterSpec) -> Dict[str, bpy.types.Materi
     # 4. Mat_Brow - Soft matte dark brown eyebrow clay
     materials["Mat_Brow"] = _make_pbr_mat("Mat_Brow", spec.brow_srgb, roughness=0.65, spec_ior=0.38)
 
+    # 4b. Mat_Lash - eyelashes, darker than the brows (Godot: the hair colour darkened)
+    materials["Mat_Lash"] = _make_pbr_mat(
+        "Mat_Lash", tuple(c * 0.45 for c in spec.brow_srgb), roughness=0.70, spec_ior=0.32
+    )
+
     # 5. Mat_MouthInner - Subtle dark warm interior for clean mouth readability
     materials["Mat_MouthInner"] = _make_pbr_mat("Mat_MouthInner", spec.mouth_inner_srgb, roughness=0.68, spec_ior=0.35)
 
@@ -146,6 +151,9 @@ def build_wardrobe_materials(
     )
     materials["Mat_Hair"] = _make_pbr_mat(
         "Mat_Hair", outfit.hair_srgb, roughness=0.68, spec_ior=0.36
+    )
+    materials["Mat_HairTie"] = _make_pbr_mat(
+        "Mat_HairTie", tuple(c * 0.45 for c in outfit.hair_srgb), roughness=0.60, spec_ior=0.40
     )
     materials["Mat_BeanieMain"] = _make_pbr_mat(
         "Mat_BeanieMain", outfit.beanie_main_srgb, roughness=0.84, spec_ior=0.30, sheen_weight=0.32, sheen_roughness=0.55

@@ -53,7 +53,8 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export_enum("none", "cap_classic", "beanie") var hat_id: String = DEFAULT_HAT_ID
 @export var hat_color_primary: Color = DEFAULT_HAT_COLOR_PRIMARY
 @export var hat_color_secondary: Color = DEFAULT_HAT_COLOR_SECONDARY
-@export_enum("bald", "hair_short_cap", "hair_short", "hair_fringe", "hair_curly") var hair_id: String = DEFAULT_HAIR_ID
+@export_enum("bald", "hair_short_cap", "hair_short", "hair_fringe", "hair_curly", "hair_bob", "hair_ponytail",
+		"hair_bun", "hair_receding", "hair_horseshoe") var hair_id: String = DEFAULT_HAIR_ID
 @export var hair_color: Color = DEFAULT_HAIR_COLOR
 @export_enum("none", "glasses_round") var glasses_id: String = DEFAULT_GLASSES_ID
 @export var glasses_color: Color = DEFAULT_GLASSES_COLOR
@@ -61,6 +62,10 @@ const MAX_FEATURE_SCALE: float = 1.5
 @export_group("Face Proportions")
 @export_range(0.5, 1.5, 0.01) var eye_scale: float = DEFAULT_EYE_SCALE
 @export_range(0.5, 1.5, 0.01) var brow_thickness: float = DEFAULT_BROW_THICKNESS
+## Calmer brows: 0 = the brows as modelled (slanting into a frown), 1 = nearly level and a little higher.
+@export_range(0.0, 1.0, 0.01) var brow_relax: float = 0.0
+## Upper eyelashes: a dark line on the upper edge of each eye.
+@export var lashes: bool = false
 
 
 func to_dict() -> Dictionary:
@@ -87,6 +92,8 @@ func to_dict() -> Dictionary:
 		"glasses_color": _color_to_array(glasses_color),
 		"eye_scale": eye_scale,
 		"brow_thickness": brow_thickness,
+		"brow_relax": brow_relax,
+		"lashes": lashes,
 	}
 
 
@@ -140,6 +147,8 @@ static func from_dict(data: Dictionary) -> CharacterAppearance:
 		MIN_FEATURE_SCALE,
 		MAX_FEATURE_SCALE
 	)
+	appearance.brow_relax = clampf(_parse_float(data.get("brow_relax", 0.0), 0.0), 0.0, 1.0)
+	appearance.lashes = _parse_bool(data.get("lashes", false), false)
 	return appearance
 
 
@@ -153,6 +162,16 @@ static func _parse_string(value: Variant, fallback: String) -> String:
 		return value
 	if value is StringName:
 		return String(value)
+	return fallback
+
+
+static func _parse_bool(value: Variant, fallback: bool) -> bool:
+	if value is bool:
+		var bool_val: bool = value
+		return bool_val
+	if value is int:
+		var int_val: int = value
+		return int_val != 0
 	return fallback
 
 
