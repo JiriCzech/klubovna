@@ -4,7 +4,8 @@ extends Node3D
 ##
 ##   godot --path godot res://scenes/harness/wardrobe_lineup.tscn -- --out=<dir>
 ##
-## Fails when a garment of the catalog is not worn in any outfit below, or a character was not assembled.
+## Fails when a garment or a body type of the catalog is not worn in any outfit below, or a character was
+## not assembled.
 
 const SHOT_SIZE: Vector2i = Vector2i(1600, 900)
 const SPACING: float = 0.86
@@ -40,6 +41,21 @@ const OUTFITS_B: Array[Dictionary] = [
 		"main": Color(0.20, 0.36, 0.62), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.64, 0.65, 0.66),
 		"shoe": Color(0.21, 0.21, 0.22), "sole": Color(0.93, 0.93, 0.91)},
 ]
+## Third row: the female bodies, every top once (fitted tops show the body shape best).
+const OUTFITS_C: Array[Dictionary] = [
+	{"top": "tshirt_basic", "bottoms": "jeans_straight", "shoes": "plimsolls", "body": "female",
+		"main": Color(0.62, 0.22, 0.30), "accent": Color(0.93, 0.92, 0.88), "pants": Color(0.20, 0.36, 0.62),
+		"shoe": Color(0.93, 0.93, 0.91), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "tee_long", "bottoms": "shorts_relaxed", "shoes": "sneakers_chunky", "body": "female_slim",
+		"main": Color(0.85, 0.84, 0.80), "accent": Color(0.13, 0.45, 0.48), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.64, 0.65, 0.66), "sole": Color(0.93, 0.93, 0.91)},
+	{"top": "sweater_crew", "bottoms": "sweatpants_relaxed", "shoes": "slippers", "body": "female_stocky",
+		"main": Color(0.80, 0.65, 0.20), "accent": Color(0.42, 0.28, 0.55), "pants": Color(0.34, 0.37, 0.42),
+		"shoe": Color(0.70, 0.20, 0.18), "sole": Color(0.84, 0.82, 0.76)},
+	{"top": "hoodie_basic", "bottoms": "jeans_straight", "shoes": "sneakers_chunky", "body": "female",
+		"main": Color(0.16, 0.38, 0.27), "accent": Color(0.85, 0.84, 0.80), "pants": Color(0.21, 0.21, 0.22),
+		"shoe": Color(0.85, 0.84, 0.80), "sole": Color(0.12, 0.12, 0.13)},
+]
 
 ## Views: file name, outfits, animation, turn of the characters (degrees), camera position and target.
 var _views: Array[Dictionary] = [
@@ -71,6 +87,20 @@ var _views: Array[Dictionary] = [
 		"eye": Vector3(0.0, 1.25, 5.0), "at": Vector3(0.0, 0.70, 0.0)},
 	{"name": "b5_feet_close", "set": OUTFITS_B, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": -35.0,
 		"eye": Vector3(0.0, 0.70, 3.6), "at": Vector3(0.0, 0.26, 0.0)},
+	{"name": "c1_stand_front", "set": OUTFITS_C, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 0.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "c2_stand_side", "set": OUTFITS_C, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 78.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "c3_stand_back", "set": OUTFITS_C, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 180.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "c4_walk", "set": OUTFITS_C, "anim": CharacterRig.ANIM_WALK_LOOP, "yaw": 62.0,
+		"eye": Vector3(0.0, 0.95, 5.6), "at": Vector3(0.0, 0.74, 0.0)},
+	{"name": "c5_sit_front", "set": OUTFITS_C, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 28.0,
+		"eye": Vector3(0.0, 1.25, 5.0), "at": Vector3(0.0, 0.70, 0.0)},
+	{"name": "c6_upper_close", "set": OUTFITS_C, "anim": CharacterRig.ANIM_IDLE_STAND, "yaw": 22.0,
+		"eye": Vector3(0.0, 1.22, 3.3), "at": Vector3(0.0, 1.06, 0.0)},
+	{"name": "c7_sit_side", "set": OUTFITS_C, "anim": CharacterRig.ANIM_SIT_TABLE, "yaw": 95.0,
+		"eye": Vector3(0.0, 1.05, 5.0), "at": Vector3(0.0, 0.66, 0.0)},
 ]
 
 var _out_dir: String = ""
@@ -103,11 +133,18 @@ func _run() -> void:
 	for slot_id: String in ["top", "bottoms", "shoes"]:
 		for option: Dictionary in catalog.part_options(slot_id):
 			var worn: bool = false
-			for outfit: Dictionary in OUTFITS_A + OUTFITS_B:
+			for outfit: Dictionary in OUTFITS_A + OUTFITS_B + OUTFITS_C:
 				if outfit[slot_id] == option["id"]:
 					worn = true
 			if not worn:
 				problems.append("%s '%s' is not in any outfit" % [slot_id, option["id"]])
+	for option: Dictionary in catalog.axis_options("body"):
+		var shown: bool = false
+		for outfit: Dictionary in OUTFITS_A + OUTFITS_B + OUTFITS_C:
+			if outfit["body"] == option["id"]:
+				shown = true
+		if not shown:
+			problems.append("body '%s' is not in any outfit" % option["id"])
 
 	var rigs: Array[CharacterRig] = []
 	for i: int in range(OUTFITS_A.size()):
@@ -154,7 +191,7 @@ func _look(outfit: Dictionary, index: int) -> CharacterAppearance:
 	look.shoe_primary_color = outfit["shoe"]
 	look.shoe_sole_color = outfit["sole"]
 	look.hat_id = "none"
-	look.hair_id = "hair_short"
+	look.hair_id = String(outfit.get("hair", "hair_short"))
 	look.skin_color = CharacterPalettes.SKIN[(index * 3) % CharacterPalettes.SKIN.size()]
 	return look
 

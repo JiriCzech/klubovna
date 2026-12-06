@@ -11,13 +11,16 @@ The deformation:
      and to every shape key. Rigid riders (nose, ears) and face bones (eyes, lids, brows) are only translated
      by `D` at their anchor so they keep their shape (riders also rotate with the skin at their root); ears
      also take `ear_size`, eyes and lids `eye_size`.
+     Body shape `B` in canonical space (`BodyShape`): bust, waist and hip fields on the body skin, an offset
+     per skin vertex that enters the skin's matrix (below) as a translation before the bone transforms.
   2. Per-bone rest transform `M_b = T(h'_b) . R_b S_b R_b^T . T(-h_b)`: a scale `S_b` in the bone's own frame
      (X width, Y length, Z depth) around its head, with the head carried along by the parent's transform.
      Bone directions never change, so local-rotation animations stay valid.
   3. The body skin, head pieces and face parts (and every shape-key position) move by linear blend skinning of
      `M_b` with their own skin weights. Garments instead take the blended matrix of their nearest body-skin
      point (`SkinProxy`): their animation weights differ from the skin's around armpits and crotch, and using
-     them for proportions would open or close the gap between cloth and skin.
+     them for proportions would open or close the gap between cloth and skin. The skin's matrices include the
+     body shape's translation, so a garment moves with the skin under it and keeps its offset.
   4. A global vertical shift keeps the soles on the ground; Hips location keys scale with leg length.
 
 `MorphSpec()` (all factors neutral) is skipped entirely, so the hero stays bit-identical.
@@ -207,6 +210,91 @@ class HeadShape:
         f = self.taper_factor(p.z)
         # Full effect on width, 40 % on depth: reads as a shape change, not a squash.
         return Vector((p.x * f, p.y * (1.0 + 0.4 * (f - 1.0)), p.z))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Body shape (canonical space)
+# ---------------------------------------------------------------------------------------------------------------
+
+def _bell(x: float, center: float, half: float) -> float:
+    """1 at `center`, falling smoothly to 0 at `center` +- `half`."""
+    t = abs(x - center) / half
+    if t >= 1.0:
+        return 0.0
+    s = 1.0 - t
+    return s * s * (3.0 - 2.0 * s)
+
+
+def _ramp(x: float, zero: float, full: float) -> float:
+    """0 at `zero`, 1 at `full` (either order), smooth in between."""
+    if zero == full:
+        return 1.0 if x >= full else 0.0
+    t = max(0.0, min(1.0, (x - zero) / (full - zero)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+class BodyShape:
+    """Canonical-space offsets for the body skin (front = -Y, soles at Z = 0), 0 = the hero's shape.
+
+      - bust  : two broad, overlapping mounds on the chest front, pushed forward and a little down. The body
+                is a coarse cage (chest rings at z 0.950 and 1.035, front columns 3.8 cm apart) smoothed by the
+                subdivision at export: a mound narrower than about two columns would vanish in the smoothing.
+      - waist : the torso narrows around the waist line (width fully, depth by half)
+      - hips  : the pelvis and the tops of the thighs widen, the seat gets fuller
+    Every field fades out smoothly and stays inside the torso (the A-pose arms hang outside them), so the
+    offset is continuous across the skin and garments sampling it stay smooth.
+    """
+
+    BUST_FORWARD = 0.045           # m forward at bust 1.0, in the mound's middle
+    BUST_DROP = 0.010              # m down at bust 1.0 (a mound, not a shelf)
+    WAIST_NARROW = 0.15            # share of the width at waist 1.0
+    HIPS_WIDEN = 0.19              # share of the width at hips 1.0
+    SEAT_BACK = 0.028              # m backward at hips 1.0
+
+    def __init__(self, spec: CharacterSpec, morph: MorphSpec) -> None:
+        self.bust = morph.bust
+        self.waist = morph.waist
+        self.hips = morph.hips
+        self.active = (self.bust != 0.0) or (self.waist != 0.0) or (self.hips != 0.0)
+        self.bust_x = 0.28 * spec.chest_half_width
+        self.bust_z = spec.armpit_z - 0.070
+        self.bust_rx = 0.62 * spec.chest_half_width
+        self.bust_rz = 0.100
+        self.waist_z = spec.waist_z + 0.020
+        self.waist_half = 0.15
+        self.hips_z = spec.hip_joint_z - 0.020
+        self.hips_half = 0.19
+        # The torso's side: full inside, gone where the arms hang (wrist about 0.38 m out at waist height).
+        self.side_full = spec.hip_half_width + 0.040
+        self.side_none = spec.hip_half_width + 0.100
+        self.depth_center = -0.004
+
+    def offset(self, p: Vector) -> Vector:
+        out = Vector((0.0, 0.0, 0.0))
+        if not self.active:
+            return out
+        side = _ramp(abs(p.x), self.side_none, self.side_full)
+        if side <= 0.0:
+            return out
+        if self.bust != 0.0:
+            d2 = ((abs(p.x) - self.bust_x) / self.bust_rx) ** 2 + ((p.z - self.bust_z) / self.bust_rz) ** 2
+            if d2 < 1.0:
+                dome = (1.0 - d2) ** 2 * _ramp(p.y, 0.0, -0.060) * side
+                out.y -= self.bust * self.BUST_FORWARD * dome
+                out.z -= self.bust * self.BUST_DROP * dome
+        if self.waist != 0.0:
+            narrow = -self.waist * self.WAIST_NARROW * _bell(p.z, self.waist_z, self.waist_half) * side
+            out.x += p.x * narrow
+            out.y += (p.y - self.depth_center) * narrow * 0.5
+        if self.hips != 0.0:
+            band = _bell(p.z, self.hips_z, self.hips_half) * side
+            out.x += p.x * self.hips * self.HIPS_WIDEN * band
+            out.y += self.hips * self.SEAT_BACK * band * _ramp(p.y, 0.0, 0.060)
+        return out
+
+    def fold(self, obj: bpy.types.Object, vmats: List[Matrix]) -> List[Matrix]:
+        """The skin's per-vertex matrices with each vertex's offset applied first (canonical positions)."""
+        return [m @ Matrix.Translation(self.offset(v.co)) for m, v in zip(vmats, obj.data.vertices)]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -522,6 +610,7 @@ def apply_morph(
 
     deform_names = {b.name for b in arm_obj.data.bones if b.use_deform}
     shape = HeadShape(spec, morph)
+    body = BodyShape(spec, morph)
     mats = compute_bone_transforms(arm_obj, morph, shape)
 
     meshes = _rigged_meshes(arm_obj)
@@ -534,6 +623,8 @@ def apply_morph(
     for obj in meshes:
         if roles[obj.name] != "garment":
             vm, unw = _vertex_matrices(obj, mats, deform_names)
+            if roles[obj.name] == "skin" and body.active:
+                vm = body.fold(obj, vm)
             plans[obj.name] = (vm, unw, 0.0)
             if roles[obj.name] == "skin":
                 proxy = SkinProxy(obj, vm)

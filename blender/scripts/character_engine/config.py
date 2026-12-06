@@ -204,14 +204,24 @@ class MorphSpec:
     hand_size: float = 1.0
     foot_size: float = 1.0
 
+    # Body shape: local fields on the body skin in canonical space (`morph.BodyShape`), 0 = the hero's shape.
+    # Garments follow them through the skin. Female bodies use all three.
+    bust: float = 0.0              # a fuller chest front (two broad mounds), 1.0 = 4.5 cm forward
+    waist: float = 0.0             # torso narrower around the waist line, 1.0 = 15 % narrower
+    hips: float = 0.0              # pelvis and thigh tops wider, seat fuller, 1.0 = 19 % wider
+
     def is_identity(self) -> bool:
         for f in fields(self):
             if f.name == "name":
                 continue
-            neutral = 0.0 if f.name in ("head_jaw", "head_crown") else 1.0
+            neutral = 0.0 if f.name in ZERO_NEUTRAL_FIELDS else 1.0
             if getattr(self, f.name) != neutral:
                 return False
         return True
+
+
+# MorphSpec fields whose neutral value is 0.0 (offsets and field strengths); all other factors are neutral at 1.0.
+ZERO_NEUTRAL_FIELDS: Tuple[str, ...] = ("head_jaw", "head_crown", "bust", "waist", "hips")
 
 
 @dataclass

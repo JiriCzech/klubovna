@@ -46,7 +46,8 @@ DEPS_HEAD_FACE: Tuple[str, ...] = ("head", "face")
 
 # Czech labels for the creator UI. Unknown preset ids fall back to the id itself.
 AXIS_LABELS: Dict[str, Dict[str, str]] = {
-    "body": {"hero": "Střední", "slim": "Štíhlá", "stocky": "Statná"},
+    "body": {"hero": "Střední", "slim": "Štíhlá", "stocky": "Statná",
+             "female": "Střední", "female_slim": "Štíhlá", "female_stocky": "Statná"},
     "head": {"hero": "Základní", "round": "Kulatá", "long": "Dlouhá", "pear": "Hruška", "egg": "Vejce",
              "wide": "Široká"},
     "face": {"hero": "Základní", "big_eyes": "Velké oči", "small_close": "Malé oči u sebe",
