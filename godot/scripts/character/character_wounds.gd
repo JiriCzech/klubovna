@@ -1,0 +1,262 @@
+class_name CharacterWounds
+extends RefCounted
+## Wounds and blood for the zombie finale: a bullet hole, a bite or a cut as a decal on the bone that was hit (it moves
+## with the body), a spray of blood from the hit, and stains on the snow. The textures are drawn here, once.
+##
+## Decals reach only `ClubhouseRoom.LAYER_DYNAMIC` (characters and loose things): the arena and the room are not
+## painted by a wound; stains are the other way round.
+
+enum Kind { BULLET, BITE, CUT }
+
+const MAX_PER_RIG: int = 16
+const MAX_STAINS: int = 40
+const TEXTURE_SIZE: int = 64
+const SIZES: Dictionary[int, float] = {Kind.BULLET: 0.075, Kind.BITE: 0.15, Kind.CUT: 0.17}
+const BLOOD_DARK: Color = Color(0.20, 0.012, 0.01)
+const BLOOD_RED: Color = Color(0.42, 0.02, 0.015)
+
+static var _textures: Dictionary[int, Texture2D] = {}
+static var _stain_texture: Texture2D = null
+static var _drop_mesh: QuadMesh = null
+static var _mist_mesh: QuadMesh = null
+static var _stains: Array[Decal] = []
+
+
+## A wound on `rig` where the hit landed (world point, the surface's outward normal there). `bone_name` empty: the bone
+## nearest to the point. Returns the decal, or null when the rig has no skeleton.
+static func add(rig: CharacterRig, world_point: Vector3, world_normal: Vector3, kind: Kind, bone_name: String = "") -> Decal:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return null
+	var bone: int = skel.find_bone(bone_name) if not bone_name.is_empty() else nearest_bone(skel, world_point)
+	if bone < 0:
+		return null
+	var holder_name: String = "Wounds_" + skel.get_bone_name(bone)
+	var holder: BoneAttachment3D = skel.get_node_or_null(holder_name) as BoneAttachment3D
+	if holder == null:
+		holder = BoneAttachment3D.new()
+		holder.name = holder_name
+		holder.bone_idx = bone
+		skel.add_child(holder)
+	var existing: int = 0
+	for child: Node in skel.get_children():
+		if child is BoneAttachment3D and String(child.name).begins_with("Wounds_"):
+			existing += child.get_child_count()
+	if existing >= MAX_PER_RIG:
+		return null
+	var decal: Decal = Decal.new()
+	decal.texture_albedo = texture(kind)
+	var size: float = SIZES[kind] * randf_range(0.85, 1.2)
+	decal.size = Vector3(size, 0.18, size)
+	decal.cull_mask = ClubhouseRoom.LAYER_DYNAMIC
+	decal.upper_fade = 0.2
+	decal.lower_fade = 0.2
+	decal.albedo_mix = 1.0
+	holder.add_child(decal)
+	var up: Vector3 = world_normal.normalized() if world_normal.length() > 0.001 else Vector3.UP
+	var side: Vector3 = up.cross(Vector3.UP if absf(up.y) < 0.95 else Vector3.RIGHT).normalized()
+	var wanted: Transform3D = Transform3D(Basis(side, up, side.cross(up)).rotated(up, randf() * TAU), world_point)
+	var bone_world: Transform3D = skel.global_transform * skel.get_bone_global_pose(bone)
+	decal.transform = bone_world.affine_inverse() * wanted
+	return decal
+
+
+## How many wounds the rig carries.
+static func count(rig: CharacterRig) -> int:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return 0
+	var total: int = 0
+	for child: Node in skel.get_children():
+		if child is BoneAttachment3D and String(child.name).begins_with("Wounds_"):
+			total += child.get_child_count()
+	return total
+
+
+## The bone whose joint (or the middle of the bone to its first child) is nearest to a world point.
+static func nearest_bone(skel: Skeleton3D, world_point: Vector3) -> int:
+	var local: Vector3 = skel.global_transform.affine_inverse() * world_point
+	var best: int = -1
+	var best_gap: float = INF
+	for bone: int in range(skel.get_bone_count()):
+		var bone_name: String = skel.get_bone_name(bone)
+		if bone_name.contains("Thumb") or bone_name.contains("Index") or bone_name.contains("Middle") or bone_name.contains("Ring") \
+				or bone_name.contains("Little") or bone_name.contains("Eye") or bone_name.contains("Drawstring") or bone_name.contains("Hood"):
+			continue
+		var head: Vector3 = skel.get_bone_global_pose(bone).origin
+		var gap: float = head.distance_to(local)
+		var children: PackedInt32Array = skel.get_bone_children(bone)
+		if not children.is_empty():
+			gap = minf(gap, ((head + skel.get_bone_global_pose(children[0]).origin) * 0.5).distance_to(local))
+		if gap < best_gap:
+			best_gap = gap
+			best = bone
+	return best
+
+
+## Blood thrown from a hit at `point` along `direction` (world). `mist` adds a fine red cloud (a head shot).
+static func spray(parent: Node, point: Vector3, direction: Vector3, amount: int, mist: bool = false) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	var drops: GPUParticles3D = _burst(_drops(), amount, 0.9, direction, 1.4, 3.8, 32.0, 9.8)
+	parent.add_child(drops)
+	drops.global_position = point
+	drops.emitting = true
+	if mist:
+		var cloud: GPUParticles3D = _burst(_mist(), 10, 0.7, direction, 0.5, 1.4, 60.0, 0.6)
+		parent.add_child(cloud)
+		cloud.global_position = point
+		cloud.emitting = true
+
+
+## A stain on the ground (the snow, the floor) at a world point, `size` metres across. The oldest goes when there
+## are too many.
+static func stain(parent: Node, point: Vector3, size: float) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	while _stains.size() >= MAX_STAINS:
+		var old: Decal = _stains.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+	var decal: Decal = Decal.new()
+	if _stain_texture == null:
+		_stain_texture = _draw_texture(-1)
+	decal.texture_albedo = _stain_texture
+	decal.size = Vector3(size, 1.2, size)
+	decal.cull_mask = ClubhouseRoom.LAYER_STATIC
+	decal.modulate = Color(1.0, 1.0, 1.0, randf_range(0.75, 1.0))
+	parent.add_child(decal)
+	decal.global_transform = Transform3D(Basis(Vector3.UP, randf() * TAU), point + Vector3.UP * 0.4)
+	_stains.append(decal)
+
+
+static func texture(kind: Kind) -> Texture2D:
+	if not _textures.has(kind):
+		_textures[kind] = _draw_texture(kind)
+	return _textures[kind]
+
+
+static func _burst(mesh: QuadMesh, amount: int, lifetime: float, direction: Vector3, speed_min: float, speed_max: float,
+		spread: float, gravity: float) -> GPUParticles3D:
+	var process: ParticleProcessMaterial = ParticleProcessMaterial.new()
+	process.direction = direction.normalized() if direction.length() > 0.001 else Vector3.UP
+	process.spread = spread
+	process.initial_velocity_min = speed_min
+	process.initial_velocity_max = speed_max
+	process.gravity = Vector3.DOWN * gravity
+	process.damping_min = 0.4
+	process.damping_max = 1.2
+	process.scale_min = 0.5
+	process.scale_max = 1.5
+	var fade: Gradient = Gradient.new()
+	fade.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
+	fade.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	fade.add_point(0.7, Color(1.0, 1.0, 1.0, 0.9))
+	var fade_texture: GradientTexture1D = GradientTexture1D.new()
+	fade_texture.gradient = fade
+	process.color_ramp = fade_texture
+	var particles: GPUParticles3D = GPUParticles3D.new()
+	particles.name = "Blood"
+	particles.one_shot = true
+	particles.explosiveness = 0.92
+	particles.amount = maxi(amount, 1)
+	particles.lifetime = lifetime
+	particles.process_material = process
+	particles.draw_pass_1 = mesh
+	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	particles.visibility_aabb = AABB(Vector3(-3.0, -3.0, -3.0), Vector3(6.0, 6.0, 6.0))
+	particles.finished.connect(particles.queue_free)
+	return particles
+
+
+static func _drops() -> QuadMesh:
+	if _drop_mesh == null:
+		_drop_mesh = QuadMesh.new()
+		_drop_mesh.size = Vector2.ONE * 0.022
+		_drop_mesh.material = _particle_material(BLOOD_RED)
+	return _drop_mesh
+
+
+static func _mist() -> QuadMesh:
+	if _mist_mesh == null:
+		_mist_mesh = QuadMesh.new()
+		_mist_mesh.size = Vector2.ONE * 0.16
+		var mat: StandardMaterial3D = _particle_material(Color(BLOOD_RED, 0.45))
+		_mist_mesh.material = mat
+	return _mist_mesh
+
+
+static func _particle_material(color: Color) -> StandardMaterial3D:
+	var dot: Gradient = Gradient.new()
+	dot.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
+	dot.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	dot.add_point(0.55, Color(1.0, 1.0, 1.0, 0.95))
+	var round_texture: GradientTexture2D = GradientTexture2D.new()
+	round_texture.gradient = dot
+	round_texture.fill = GradientTexture2D.FILL_RADIAL
+	round_texture.fill_from = Vector2(0.5, 0.5)
+	round_texture.fill_to = Vector2(1.0, 0.5)
+	round_texture.width = 32
+	round_texture.height = 32
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = color
+	mat.albedo_texture = round_texture
+	return mat
+
+
+## Draws a wound (or, for kind -1, a stain) into a small texture: dark at the middle, a red rim, spatters.
+static func _draw_texture(kind: int) -> Texture2D:
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 7151 + kind * 31
+	var image: Image = Image.create(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var noise: FastNoiseLite = FastNoiseLite.new()
+	noise.seed = 31 + kind
+	noise.frequency = 0.09
+	var half: float = TEXTURE_SIZE * 0.5
+	var spots: Array[Vector3] = []
+	match kind:
+		Kind.BULLET:
+			spots.append(Vector3(0.0, 0.0, 0.42))
+			for _i: int in range(6):
+				var angle: float = rng.randf() * TAU
+				var dist: float = rng.randf_range(0.45, 0.85)
+				spots.append(Vector3(cos(angle) * dist, sin(angle) * dist, rng.randf_range(0.05, 0.12)))
+		Kind.BITE:
+			for i: int in range(9):
+				var angle: float = lerpf(-2.4, 2.4, float(i) / 8.0)
+				spots.append(Vector3(sin(angle) * 0.55, cos(angle) * 0.38 - 0.1, rng.randf_range(0.13, 0.19)))
+			spots.append(Vector3(0.0, 0.05, 0.35))
+		Kind.CUT:
+			for i: int in range(9):
+				var t: float = float(i) / 8.0
+				spots.append(Vector3(lerpf(-0.75, 0.75, t), lerpf(-0.2, 0.25, t) + rng.randf_range(-0.04, 0.04), 0.16))
+		_:
+			spots.append(Vector3(0.0, 0.0, 0.62))
+			for _i: int in range(9):
+				var angle: float = rng.randf() * TAU
+				var dist: float = rng.randf_range(0.4, 0.9)
+				spots.append(Vector3(cos(angle) * dist, sin(angle) * dist, rng.randf_range(0.06, 0.2)))
+	for y: int in range(TEXTURE_SIZE):
+		for x: int in range(TEXTURE_SIZE):
+			var u: float = (float(x) + 0.5 - half) / half
+			var v: float = (float(y) + 0.5 - half) / half
+			var wobble: float = noise.get_noise_2d(float(x), float(y)) * 0.12
+			var cover: float = 0.0
+			var core: float = 0.0
+			for spot: Vector3 in spots:
+				var gap: float = Vector2(u - spot.x, v - spot.y).length() + wobble
+				cover = maxf(cover, 1.0 - smoothstep(spot.z * 0.75, spot.z, gap))
+				core = maxf(core, 1.0 - smoothstep(spot.z * 0.2, spot.z * 0.55, gap))
+			if cover <= 0.001:
+				continue
+			var color: Color = BLOOD_RED.lerp(BLOOD_DARK, 0.35 + 0.4 * (noise.get_noise_2d(float(x) * 3.0, float(y) * 3.0) * 0.5 + 0.5))
+			if kind == Kind.BULLET or kind == Kind.BITE:
+				color = color.lerp(Color(0.04, 0.0, 0.0), core * 0.9)
+			image.set_pixel(x, y, Color(color, cover))
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)

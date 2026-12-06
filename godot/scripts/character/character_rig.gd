@@ -56,6 +56,8 @@ var _hand_rest: CharacterHandRest = null
 var _hand_rest_height: float = NAN
 var _card_hold: CharacterCardHold = null
 var _phone_hold: CharacterPhoneHold = null
+var _item_hold: CharacterItemHold = null
+var _action: CharacterAction = null
 var _head_hidden: bool = false
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
@@ -425,6 +427,32 @@ func phone_hold() -> CharacterPhoneHold:
 		_phone_hold.name = "CharacterPhoneHold"
 		_skeleton.add_child(_phone_hold)
 	return _phone_hold
+
+
+## The modifier of fighting and dying (`CharacterAction`, made on first use), or null while the rig has no skeleton.
+## It works right after the posture, before the spring bones and the hand modifiers.
+func action() -> CharacterAction:
+	if _action == null and _skeleton != null:
+		_action = CharacterAction.new()
+		_action.name = "CharacterAction"
+		_skeleton.add_child(_action)
+		_skeleton.move_child(_action, _posture.get_index() + 1 if _posture != null else 0)
+	return _action
+
+
+## The modifier that holds a pistol, a hatchet or a torch in the right hand (`CharacterItemHold`, made on first use),
+## or null while the rig has no skeleton. It works last, on top of everything else.
+func item_hold() -> CharacterItemHold:
+	if _item_hold == null and _skeleton != null:
+		_item_hold = CharacterItemHold.new()
+		_item_hold.name = "CharacterItemHold"
+		_skeleton.add_child(_item_hold)
+	return _item_hold
+
+
+## The rig's own material instances by material name (what `CharacterZombie` repaints).
+func instance_materials() -> Dictionary[StringName, StandardMaterial3D]:
+	return _instance_materials
 
 
 func get_spring_simulator() -> SpringBoneSimulator3D:
