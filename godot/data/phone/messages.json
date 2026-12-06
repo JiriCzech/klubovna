@@ -2,6 +2,11 @@
   "contacts": {
     "mama": "Máma"
   },
+  "photo_replies": {
+    "self": ["Smaž to. Hned.", "Tohle nikde nesdílej!", "Aspoň mě vyfoť z lepší strany."],
+    "stove": ["Kamna! Kdo přiložil?", "Ten oheň vypadá dobře."],
+    "any": ["Hezký!", "Co to jako je?", "Pěkná fotka. Kdy hrajeme?"]
+  },
   "threads": [
     {
       "id": "parta",
@@ -77,17 +82,54 @@
           "choices": [
             {"text": "Jasně, hned to vyfotím.", "next": "now"},
             {"text": "Až po hře, teď se soustředím.", "next": "later"}
+          ],
+          "photo": [
+            {"if": "stove", "next": "photo_stove"},
+            {"if": "a", "next": "photo_self"},
+            {"next": "photo_room"}
           ]
         },
         "now": {
           "incoming": [
             {"from": "a", "text": "Díky! Ať je tam vidět i ta kamna."}
+          ],
+          "photo": [
+            {"if": "stove", "next": "photo_stove"},
+            {"if": "a", "next": "photo_self"},
+            {"next": "photo_room"}
           ]
         },
         "later": {
           "incoming": [
             {"from": "a", "text": "Soustředíš se na prohru?"},
             {"from": "a", "text": "Dělám si srandu."}
+          ],
+          "photo": [
+            {"if": "stove", "next": "photo_stove"},
+            {"if": "a", "next": "photo_self"},
+            {"next": "photo_room"}
+          ]
+        },
+        "photo_stove": {
+          "incoming": [
+            {"from": "a", "text": "Paráda, i s kamny! Hned to visí na nástěnce."}
+          ]
+        },
+        "photo_self": {
+          "incoming": [
+            {"from": "a", "text": "Fotíš mě? To na nástěnku nedám. Zkus klubovnu i s kamny."}
+          ],
+          "photo": [
+            {"if": "stove", "next": "photo_stove"},
+            {"next": "photo_room"}
+          ]
+        },
+        "photo_room": {
+          "incoming": [
+            {"from": "a", "text": "Díky! Kamna tam sice nejsou, ale beru."}
+          ],
+          "photo": [
+            {"if": "stove", "next": "photo_stove"}
           ]
         }
       }
@@ -100,6 +142,9 @@
       "history": [
         {"from": "mama", "text": "Máš s sebou bundu? Večer má mrznout."}
       ],
+      "photo_replies": {
+        "any": ["Hezký. Hlavně ať máte teplo.", "To je ta vaše klubovna? Pěkná."]
+      },
       "start": "start",
       "nodes": {
         "start": {

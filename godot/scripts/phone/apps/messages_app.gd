@@ -4,6 +4,7 @@ extends PhoneApp
 ## themselves are `os.messages` (`MessageThreads`).
 
 const BUBBLE_WIDTH: float = 292.0
+const PHOTO_WIDTH: float = 168.0        # a sent photo in its bubble
 
 var _list_page: Control = null
 var _rows: VBoxContainer = null
@@ -17,6 +18,7 @@ var _thread_id: String = ""
 var _row_of: Dictionary[String, Control] = {}
 var _choice_buttons: Array[Button] = []
 var _want_bottom: int = 0
+var _photo_thumbs: Dictionary[String, Texture2D] = {}
 
 
 func build() -> void:
@@ -153,6 +155,8 @@ func _fill_list() -> void:
 		var all: Array = os.messages.messages(thread_id)
 		var last: Dictionary = all[all.size() - 1] if not all.is_empty() else {}
 		var preview_text: String = String(last.get("text", ""))
+		if preview_text.is_empty() and not String(last.get("photo", "")).is_empty():
+			preview_text = "Fotka"
 		if bool(last.get("mine", false)):
 			preview_text = "Ty: " + preview_text
 		var preview: Label = PhoneUi.label(preview_text, 16, PhoneUi.COL_TEXT_DIM)
@@ -204,12 +208,24 @@ func _add_bubble(message: Dictionary) -> void:
 	if group and not mine:
 		var sender: Label = PhoneUi.label(String(message["name"]), 14, PhoneUi.role_color(String(message["from"])))
 		column.add_child(sender)
-	var words: Label = PhoneUi.label(String(message["text"]), 19, PhoneUi.COL_TEXT_LIGHT if mine else PhoneUi.COL_TEXT)
-	words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var font: Font = words.get_theme_default_font()
-	var natural: float = font.get_string_size(words.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 19).x + 2.0
-	words.custom_minimum_size.x = minf(natural, BUBBLE_WIDTH)
-	column.add_child(words)
+	var photo: String = String(message.get("photo", ""))
+	if not photo.is_empty():
+		var thumb: Texture2D = _photo_thumb(photo)
+		var picture: TextureRect = TextureRect.new()
+		picture.texture = thumb
+		var tall: float = float(thumb.get_height()) / float(thumb.get_width()) if thumb != null else 1.4
+		picture.custom_minimum_size = Vector2(PHOTO_WIDTH, PHOTO_WIDTH * tall)
+		picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		column.add_child(picture)
+	if photo.is_empty() or not String(message["text"]).is_empty():
+		var words: Label = PhoneUi.label(String(message["text"]), 19, PhoneUi.COL_TEXT_LIGHT if mine else PhoneUi.COL_TEXT)
+		words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var font: Font = words.get_theme_default_font()
+		var natural: float = font.get_string_size(words.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 19).x + 2.0
+		words.custom_minimum_size.x = minf(natural, BUBBLE_WIDTH)
+		column.add_child(words)
 	if mine:
 		line.add_child(spacer)
 		line.add_child(bubble)
@@ -244,6 +260,21 @@ func _update_bottom() -> void:
 	_scroll.size = Vector2(size.x, _typing.position.y - PhoneUi.HEADER_H)
 	_on_typing(_thread_id, os.messages.typing(_thread_id))
 	_want_bottom = 2
+
+
+## A small picture of a sent photo (kept), or none when the file is gone.
+func _photo_thumb(path: String) -> Texture2D:
+	if _photo_thumbs.has(path):
+		return _photo_thumbs[path]
+	if not FileAccess.file_exists(path):
+		return null
+	var picture: Image = Image.load_from_file(path)
+	if picture == null or picture.is_empty():
+		return null
+	picture.resize(int(PHOTO_WIDTH), int(PHOTO_WIDTH * picture.get_height() / picture.get_width()), Image.INTERPOLATE_BILINEAR)
+	var texture: ImageTexture = ImageTexture.create_from_image(picture)
+	_photo_thumbs[path] = texture
+	return texture
 
 
 func _choose(index: int) -> void:

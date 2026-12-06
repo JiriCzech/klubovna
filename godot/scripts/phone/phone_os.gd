@@ -33,6 +33,11 @@ var messages: MessageThreads = MessageThreads.new()
 ## The world the camera app looks at, and the node it looks from (the lens at the back of the phone).
 var camera_world: World3D = null
 var lens: Node3D = null
+## What a photo can show, by name (the friends' roles, "stove"): the point of each that has to be in
+## view and not hidden. The game fills it in.
+var photo_subjects: Dictionary[String, Node3D] = {}
+## Bodies the camera sees through when it checks what is hidden (the player's own).
+var photo_exclude: Array[RID] = []
 ## The phone is up in the hand. Away, a new message only sends `notified`.
 var awake: bool = false
 ## Minutes since midnight on the phone's clock.
@@ -179,6 +184,16 @@ func tick(delta: float) -> void:
 
 func play(sound: StringName, volume_db: float = 0.0) -> void:
 	sound_requested.emit(sound, volume_db)
+
+
+## Sends a photo into a message thread and shows that thread. False when it could not be sent.
+func send_photo(thread_id: String, path: String) -> bool:
+	if not messages.send_photo(thread_id, path, CameraApp.subjects_of(path)):
+		return false
+	play(&"phone_tap")
+	open_app(&"messages")
+	(app(&"messages") as MessagesApp).show_thread(thread_id)
+	return true
 
 
 ## The folder of the photos (ends with a slash).

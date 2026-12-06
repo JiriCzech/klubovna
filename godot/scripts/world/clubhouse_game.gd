@@ -75,6 +75,7 @@ const GREETING_SEC: float = 3.2               # a greeting stays this long as a 
 const ALL_SEATED_DELAY_SEC: float = 1.2       # after the last friend sits, somebody says so
 const OUTSIDE: Vector3 = Vector3(0.0, -20.0, 0.0)    # where friends wait before they come (out of sight)
 const NOT_SEATED_NOTICE: String = "Kamarádi ještě nesedí u stolu."
+const AIM_PROMPT: String = "[LTM] Vyfotit    [Kolečko] Přiblížit    [PTM] Zpět    [Tab] Schovat mobil"
 const DOOR_SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"door_knock": preload("res://assets/sounds/door_knock.wav"),
 	&"door_open": preload("res://assets/sounds/door_open.wav"),
@@ -715,7 +716,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _menu.visible:
 		return
 	if _phone.is_up():
-		if event is InputEventMouse:
+		if _phone.is_aiming():
+			_aim_phone(event, Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
+		elif event is InputEventMouse:
 			_phone.mouse(event as InputEventMouse, _container.get_local_mouse_position())
 		return
 	if _player.is_focused():
@@ -756,7 +759,7 @@ func _process(delta: float) -> void:
 
 	if _autotest_dir.is_empty():
 		var direction: Vector2 = Vector2.ZERO
-		if not _menu.visible and not _phone.is_up():
+		if _can_walk():
 			direction.x = float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
 					- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 			direction.y = float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)) \
@@ -791,12 +794,41 @@ func _process(delta: float) -> void:
 	_tick_evening(delta)
 	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
-	if _phone.is_up():
+	if _phone.is_aiming():
+		_prompt.text = AIM_PROMPT
+	elif _phone.is_up():
 		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
 	elif _notice_left > 0.0:
 		_prompt.text = _notice
 	else:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
+
+
+## The keys move the player: not in the menu, and with the phone up only in the camera mode.
+func _can_walk() -> bool:
+	return not _menu.visible and (not _phone.is_up() or _phone.is_aiming())
+
+
+## The camera mode (Foťák open with the phone up): the mouse turns the view, the left button takes a
+## photo, the wheel zooms, the right button goes back to the phone. `captured`: the mouse is the
+## game's (else the first click only takes it back).
+func _aim_phone(event: InputEvent, captured: bool) -> void:
+	if event is InputEventMouseMotion and captured:
+		var turn: Vector2 = (event as InputEventMouseMotion).screen_relative * LOOK_SPEED * GameSettings.mouse_sensitivity()
+		_player.add_look(-turn.x, -turn.y)
+	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		match (event as InputEventMouseButton).button_index:
+			MOUSE_BUTTON_LEFT:
+				if captured:
+					_phone.shoot()
+				else:
+					Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			MOUSE_BUTTON_RIGHT:
+				_phone.key(KEY_BACKSPACE)
+			MOUSE_BUTTON_WHEEL_UP:
+				_phone.zoom(1)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				_phone.zoom(-1)
 
 
 func _set_menu_open(open: bool) -> void:
@@ -2887,6 +2919,38 @@ func _build_phone() -> void:
 	add_child(_phone)
 	_phone.setup(_player, _world, names, data_dir)
 	_phone.notified.connect(_on_phone_notified)
+	_phone.aiming_changed.connect(_on_phone_aiming)
+	_phone.device.os.photo_subjects = _photo_subjects()
+	var see_through: Array[RID] = [_player.get_rid()]
+	_phone.device.os.photo_exclude = see_through
+
+
+## What the phone's camera names in a photo: the stove, and the friends by their roles in the messages
+## (a point at the height of a seated head, a standing chest, that walks with them).
+func _photo_subjects() -> Dictionary[String, Node3D]:
+	var subjects: Dictionary[String, Node3D] = {}
+	var stove: Dictionary = _room.data.get("stove", {})
+	if not stove.is_empty():
+		var spot: Marker3D = Marker3D.new()
+		spot.name = "PhotoStove"
+		_room.add_child(spot)
+		spot.global_position = ClubhouseRoom._vec(stove["position"])
+		subjects["stove"] = spot
+	for index: int in PHONE_ROLES.size():
+		var friend: PlayerController = _participants.get(LOCAL_PARTICIPANT + 1 + index)
+		if friend != null:
+			var spot: Marker3D = Marker3D.new()
+			spot.name = "PhotoSpot"
+			spot.position = Vector3.UP * 1.15
+			friend.add_child(spot)
+			subjects[PHONE_ROLES[index]] = spot
+	return subjects
+
+
+## The camera mode takes the mouse to turn the view; back on the phone the mouse points again.
+func _on_phone_aiming(on: bool) -> void:
+	if _autotest_dir.is_empty() and _phone.is_up():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if on else Input.MOUSE_MODE_VISIBLE
 
 
 ## Tab: the phone comes out of the pocket, unless the eyes or the hands are busy.
@@ -3273,15 +3337,13 @@ func _play_phone() -> Dictionary:
 		problems.append("a click on the home bar did not lead home")
 	await _phone_click(phone_os.icon_center(&"camera"))
 	var camera_app: CameraApp = phone_os.app(&"camera") as CameraApp
-	await _seconds(0.5)
+	await _seconds(PhoneCarry.AIM_SEC + 0.3)
 	var finder: float = _image_spread(camera_app.finder_image())
 	out["finder_spread"] = snappedf(finder, 0.001)
 	if phone_os.current_app() != &"camera" or finder < 0.02:
 		problems.append("the camera shows no picture of the room")
-	await _shot("p05_camera")
-	var shutters: int = int(device.sounds_played.get(&"phone_shutter", 0))
-	await _phone_click(camera_app.shutter_center())
-	await _seconds(0.3)
+	var aimed: Dictionary = await _camera_mode(camera_app, out)
+	problems.append_array(aimed["problems"])
 	var photo: Image = Image.load_from_file(camera_app.last_photo) if not camera_app.last_photo.is_empty() else null
 	if photo == null or not camera_app.last_photo.begins_with(phone_os.photos_dir()):
 		problems.append("the shutter saved no photo")
@@ -3290,21 +3352,38 @@ func _play_phone() -> Dictionary:
 		out["photo_spread"] = snappedf(_image_spread(photo), 0.001)
 		if _image_spread(photo) < 0.02:
 			problems.append("the photo is one flat colour")
-	if int(device.sounds_played.get(&"phone_shutter", 0)) <= shutters:
-		problems.append("the shutter made no sound")
 
-	# Gallery: the new photo is there and opens big.
-	_phone.key(KEY_BACKSPACE)
+	# Gallery: the photos are there, the newest opens big, and from there it goes to the friend who
+	# asked for it; the friend answers by what it shows.
 	await _phone_click(phone_os.icon_center(&"gallery"))
 	var gallery: GalleryApp = phone_os.app(&"gallery") as GalleryApp
 	out["gallery_photos"] = gallery.photo_count()
-	if phone_os.current_app() != &"gallery" or gallery.photo_count() < 1:
-		problems.append("the gallery does not show the photo")
+	if phone_os.current_app() != &"gallery" or gallery.photo_count() != int(aimed["photos"]):
+		problems.append("the gallery shows %d photos, not the %d taken" % [gallery.photo_count(), int(aimed["photos"])])
 	await _shot("p06_gallery")
 	await _phone_click(gallery.first_tile_center())
 	if not gallery.showing_photo():
 		problems.append("a click on a photo did not open it")
 	await _shot("p07_photo")
+	await _phone_click(gallery.send_center())
+	if not await _phone_click(gallery.send_row_center("friend_a")):
+		problems.append("the photo could not be sent to the friend who asked for it")
+	var friend_thread: Array = phone_os.messages.messages("friend_a")
+	var sent_photo: Dictionary = friend_thread.back() if not friend_thread.is_empty() else {}
+	if phone_os.current_app() != &"messages" or chat.shown_thread() != "friend_a" or String(sent_photo.get("photo", "")) != camera_app.last_photo:
+		problems.append("the sent photo is not the last message of the friend's thread")
+	var thanks: String = ""
+	for _wait: int in range(80):
+		var last: Dictionary = phone_os.messages.messages("friend_a").back()
+		if not bool(last["mine"]):
+			thanks = String(last["text"])
+			break
+		await _seconds(0.1)
+	out["photo_answer"] = thanks
+	if thanks != phone_os.messages.fill("Paráda, i s kamny! Hned to visí na nástěnce."):
+		problems.append("the friend did not answer the photo with the stove ('%s')" % thanks)
+	await _seconds(0.3)
+	await _shot("p07b_photo_sent")
 	_phone.key(KEY_BACKSPACE)
 	_phone.key(KEY_BACKSPACE)
 
@@ -3518,6 +3597,106 @@ static func _mean_color(image: Image, point: Vector2, radius: int = 2) -> Color:
 ## Test helper: the brightness of a picture colour (Rec. 709 weights on the stored values).
 static func _luma(color: Color) -> float:
 	return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+
+## Test (F3 of the v10 play test): Foťák opened by its icon is a camera mode: the view goes back to the
+## eyes, the phone stays in the hand before them with its lens where they look, the player may walk,
+## the left button takes a photo with the names of what it shows, the wheel zooms, the right button goes
+## back to the phone. A photo of a friend (when one is in the room), one away from the stove and one of
+## the stove (the newest); the player ends where they started. Returns the problems and the photos taken.
+func _camera_mode(camera_app: CameraApp, out: Dictionary) -> Dictionary:
+	var problems: PackedStringArray = PackedStringArray()
+	var device: PhoneDevice = _phone.device
+	var hold: CharacterPhoneHold = _player.rig.phone_hold()
+	var start: Transform3D = _player.global_transform
+	var shutters: int = int(device.sounds_played.get(&"phone_shutter", 0))
+	var photos: int = 0
+	if not _phone.is_aiming() or _player.is_focused() or _player.active_camera().name != &"FirstPerson":
+		problems.append("Foťák did not start the camera mode (aiming %s, focused %s, camera %s)" % [_phone.is_aiming(), _player.is_focused(), _player.active_camera().name])
+	if not _can_walk():
+		problems.append("the player cannot walk in the camera mode")
+	await _frames(2)
+	if _prompt.text != AIM_PROMPT:
+		problems.append("the prompt in the camera mode is '%s'" % _prompt.text)
+	var gap: float = await _phone_hand_gap()
+	var lens_on_view: float = (-device.lens.global_basis.z).dot(_player.view_direction())
+	out["aim_hand_gap_m"] = snappedf(gap, 0.001)
+	out["aim_lens_on_view"] = snappedf(lens_on_view, 0.001)
+	if hold == null or hold.weight < 0.99 or gap > 0.02:
+		problems.append("in the camera mode the phone is not in the hand (%.3f m)" % gap)
+	if lens_on_view < 0.98:
+		problems.append("in the camera mode the lens does not look where the eyes look (%.3f)" % lens_on_view)
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.pressed = true
+	click.button_index = MOUSE_BUTTON_LEFT
+	# A friend in the room: the photo names them by their role.
+	var friend_spot: Node3D = device.os.photo_subjects.get("a", null)
+	var friend_in: bool = friend_spot != null and not _outside.has(LOCAL_PARTICIPANT + 1)
+	if friend_in:
+		_player.look_at_point(friend_spot.global_position)
+		await _frames(4)
+		_aim_phone(click, true)
+		photos += 1
+		out["aim_friend_subjects"] = Array(camera_app.last_subjects)
+		if not camera_app.last_subjects.has("a"):
+			problems.append("a photo of the friend does not name them (%s)" % camera_app.last_subjects)
+	else:
+		out["aim_friend_subjects"] = "no friend in the room"
+	# Walking with the phone up.
+	var from: Vector3 = _player.global_position
+	_player.set_move(Vector2(0.0, 1.0))
+	await _seconds(0.6)
+	_player.set_move(Vector2.ZERO)
+	var walked: float = Vector2(_player.global_position.x - from.x, _player.global_position.z - from.z).length()
+	out["aim_walked_m"] = snappedf(walked, 0.01)
+	if walked < 0.3 or not _phone.is_aiming():
+		problems.append("the player did not walk in the camera mode (%.2f m)" % walked)
+	# Zoom by the wheel.
+	var wheel: InputEventMouseButton = InputEventMouseButton.new()
+	wheel.pressed = true
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	_aim_phone(wheel, true)
+	_aim_phone(wheel, true)
+	out["aim_zoom"] = snappedf(camera_app.zoom, 0.01)
+	if absf(camera_app.zoom - CameraApp.ZOOM_STEP * CameraApp.ZOOM_STEP) > 0.01:
+		problems.append("two steps of the wheel zoomed to %.2f" % camera_app.zoom)
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	_aim_phone(wheel, true)
+	_aim_phone(wheel, true)
+	# A photo away from the stove, then one of it.
+	var stove: Node3D = device.os.photo_subjects.get("stove", null)
+	if stove == null:
+		problems.append("the stove is not something a photo can show")
+	else:
+		var front: Vector3 = ClubhouseRoom._vec((_room.data["stove"] as Dictionary)["front"])
+		await _stand_and_look(stove.global_position, front, 1.8)
+		_player.add_look(PI, 0.0)
+		await _frames(4)
+		_aim_phone(click, true)
+		photos += 1
+		var away: PackedStringArray = camera_app.last_subjects
+		await _stand_and_look(stove.global_position, front, 1.8)
+		await _frames(4)
+		await _shot("p05_camera_mode", true)
+		_aim_phone(click, true)
+		photos += 1
+		out["aim_subjects"] = [Array(away), Array(camera_app.last_subjects)]
+		if away.has("stove") or not camera_app.last_subjects.has("stove"):
+			problems.append("the photos name what they show wrong (away %s, at the stove %s)" % [away, camera_app.last_subjects])
+		if CameraApp.subjects_of(camera_app.last_photo) != camera_app.last_subjects:
+			problems.append("the names of what the photo shows are not kept with it")
+	if int(device.sounds_played.get(&"phone_shutter", 0)) != shutters + photos:
+		problems.append("the left button in the camera mode took %d photos, not %d" % [int(device.sounds_played.get(&"phone_shutter", 0)) - shutters, photos])
+	# Back where the player started, then back to the phone by the right button.
+	_player.place_at(start.origin, -start.basis.z)
+	await _physics_frames(3)
+	click.button_index = MOUSE_BUTTON_RIGHT
+	_aim_phone(click, true)
+	await _seconds(PhoneCarry.AIM_SEC + 0.3)
+	if _phone.is_aiming() or not _player.is_focused() or device.os.current_app() != &"":
+		problems.append("the right button did not lead back to the phone")
+	problems.append_array(_phone_view_problems("after_camera", out))
+	return {"problems": problems, "photos": photos}
+
 
 ## Test helper: how far the phone is from where the grip puts it in the hand (m), read after the
 ## skeleton's modifiers of one frame.

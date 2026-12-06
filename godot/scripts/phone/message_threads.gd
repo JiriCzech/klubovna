@@ -5,12 +5,19 @@ extends RefCounted
 ##
 ## Content is plain data (`data/phone/messages.json`):
 ##   {"contacts": {role: name}, "threads": [{"id", "title", "members": [roles], "history": [message],
-##    "unread": n, "start": node id, "nodes": {node id: {"incoming": [message], "choices": [{"text", "next"}]}}}]}
+##    "unread": n, "start": node id, "nodes": {node id: {"incoming": [message], "choices": [{"text", "next"}],
+##    "photo": [{"if": subject, "next"}]}}, "photo_replies": pools}], "photo_replies": pools}
 ## A message is {"from": role, "text": "..."}. The roles a, b, c are the friends at the table and me is
 ## the player; their names come from the game. {a}, {b}, {c} and {me} in any text are filled in.
 ## A node without choices ends the thread.
+## Photos: a photo the player sends takes the node's first "photo" handler whose subject is in the
+## photo (or that names none) to its next node. Without one that fits, a member answers with a line of
+## the thread's "photo_replies" (else the top-level ones): {"self": [...]} when that member is in the
+## photo, {subject: [...]} for a subject in it, {"any": [...]} otherwise. The subjects of a photo are
+## names the game gives to what the camera saw (the roles of the friends, "stove").
 
-## A message was added to a thread: {"from": role, "name": shown name, "text": filled text, "mine": bool}.
+## A message was added to a thread: {"from": role, "name": shown name, "text": filled text, "mine": bool,
+## "photo": the file of a sent photo or ""}.
 signal message_added(thread_id: String, message: Dictionary)
 ## Somebody started or stopped typing in a thread ("" = nobody).
 signal typing_changed(thread_id: String, who: String)
@@ -23,9 +30,10 @@ const TYPE_LEAST: float = 0.7
 ## The thread being looked at: its new messages do not count as unread.
 var viewing: String = ""
 
-var _threads: Array[Dictionary] = []        # {id, title, members, messages, unread, node, queue, typing, wait}
+var _threads: Array[Dictionary] = []        # {id, title, members, messages, unread, node, queue, typing, wait, photos}
 var _nodes: Dictionary[String, Dictionary] = {}     # thread id -> {node id -> node}
 var _names: Dictionary[String, String] = {}
+var _photo_replies: Dictionary[String, Dictionary] = {}     # thread id ("" = all threads) -> pools
 
 
 ## The JSON content as a dictionary, or {} when the file is missing or broken.
@@ -43,6 +51,9 @@ func setup(data: Dictionary, names: Dictionary[String, String]) -> PackedStringA
 	_threads.clear()
 	_nodes.clear()
 	_names = {}
+	_photo_replies = {}
+	if data.get("photo_replies", null) is Dictionary:
+		_photo_replies[""] = data["photo_replies"]
 	var contacts: Variant = data.get("contacts", {})
 	if contacts is Dictionary:
 		for role: Variant in contacts:
@@ -72,7 +83,9 @@ func setup(data: Dictionary, names: Dictionary[String, String]) -> PackedStringA
 		for role: Variant in raw.get("members", []):
 			roles.append(String(role))
 		var thread: Dictionary = {"id": thread_id, "title": fill(String(raw.get("title", thread_id))), "members": roles,
-				"messages": [], "unread": 0, "node": start, "queue": [], "typing": "", "wait": 0.0}
+				"messages": [], "unread": 0, "node": start, "queue": [], "typing": "", "wait": 0.0, "photos": 0}
+		if raw.get("photo_replies", null) is Dictionary:
+			_photo_replies[thread_id] = raw["photo_replies"]
 		for message: Variant in raw.get("history", []):
 			if message is Dictionary:
 				(thread["messages"] as Array).append(_message(String(message.get("from", "")), String(message.get("text", ""))))
@@ -176,10 +189,36 @@ func post(thread_id: String, role: String, text: String) -> bool:
 	var found: Dictionary = _thread(thread_id)
 	if found.is_empty() or text.strip_edges().is_empty() or not (found["members"] as Array).has(role):
 		return false
-	var queue: Array = found["queue"]
-	queue.append({"from": role, "text": text, "type_time": maxf(TYPE_LEAST, TYPE_PER_CHAR * text.length())})
-	if queue.size() == 1:
-		found["wait"] = READ_PAUSE + float((queue[0] as Dictionary)["type_time"])
+	_enqueue(found, role, text)
+	return true
+
+
+## The player sends a photo (a file) into a thread: it shows as their message, and the thread answers
+## (see the top of this file). `subjects`: what the camera saw in it. False for an unknown thread or
+## no file.
+func send_photo(thread_id: String, path: String, subjects: PackedStringArray = PackedStringArray()) -> bool:
+	var found: Dictionary = _thread(thread_id)
+	if found.is_empty() or path.is_empty():
+		return false
+	found["photos"] = int(found["photos"]) + 1
+	var node: Dictionary = _nodes[thread_id].get(String(found["node"]), {})
+	var next: String = ""
+	for handler: Variant in node.get("photo", []):
+		if not handler is Dictionary:
+			continue
+		var subject: String = String((handler as Dictionary).get("if", ""))
+		if subject.is_empty() or subjects.has(subject):
+			next = String((handler as Dictionary).get("next", ""))
+			break
+	# As with a reply: the answer is on its way before the photo is announced.
+	if not next.is_empty():
+		found["node"] = next
+		_queue_incoming(found)
+	else:
+		_queue_photo_reply(found, subjects)
+	var message: Dictionary = _message("me", "")
+	message["photo"] = path
+	_add(found, message)
 	return true
 
 
@@ -207,13 +246,43 @@ func tick(delta: float) -> void:
 
 func _queue_incoming(thread: Dictionary) -> void:
 	var node: Dictionary = _nodes[String(thread["id"])].get(String(thread["node"]), {})
-	var queue: Array = thread["queue"]
 	for message: Variant in node.get("incoming", []):
-		var text: String = String((message as Dictionary).get("text", ""))
-		queue.append({"from": String((message as Dictionary).get("from", "")), "text": text,
-				"type_time": maxf(TYPE_LEAST, TYPE_PER_CHAR * text.length())})
-	if not queue.is_empty():
+		_enqueue(thread, String((message as Dictionary).get("from", "")), String((message as Dictionary).get("text", "")))
+
+
+## A message on its way into a thread, behind those already on their way; the first one waits for the
+## friend to read and type.
+func _enqueue(thread: Dictionary, role: String, text: String) -> void:
+	var queue: Array = thread["queue"]
+	queue.append({"from": role, "text": text, "type_time": maxf(TYPE_LEAST, TYPE_PER_CHAR * text.length())})
+	if queue.size() == 1:
 		thread["wait"] = READ_PAUSE + float((queue[0] as Dictionary)["type_time"])
+
+
+## A member answers a photo that no node handles: one who is in it ("self"), else a line about a
+## subject in it, else any line. Lines and members take turns by the thread's photo count.
+func _queue_photo_reply(thread: Dictionary, subjects: PackedStringArray) -> void:
+	var roles: Array = thread["members"]
+	var pools: Dictionary = _photo_replies.get(String(thread["id"]), _photo_replies.get("", {}))
+	if roles.is_empty() or pools.is_empty():
+		return
+	var turn: int = int(thread["photos"]) - 1
+	var who: String = String(roles[turn % roles.size()])
+	var pool: Array = []
+	for role: Variant in roles:
+		if subjects.has(String(role)) and pools.get("self", null) is Array:
+			who = String(role)
+			pool = pools["self"]
+			break
+	if pool.is_empty():
+		for subject: String in subjects:
+			if subject != "self" and subject != "any" and pools.get(subject, null) is Array:
+				pool = pools[subject]
+				break
+	if pool.is_empty() and pools.get("any", null) is Array:
+		pool = pools["any"]
+	if not pool.is_empty():
+		_enqueue(thread, who, String(pool[turn % pool.size()]))
 
 
 func _add(thread: Dictionary, message: Dictionary) -> void:
@@ -224,7 +293,7 @@ func _add(thread: Dictionary, message: Dictionary) -> void:
 
 
 func _message(role: String, text: String) -> Dictionary:
-	return {"from": role, "name": name_of(role), "text": fill(text), "mine": role == "me"}
+	return {"from": role, "name": name_of(role), "text": fill(text), "mine": role == "me", "photo": ""}
 
 
 func _thread(thread_id: String) -> Dictionary:
@@ -250,4 +319,7 @@ func _check_nodes(thread_id: String, nodes: Dictionary) -> PackedStringArray:
 				problems.append("%s/%s has a choice without text" % [thread_id, node_id])
 			elif not nodes.has(String((choice as Dictionary).get("next", ""))):
 				problems.append("%s/%s leads to a missing node '%s'" % [thread_id, node_id, (choice as Dictionary).get("next", "")])
+		for handler: Variant in (node as Dictionary).get("photo", []):
+			if not handler is Dictionary or not nodes.has(String((handler as Dictionary).get("next", ""))):
+				problems.append("%s/%s has a photo answer that leads nowhere" % [thread_id, node_id])
 	return problems

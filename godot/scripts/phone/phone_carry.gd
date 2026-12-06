@@ -6,6 +6,8 @@ extends Node
 
 ## A message came while the phone was in the pocket.
 signal notified(sender: String, words: String)
+## The camera mode started or ended: Foťák open with the phone up, the player walks and aims with it.
+signal aiming_changed(on: bool)
 
 const RAISE_SEC: float = 0.4
 const LOWER_SEC: float = 0.3
@@ -18,6 +20,10 @@ const HOLD_OFFSET: Vector3 = Vector3(0.04, -0.10, 0.26)
 const REACH_SHARE: float = 0.9
 ## Where the phone waits in the pocket, from the feet (its sounds come from there).
 const POCKET: Vector3 = Vector3(0.14, 0.9, 0.0)
+## Camera mode: where the phone is held, from the eyes in the view's own axes (right, up, back), so its
+## lens looks where the eyes look; and how long the view takes to go to the eyes and back to the phone.
+const CAMERA_HOLD: Vector3 = Vector3(0.0, -0.035, -0.27)
+const AIM_SEC: float = 0.3
 
 var device: PhoneDevice = null
 var holder: PlayerController = null
@@ -28,6 +34,8 @@ var _goal: Transform3D = Transform3D.IDENTITY
 var _view: Transform3D = Transform3D.IDENTITY
 var _fov: float = 45.0
 var _last_pixel: Vector2 = Vector2(-1.0, -1.0)
+var _aiming: bool = false
+var _was_first_person: bool = true
 
 
 ## Builds the phone in `world_parent` (a node of the 3D world); call once `holder` is in the tree.
@@ -40,6 +48,7 @@ func setup(owner_player: PlayerController, world_parent: Node, names: Dictionary
 	device.setup(names, data_dir)
 	device.set_awake(false)
 	device.os.notified.connect(_on_notified)
+	device.os.app_changed.connect(_on_app_changed)
 	_park()
 
 
@@ -70,7 +79,30 @@ func lower() -> void:
 		return
 	_wanted = 0.0
 	_last_pixel = Vector2(-1.0, -1.0)
+	if _aiming:
+		device.os.go_home()             # the camera mode ends with Foťák
 	holder.leave_focus(LOWER_SEC * _amount)
+
+
+## True while Foťák is open with the phone up: the view is the eyes' own, the player walks and turns,
+## and the phone stays before the eyes with its lens where they look.
+func is_aiming() -> bool:
+	return _aiming
+
+
+## Takes a photo in the camera mode: its file, or "" when none was taken.
+func shoot() -> String:
+	var camera: CameraApp = device.os.app(&"camera") as CameraApp
+	if not _aiming or camera == null:
+		return ""
+	return camera.take_photo()
+
+
+## Zooms the lens in the camera mode (positive steps zoom in).
+func zoom(steps: int) -> void:
+	var camera: CameraApp = device.os.app(&"camera") as CameraApp
+	if _aiming and camera != null:
+		camera.zoom_by(steps)
 
 
 ## Where the phone is held and the view on it (fixed while it is up).
@@ -116,6 +148,8 @@ func _process(delta: float) -> void:
 	if device == null:
 		return
 	device.tick(delta)
+	if _aiming and _amount >= 1.0:
+		_follow_view()
 	if _amount == _wanted:
 		if _amount <= 0.0:
 			_park()
@@ -176,6 +210,67 @@ static func _facing(point: Vector3, eye: Vector3) -> Transform3D:
 	var facing: Vector3 = (eye - point).normalized()
 	var side: Vector3 = Vector3.UP.cross(facing).normalized()
 	return Transform3D(Basis(side, facing.cross(side), facing), point)
+
+
+## Camera mode: the phone before the eyes where the view looks, its screen to the eyes.
+func _follow_view() -> void:
+	var turn: Basis = Basis.looking_at(holder.view_direction(), Vector3.UP)
+	_goal = _within_reach(Transform3D(turn, holder.eye_position() + turn * CAMERA_HOLD))
+	var hold: CharacterPhoneHold = _hold()
+	if hold != null:
+		hold.goal = _goal
+	else:
+		device.global_transform = _goal
+
+
+## The phone at `xform`, moved towards the shoulder until the wrist is within the arm's reach.
+func _within_reach(xform: Transform3D) -> Transform3D:
+	var hold: CharacterPhoneHold = _hold()
+	if hold == null or hold.arm_length() <= 0.0:
+		return xform
+	var shoulder: Vector3 = hold.shoulder_world()
+	var reach: float = hold.arm_length() * REACH_SHARE
+	var out: Transform3D = xform
+	for _pass: int in range(4):
+		var wrist: Vector3 = (out * hold.socket().affine_inverse()).origin
+		var over: float = shoulder.distance_to(wrist) - reach
+		if over <= 0.001:
+			break
+		out.origin += (shoulder - wrist).normalized() * over
+	return out
+
+
+## Foťák came on the screen with the phone up: the camera mode starts; another app (or the home
+## screen) ends it.
+func _on_app_changed(app_id: StringName) -> void:
+	if app_id == &"camera" and is_up():
+		_start_aiming()
+	elif _aiming:
+		_stop_aiming()
+
+
+## The view leaves the phone for the eyes (always the first person: the screen is what aims).
+func _start_aiming() -> void:
+	if _aiming:
+		return
+	_aiming = true
+	_was_first_person = holder.is_first_person()
+	holder.set_first_person(true)
+	holder.leave_focus(AIM_SEC)
+	aiming_changed.emit(true)
+
+
+## Back to the phone in the hand (when it is still up), and to the view the player had.
+func _stop_aiming() -> void:
+	_aiming = false
+	if is_up():
+		_aim()
+		holder.enter_focus(_view, _fov, AIM_SEC)
+		var hold: CharacterPhoneHold = _hold()
+		if hold != null:
+			hold.goal = _goal
+	holder.set_first_person(_was_first_person)
+	aiming_changed.emit(false)
 
 
 func _hold() -> CharacterPhoneHold:

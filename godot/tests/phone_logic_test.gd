@@ -20,6 +20,8 @@ func _init() -> void:
 	_test_messages_content()
 	_test_messages_flow()
 	_test_messages_bad_content()
+	_test_photos()
+	_test_photo_bad_content()
 	_test_feed()
 	_test_feed_bad_entries()
 	_test_screen_level()
@@ -268,6 +270,81 @@ func _test_messages_bad_content() -> void:
 	_check(String((threads.messages("z")[0] as Dictionary)["text"]) == "Ahoj Týna", "{me} is filled with the player's name")
 	_check(threads.choices("z") == PackedStringArray(["Ahoj Kuba"]), "choices are filled too")
 	_check(MessageThreads.read_file("res://nothing_here.json").is_empty(), "a missing file gives no content")
+
+
+## The last message of a thread that is not the player's ("" when there is none).
+func _last_answer(threads: MessageThreads, thread_id: String) -> String:
+	var all: Array = threads.messages(thread_id)
+	for index: int in range(all.size() - 1, -1, -1):
+		if not bool((all[index] as Dictionary)["mine"]):
+			return String((all[index] as Dictionary)["text"])
+	return ""
+
+
+## Photos into the chat (F3 and F5 of the v10 play test): the friend who asked for a photo of the
+## clubhouse answers by what is in it; the other threads answer with their photo lines.
+func _test_photos() -> void:
+	var threads: MessageThreads = MessageThreads.new()
+	threads.setup(MessageThreads.read_file(), _names())
+	var added: Array[Dictionary] = []
+	threads.message_added.connect(func(_thread_id: String, message: Dictionary) -> void: added.append(message))
+	_check(not threads.send_photo("nowhere", "user://a.png"), "a photo into a thread that does not exist is refused")
+	_check(not threads.send_photo("friend_a", ""), "a photo without a file is refused")
+	_check(threads.send_photo("friend_a", "user://room.png", PackedStringArray(["b"])), "a photo goes into the thread")
+	var sent: Dictionary = added.back() if not added.is_empty() else {}
+	_check(bool(sent.get("mine", false)) and String(sent.get("photo", "")) == "user://room.png", "the photo is the player's message with its file")
+	_check(threads.choices("friend_a").is_empty(), "no replies are offered while the friend answers the photo")
+	_run(threads, 8.0)
+	_check(_last_answer(threads, "friend_a") == "Díky! Kamna tam sice nejsou, ale beru.", "a photo without the stove: %s" % _last_answer(threads, "friend_a"))
+	threads.send_photo("friend_a", "user://stove.png", PackedStringArray(["stove", "c"]))
+	_run(threads, 8.0)
+	_check(_last_answer(threads, "friend_a") == "Paráda, i s kamny! Hned to visí na nástěnce.", "then a photo with the stove: %s" % _last_answer(threads, "friend_a"))
+	threads.send_photo("friend_a", "user://stove2.png", PackedStringArray(["stove"]))
+	_run(threads, 8.0)
+	_check(_last_answer(threads, "friend_a") == "Kamna! Kdo přiložil?", "a photo after the asked one gets a line about the stove: %s" % _last_answer(threads, "friend_a"))
+	_check(threads.choices("friend_a").is_empty(), "the thread about the photo has ended")
+
+	var selfie: MessageThreads = MessageThreads.new()
+	selfie.setup(MessageThreads.read_file(), _names())
+	selfie.send_photo("friend_a", "user://kuba.png", PackedStringArray(["a"]))
+	_run(selfie, 8.0)
+	_check(_last_answer(selfie, "friend_a") == "Fotíš mě? To na nástěnku nedám. Zkus klubovnu i s kamny.", "a photo of the friend who asked: %s" % _last_answer(selfie, "friend_a"))
+	selfie.send_photo("friend_a", "user://room.png")
+	_run(selfie, 8.0)
+	_check(_last_answer(selfie, "friend_a") == "Díky! Kamna tam sice nejsou, ale beru.", "after the photo of the friend, one of the room: %s" % _last_answer(selfie, "friend_a"))
+
+	# The group: the friend in the photo answers; the replies of the open question come back afterwards.
+	var offered_at_photo: Array[int] = []
+	var weak_selfie: WeakRef = weakref(selfie)
+	selfie.message_added.connect(func(thread_id: String, message: Dictionary) -> void:
+		var live: MessageThreads = weak_selfie.get_ref() as MessageThreads
+		if live != null and not String(message["photo"]).is_empty():
+			offered_at_photo.append(live.choices(thread_id).size()))
+	selfie.send_photo("parta", "user://bara.png", PackedStringArray(["b", "stove"]))
+	_check(offered_at_photo.size() == 1 and offered_at_photo[0] == 0, "when the photo is announced, the group's replies are already hidden (offered then: %s)" % [offered_at_photo])
+	_check(selfie.choices("parta").is_empty(), "the group's replies wait while somebody answers the photo")
+	_run(selfie, 8.0)
+	var group: Array = selfie.messages("parta")
+	var answer: Dictionary = group.back()
+	_check(String(answer["from"]) == "b" and String(answer["text"]) == "Smaž to. Hned.", "the friend in the photo answers about it: %s %s" % [answer["from"], answer["text"]])
+	_check(selfie.choices("parta").size() == 2, "the group's open replies are offered again (%d)" % selfie.choices("parta").size())
+	selfie.send_photo("mama", "user://room.png")
+	_run(selfie, 8.0)
+	_check(_last_answer(selfie, "mama") == "Hezký. Hlavně ať máte teplo.", "Máma answers with her own photo line: %s" % _last_answer(selfie, "mama"))
+
+
+func _test_photo_bad_content() -> void:
+	var threads: MessageThreads = MessageThreads.new()
+	var broken: Dictionary = {"threads": [
+		{"id": "p", "start": "s", "members": ["a"], "nodes": {"s": {"photo": [{"if": "stove", "next": "nowhere"}]}}},
+		{"id": "q", "start": "s", "members": ["a"], "nodes": {"s": {"photo": ["nonsense"]}}},
+		{"id": "r", "start": "s", "members": ["a"], "nodes": {"s": {}}},
+	]}
+	var problems: PackedStringArray = threads.setup(broken, _names())
+	_check(problems.size() == 2, "photo answers that lead nowhere are reported (%s)" % "; ".join(problems))
+	_check(threads.send_photo("r", "user://x.png", PackedStringArray(["a"])), "a photo goes into a thread without photo lines")
+	_run(threads, 8.0)
+	_check(threads.messages("r").size() == 1, "without photo lines nobody answers (%d messages)" % threads.messages("r").size())
 
 
 # --------------------------------------------------------------------------------------------

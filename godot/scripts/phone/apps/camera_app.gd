@@ -1,12 +1,21 @@
 class_name CameraApp
 extends PhoneApp
 ## Foťák: a camera at the back of the phone (`os.lens`) shows the room live; the shutter saves the
-## picture as a PNG into the phone's photo folder. It renders only while it is on the screen.
+## picture as a PNG into the phone's photo folder, with the names of what it shows in a JSON file of the
+## same name (`subjects_of`). It renders only while it is on the screen. The game's camera mode walks and
+## aims with it (`PhoneCarry`); the wheel zooms there.
 
 const FOV: float = 64.0
+const ZOOM_MOST: float = 4.0            # the lens zooms in up to this many times ...
+const ZOOM_STEP: float = 1.25           # ... by this factor a step
+const SUBJECT_FAR: float = 9.0          # a subject farther than this is not in a photo
+const SUBJECT_SLACK: float = 0.45       # a hit this close before a subject's point still counts as seeing it
 
-## The file of the last photo ("" before the first one).
+## The file of the last photo ("" before the first one) and the names of what it shows.
 var last_photo: String = ""
+var last_subjects: PackedStringArray = PackedStringArray()
+## How many times the lens zooms in now (1 = not at all).
+var zoom: float = 1.0
 
 var _view: SubViewport = null
 var _camera: Camera3D = null
@@ -15,6 +24,7 @@ var _flash: ColorRect = null
 var _shutter: Button = null
 var _thumb: Button = null
 var _thumb_picture: TextureRect = null
+var _zoom_label: Label = null
 
 
 func build() -> void:
@@ -58,6 +68,12 @@ func build() -> void:
 		_shutter.draw_arc(middle, 38.0, 0.0, TAU, 48, Color.WHITE, 4.0, true)
 		_shutter.draw_circle(middle, 31.0, Color(1.0, 1.0, 1.0, 0.92 if not _shutter.is_pressed() else 0.6), true, -1.0, true))
 	add_child(_shutter)
+	_zoom_label = PhoneUi.label("1×", 19, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_zoom_label.name = "Zoom"
+	_zoom_label.position = Vector2(size.x - 104.0, size.y - 81.0)
+	_zoom_label.size = Vector2(70.0, 30.0)
+	_zoom_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_zoom_label)
 	_thumb = Button.new()
 	_thumb.name = "Thumb"
 	_thumb.flat = true
@@ -86,6 +102,7 @@ func opened() -> void:
 	if os.camera_world == null or os.lens == null:
 		return
 	_view.world_3d = os.camera_world
+	zoom_by(-100)
 	_follow()
 	_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
@@ -121,6 +138,11 @@ func take_photo() -> String:
 	if picture.save_png(path) != OK:
 		return ""
 	last_photo = path
+	last_subjects = _subjects_in_view()
+	var notes: FileAccess = FileAccess.open(path.get_basename() + ".json", FileAccess.WRITE)
+	if notes != null:
+		notes.store_string(JSON.stringify({"subjects": last_subjects}))
+		notes.close()
 	var small: Image = picture.duplicate()
 	small.resize(116, int(116.0 * picture.get_height() / picture.get_width()), Image.INTERPOLATE_BILINEAR)
 	_thumb_picture.texture = ImageTexture.create_from_image(small)
@@ -128,6 +150,24 @@ func take_photo() -> String:
 	create_tween().tween_property(_flash, "color:a", 0.0, 0.25)
 	os.play(&"phone_shutter")
 	return path
+
+
+## Zooms the lens in (positive steps) or out, between 1× and `ZOOM_MOST`.
+func zoom_by(steps: int) -> void:
+	zoom = clampf(zoom * pow(ZOOM_STEP, steps), 1.0, ZOOM_MOST)
+	_camera.fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(FOV) * 0.5) / zoom))
+	_zoom_label.text = ("%.1f×" % zoom).replace(".", ",").replace(",0×", "×")
+
+
+## The names of what a photo shows (from the JSON file next to it); none for an unknown photo.
+static func subjects_of(path: String) -> PackedStringArray:
+	var notes: String = path.get_basename() + ".json"
+	if not FileAccess.file_exists(notes):
+		return PackedStringArray()
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(notes))
+	if not parsed is Dictionary or not (parsed as Dictionary).get("subjects", null) is Array:
+		return PackedStringArray()
+	return PackedStringArray((parsed as Dictionary)["subjects"])
 
 
 ## The middle of the shutter, in screen pixels (for the tests).
@@ -143,3 +183,28 @@ func finder_image() -> Image:
 func _follow() -> void:
 	if os.lens != null and is_instance_valid(os.lens):
 		_camera.global_transform = os.lens.global_transform
+
+
+## The subjects (`PhoneOS.photo_subjects`) the lens sees now: in its view, near enough, and not hidden
+## behind something (a ray from the lens reaches the subject, or hits the subject itself).
+func _subjects_in_view() -> PackedStringArray:
+	var seen: PackedStringArray = PackedStringArray()
+	if os.camera_world == null:
+		return seen
+	var space: PhysicsDirectSpaceState3D = os.camera_world.direct_space_state
+	var eye: Vector3 = _camera.global_position
+	for subject: String in os.photo_subjects:
+		var spot: Node3D = os.photo_subjects[subject]
+		if spot == null or not is_instance_valid(spot) or not spot.is_visible_in_tree():
+			continue
+		var point: Vector3 = spot.global_position
+		var distance: float = eye.distance_to(point)
+		if distance > SUBJECT_FAR or not _camera.is_position_in_frustum(point):
+			continue
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(eye, point)
+		query.exclude = os.photo_exclude
+		var hit: Dictionary = space.intersect_ray(query)
+		if hit.is_empty() or eye.distance_to(hit["position"]) >= distance - SUBJECT_SLACK \
+				or (hit["collider"] is Node and (hit["collider"] as Node).is_ancestor_of(spot)):
+			seen.append(subject)
+	return seen
