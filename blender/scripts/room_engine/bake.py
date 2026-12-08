@@ -25,6 +25,8 @@ from . import meshkit as mk
 
 LIGHTMAP_UV = "Lightmap"
 BAKE_NODE = "BakeTarget"
+# How far (texels) the baked light is spread beyond every lightmap island.
+MARGIN_TEXELS = 8
 
 # Lit materials: average albedo (sRGB) used for the colour of bounced light.
 LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
@@ -110,10 +112,60 @@ def make_materials() -> Dict[str, bpy.types.Material]:
 # Lightmap UVs
 # ----------------------------------------------------------------------------------------------
 
-def add_lightmap_uvs(objects: Sequence[bpy.types.Object], margin: float, density: Dict[str, float]) -> None:
+def _pack(margin: float) -> None:
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.select_all(action="SELECT")
+    try:
+        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="AABB")
+    except TypeError:
+        bpy.ops.uv.pack_islands(rotate=True, margin=margin)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def _cable_strips(objects: Sequence[bpy.types.Object], width: float) -> int:
+    """Give every cable (faces with a `meshkit.STRIP_UV` layout) one lightmap island: a straight strip as long as
+    the cable at its object's texel density and `width` wide (UV units of the packed layout). Returns the number
+    of cable faces; the strips still have to be packed. The strip layer is removed."""
+    faces = 0
+    for obj in objects:
+        mesh = obj.data
+        if mk.STRIP_UV not in mesh.uv_layers:
+            continue
+        strip = np.empty(len(mesh.loops) * 2, np.float32)
+        mesh.uv_layers[mk.STRIP_UV].data.foreach_get("uv", strip)
+        strip = strip.reshape(-1, 2)
+        uv = np.empty(len(mesh.loops) * 2, np.float32)
+        mesh.uv_layers[LIGHTMAP_UV].data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
+        cable = strip[:, 0] >= 1.0
+        # The object's texel density (UV per metre), measured on its other faces.
+        uv_area, area = 0.0, 0.0
+        for poly in mesh.polygons:
+            if cable[poly.loop_start]:
+                faces += 1
+                continue
+            if area > 4.0:
+                continue
+            pts = uv[poly.loop_start:poly.loop_start + poly.loop_total]
+            x, y = pts[:, 0], pts[:, 1]
+            uv_area += 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+            area += poly.area
+        per_metre = math.sqrt(uv_area / area) if area > 0.0 else 1.0
+        index = np.floor(strip[:, 1])
+        uv[cable, 0] = (strip[cable, 0] - 1.0) * per_metre
+        uv[cable, 1] = index[cable] * width * 3.0 + (strip[cable, 1] - index[cable]) * 2.0 * width
+        mesh.uv_layers[LIGHTMAP_UV].data.foreach_set("uv", uv.reshape(-1))
+        mesh.uv_layers.remove(mesh.uv_layers[mk.STRIP_UV])
+        mesh.uv_layers.active = mesh.uv_layers[LIGHTMAP_UV]
+    return faces
+
+
+def add_lightmap_uvs(objects: Sequence[bpy.types.Object], margin: float, density: Dict[str, float], strip_width: float = 0.0) -> None:
     """Unwrap all objects into one shared 0..1 square (second UV channel).
 
-    `density` maps an object name to its texel density relative to the others (small props get less)."""
+    `density` maps an object name to its texel density relative to the others (small props get less).
+    `strip_width` (UV units, a few texels) is the width of a cable's island: see `_cable_strips`."""
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         layer = obj.data.uv_layers.new(name=LIGHTMAP_UV)
@@ -134,14 +186,10 @@ def add_lightmap_uvs(objects: Sequence[bpy.types.Object], margin: float, density
             uv = np.empty(len(data) * 2, np.float32)
             data.foreach_get("uv", uv)
             data.foreach_set("uv", uv * factor)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.select_all(action="SELECT")
-    try:
-        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="AABB")
-    except TypeError:
-        bpy.ops.uv.pack_islands(rotate=True, margin=margin)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    _pack(margin)
+    # The cables: packed once more as strips, now that the layout's scale is known.
+    if strip_width > 0.0 and _cable_strips(objects, strip_width) > 0:
+        _pack(margin)
 
 
 def lightmap_coverage(objects: Sequence[bpy.types.Object]) -> Dict[str, float]:
@@ -272,33 +320,74 @@ def denoise(rgb: np.ndarray, iterations: int, sigma: float = 0.30) -> np.ndarray
     return out
 
 
+def spread(rgb: np.ndarray, covered: np.ndarray, steps: int) -> np.ndarray:
+    """Spread every island's light into the free texels round it, `steps` texels far (bilinear sampling and
+    the mipmaps read there). A covered texel never changes; a free one takes the mean of its nearest covered ones."""
+    out = rgb.astype(np.float32).copy()
+    known = covered.copy()
+    height, width = known.shape
+    for _step in range(steps):
+        padded = np.pad(out, ((1, 1), (1, 1), (0, 0)))
+        seen = np.pad(known, 1).astype(np.float32)
+        acc = np.zeros_like(out)
+        weight = np.zeros(known.shape, np.float32)
+        for dy in range(3):
+            for dx in range(3):
+                if dy == 1 and dx == 1:
+                    continue
+                near = seen[dy:dy + height, dx:dx + width] * (2.0 if dy == 1 or dx == 1 else 1.0)
+                acc += padded[dy:dy + height, dx:dx + width] * near[..., None]
+                weight += near
+        fresh = (weight > 0.0) & ~known
+        if not fresh.any():
+            break
+        out[fresh] = acc[fresh] / weight[fresh][:, None]
+        known |= fresh
+    return out
+
+
 def _bake_pass(name: str, objects: Sequence[bpy.types.Object], size: int, passes: set, path: str, denoise_iterations: int) -> Dict[str, float]:
-    image = bpy.data.images.new(name, size, size, alpha=False, float_buffer=True)
-    image.colorspace_settings.name = "Non-Color"
+    """Bake `objects` into one lightmap. Each object is baked alone, without a margin, into a cleared image whose
+    alpha marks the texels it covers; the margin is spread afterwards over the free texels only. (The bake's own
+    margin fills every texel within its reach that the object does not cover, the texels of the objects baked before
+    it included: a dark island left black notches in a lit one next to it.)"""
+    work = bpy.data.images.new(name + "_Work", size, size, alpha=True, float_buffer=True)
+    work.colorspace_settings.name = "Non-Color"
     used = {slot.material for obj in objects for slot in obj.material_slots if slot.material}
     for mat in used:
         node = mat.node_tree.nodes[BAKE_NODE]
-        node.image = image
+        node.image = work
         mat.node_tree.nodes.active = node
     start = time.time()
-    for index, obj in enumerate(objects):
+    rgb = np.zeros((size, size, 3), np.float32)
+    covered = np.zeros((size, size), bool)
+    shared = 0
+    pixels = np.empty(size * size * 4, np.float32)
+    for obj in objects:
         bpy.ops.object.select_all(action="DESELECT")
         obj.select_set(True)
         bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.bake(type="DIFFUSE", pass_filter=passes, margin=8, margin_type="EXTEND", uv_layer=LIGHTMAP_UV,
-                            use_clear=(index == 0), target="IMAGE_TEXTURES")
-    pixels = np.empty(size * size * 4, np.float32)
-    image.pixels.foreach_get(pixels)
-    rgba = pixels.reshape(size, size, 4)
-    rgba[..., :3] = denoise(rgba[..., :3], denoise_iterations)
-    rgba[..., 3] = 1.0
+        bpy.ops.object.bake(type="DIFFUSE", pass_filter=passes, margin=0, uv_layer=LIGHTMAP_UV, use_clear=True, target="IMAGE_TEXTURES")
+        work.pixels.foreach_get(pixels)
+        rgba = pixels.reshape(size, size, 4)
+        own = rgba[..., 3] > 0.0
+        shared += int((own & covered).sum())
+        rgb[own] = rgba[..., :3][own]
+        covered |= own
+    for mat in used:
+        mat.node_tree.nodes[BAKE_NODE].image = None
+    bpy.data.images.remove(work)
+    rgb = denoise(spread(rgb, covered, MARGIN_TEXELS), denoise_iterations)
+    image = bpy.data.images.new(name, size, size, alpha=False, float_buffer=True)
+    image.colorspace_settings.name = "Non-Color"
+    rgba = np.ones((size, size, 4), np.float32)
+    rgba[..., :3] = rgb
     image.pixels.foreach_set(rgba.ravel())
-    rgb = rgba[..., :3]
     image.filepath_raw = path
     image.file_format = "OPEN_EXR"
     image.save()
     return {"seconds": round(time.time() - start, 1), "mean": float(rgb.mean()), "max": float(rgb.max()),
-            "p99": float(np.percentile(rgb, 99.0))}
+            "p99": float(np.percentile(rgb, 99.0)), "covered_texels": int(covered.sum()), "shared_texels": shared}
 
 
 def bake_lightmaps(objects: Sequence[bpy.types.Object], hidden: Sequence[bpy.types.Object], emissive: Sequence[bpy.types.Object],

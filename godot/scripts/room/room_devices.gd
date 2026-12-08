@@ -5,8 +5,8 @@ extends Node3D
 ## named poses (room.json "devices": {id, mesh, states {name: 12 numbers}}). `set_state` moves a part to a pose
 ## (eased); `set_part_transform` places it freely (the arm's swing, the platter's turn).
 ##
-## A plug's cable rises from the floor to its socket (the riser, a 1 m tube scaled to the socket's height); while
-## the plug lies on the floor the riser is hidden.
+## A plug's cable (the riser, a tube 1 m long) runs from the floor under its socket to the plug: straight up while
+## the plug is in, a short piece along the floor to the plug lying there, and it stays on the plug in between.
 
 const DEFAULT_SECONDS: float = 0.22
 
@@ -15,7 +15,9 @@ var _parts: Dictionary[String, MeshInstance3D] = {}
 var _poses: Dictionary[String, Dictionary] = {}       # id -> {state: Transform3D}
 var _current: Dictionary[String, String] = {}
 var _tweens: Dictionary[String, Tween] = {}
-var _risers: Dictionary[String, Dictionary] = {}      # socket id -> {riser, plug, length}
+var _risers: Dictionary[String, Dictionary] = {}      # socket id -> {riser, plug, floor: Vector3, end: Vector3}
+## Where the cable leaves a plug, in the plug's own space (room.json "plug_cable").
+var _plug_cable: Vector3 = Vector3(0.0, -0.035, 0.025)
 
 
 func setup(room: ClubhouseRoom) -> void:
@@ -37,11 +39,40 @@ func setup(room: ClubhouseRoom) -> void:
 		_poses[id] = states
 		_current[id] = first
 		visual.transform = states[first]
+	if room.data.has("plug_cable"):
+		_plug_cable = ClubhouseRoom._vec(room.data["plug_cable"])
 	for socket: Dictionary in room.data.get("sockets", []):
 		var riser: String = String(socket.get("riser", ""))
-		if _parts.has(riser):
-			_risers[String(socket["id"])] = {"riser": riser, "plug": String(socket.get("plug", "")), "length": float(socket.get("riser_length", 0.25))}
-			_parts[riser].transform = _riser_transform(riser, float(socket.get("riser_length", 0.25)))
+		var plug: String = String(socket.get("plug", ""))
+		if _parts.has(riser) and _parts.has(plug):
+			_risers[String(socket["id"])] = {"riser": riser, "plug": plug, "floor": pose(riser, "rest").origin, "end": Vector3.INF}
+	_update_risers()
+
+
+func _process(_delta: float) -> void:
+	_update_risers()
+
+
+## Each plug's cable from its floor point to the plug, wherever the plug is now.
+func _update_risers() -> void:
+	for info: Dictionary in _risers.values():
+		var end: Vector3 = plug_cable_end(String(info["plug"]))
+		var last: Vector3 = info["end"]
+		if end.is_equal_approx(last):
+			continue
+		var floor_point: Vector3 = info["floor"]
+		info["end"] = end
+		_parts[String(info["riser"])].transform = _cable_between(floor_point, end)
+
+
+## Where the cable leaves the plug `id` (room coordinates).
+func plug_cable_end(id: String) -> Vector3:
+	return _parts[id].transform * _plug_cable if _parts.has(id) else Vector3.ZERO
+
+
+## The top end of a plug's cable (room coordinates): the riser's mesh is 1 m long along its own +y.
+func riser_end(id: String) -> Vector3:
+	return _parts[id].transform * Vector3.UP if _parts.has(id) else Vector3.ZERO
 
 
 func has_part(id: String) -> bool:
@@ -100,13 +131,12 @@ func part_transform(id: String) -> Transform3D:
 	return _parts[id].transform if _parts.has(id) else Transform3D.IDENTITY
 
 
-## A plug in its socket (`plugged`) or lying on the floor below it; the cable's riser shows only while it is in.
+## A plug in its socket (`plugged`) or lying on the floor below it; its cable follows it.
 func set_plug(socket_id: String, plugged: bool, seconds: float = DEFAULT_SECONDS) -> void:
 	if not _risers.has(socket_id):
 		return
-	var info: Dictionary = _risers[socket_id]
-	set_state(String(info["plug"]), "in" if plugged else "out", seconds)
-	_parts[String(info["riser"])].visible = plugged
+	set_state(String(_risers[socket_id]["plug"]), "in" if plugged else "out", seconds)
+	_update_risers()
 
 
 ## The point in the part's local space at the middle of its mesh (where a zone or a hit test should aim).
@@ -132,5 +162,14 @@ func ray_hit(id: String, origin: Vector3, direction: Vector3, grow: float = 0.0)
 	return (visual.global_transform * (hit as Vector3)).distance_to(origin)
 
 
-func _riser_transform(riser: String, length: float) -> Transform3D:
-	return pose(riser, "rest").scaled_local(Vector3(1.0, length, 1.0))
+## The frame that lays a tube 1 m long along its own +y from `from` to `to`.
+static func _cable_between(from: Vector3, to: Vector3) -> Transform3D:
+	var along: Vector3 = to - from
+	if along.length() < 0.001:
+		along = Vector3.UP * 0.001
+	var up: Vector3 = along.normalized()
+	var side: Vector3 = up.cross(Vector3.RIGHT)
+	if side.length() < 0.1:
+		side = up.cross(Vector3.FORWARD)
+	side = side.normalized()
+	return Transform3D(Basis(side, along, side.cross(up)), from)

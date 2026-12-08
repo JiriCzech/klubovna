@@ -10,7 +10,7 @@ UV conventions
 
 import math
 import random
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import bmesh
 import bpy
@@ -18,6 +18,7 @@ from mathutils import Matrix, Vector
 
 Color = Tuple[float, float, float]
 UV_NAME = "UVMap"
+STRIP_UV = "CableStrip"        # a cable laid out as a straight strip, for the lightmap unwrap only (`_strip_uvs`)
 COLOR_NAME = "Color"
 WHITE: Color = (1.0, 1.0, 1.0)
 
@@ -140,6 +141,57 @@ def tube(points: Sequence[Sequence[float]], radius: float, sides: int = 6, close
     return bm
 
 
+def _strip_uvs(bm: bmesh.types.BMesh, path: Sequence[Vector], sides: int, index: int) -> None:
+    """A UV layer (STRIP_UV) that lays a `tube` out as one straight strip, whatever its bends: u = 1 + metres
+    along the path, v = `index` + half the way round (0 .. 0.5). A cable is a few millimetres round, less than a
+    lightmap texel: unwrapped like everything else it would get no light of its own. The lightmap unwrap
+    (`bake.add_lightmap_uvs`) turns the strip into an island a few texels wide and removes the layer."""
+    layer = bm.loops.layers.uv.new(STRIP_UV)
+    travelled = [0.0]
+    for a, b in zip(path[:-1], path[1:]):
+        travelled.append(travelled[-1] + (b - a).length)
+    bm.verts.index_update()             # `tube` made the vertices ring by ring: index = ring * sides + k
+    for face in bm.faces:
+        spots = [divmod(loop.vert.index, sides) for loop in face.loops]
+        # The face that closes the tube runs from the last side back to the first: its first side is `sides`.
+        closing = len({ring for ring, _k in spots}) > 1 and {0, sides - 1} <= {k for _ring, k in spots}
+        for loop, (ring, k) in zip(face.loops, spots):
+            loop[layer].uv = (1.0 + travelled[ring], index + 0.5 * (sides if closing and k == 0 else k) / sides)
+
+
+def round_corners(points: Sequence[Sequence[float]], bend: float, steps: int = 4) -> List[Vector]:
+    """The polyline with every inner corner replaced by an arc of radius `bend` (a cable does not kink). The arc
+    starts and ends on the two legs, at most 45 % of the shorter leg from the corner; straight runs stay straight."""
+    pts = [Vector(p) for p in points]
+    if bend <= 0.0 or len(pts) < 3:
+        return pts
+    out: List[Vector] = [pts[0]]
+    for before, corner, after in zip(pts[:-2], pts[1:-1], pts[2:]):
+        to_before, to_after = before - corner, after - corner
+        if to_before.length < 1e-6 or to_after.length < 1e-6:
+            out.append(corner)
+            continue
+        angle = to_before.angle(to_after)
+        if angle > math.pi - 0.05 or angle < 0.05:           # straight on, or folded back on itself
+            out.append(corner)
+            continue
+        # A circle of radius `bend` touches both legs `cut` from the corner.
+        cut = min(bend / math.tan(angle * 0.5), 0.45 * to_before.length, 0.45 * to_after.length)
+        radius = cut * math.tan(angle * 0.5)
+        a, b = to_before.normalized(), to_after.normalized()
+        centre = corner + (a + b).normalized() * (radius / math.sin(angle * 0.5))
+        start, end = corner + a * cut - centre, corner + b * cut - centre
+        sweep = start.angle(end)
+        axis = start.cross(end)
+        if axis.length < 1e-12:
+            out.append(corner)
+            continue
+        for k in range(steps + 1):
+            out.append(centre + Matrix.Rotation(sweep * k / steps, 3, axis.normalized()) @ start)
+    out.append(pts[-1])
+    return out
+
+
 def prism(outline: Sequence[Tuple[float, float]], width: float, bevel: float = 0.0) -> bmesh.types.BMesh:
     """Outline given in the (Y, Z) plane, extruded along X and centred on X = 0."""
     bm = _new_bm()
@@ -234,6 +286,9 @@ class Kit:
         self.collection = collection
         self.materials = materials
         self.groups: Dict[str, List[bpy.types.Object]] = {}
+        # Thin things that must not run through the room: {name, object, points (world), radius, buried}. The
+        # build checks them against every other piece before the groups are joined (`audit.py`).
+        self.cables: List[Dict[str, Any]] = []
         self._counter = 0
 
     def rand_offset(self) -> Tuple[float, float]:
@@ -274,6 +329,18 @@ class Kit:
 
     def paint(self, group: str, bm: bmesh.types.BMesh, matrix: Matrix, color: Color, material: str = "M_Paint") -> bpy.types.Object:
         return self.add(group, bm, matrix, material, color)
+
+    def cable(self, name: str, points: Sequence[Sequence[float]], radius: float, matrix: Matrix, color: Color, group: str = "Detail",
+              material: str = "M_Paint", sides: int = 6, bend: float = 0.0, buried: Tuple[float, float] = (0.0, 0.0)) -> bpy.types.Object:
+        """A cable along `points` (in `matrix`'s frame), its corners rounded with radius `bend`. It is remembered
+        for the clip check: only its first `buried[0]` and last `buried[1]` metres may run inside something (where
+        it enters its device or its plug)."""
+        path = round_corners(points, bend)
+        bm = tube(path, radius, sides)
+        _strip_uvs(bm, path, sides, len(self.cables))
+        obj = self.add(group, bm, matrix, material, color)
+        self.cables.append({"name": name, "object": obj, "points": [matrix @ p for p in path], "radius": radius, "buried": buried})
+        return obj
 
     def join(self, name_prefix: str = "Room_") -> Dict[str, bpy.types.Object]:
         """Join every group into one object named `<prefix><Group>`, apply transforms and weighted normals."""

@@ -8,21 +8,56 @@ extends Node3D
 ##
 ## The rules are `TurntableState` (it lives in `ClubhouseState` and ticks there); this node shows the state, turns
 ## the pointer into requests and plays the sound. The music keeps playing when the player walks away.
+##
+## A record goes through nothing on its way (`RecordClipProbe` checks every frame of the devices autotest):
+##   * it leaves its sleeve through the sleeve's open top, in the sleeve's own plane, and tips flat only above it;
+##   * in the hand it lies flat at CARRY_HEIGHT, above the sleeves, and goes round the open lid (`_keep_clear`);
+##     it comes down only straight over the spindle;
+##   * it turns over lifted by its own radius; in the hand only where the lid is out of its reach;
+##   * while the lid is shut or on its way it waits over the crate.
+## The state changes at the click; the record then follows in steps (`_run_steps`), and until it is there the
+## clicks that would cross its way are left out.
 
 const FOCUS_FOV: float = 48.0
+## While a record is handled the view steps back: a record pulled out stands 65 cm above the chest.
+const HANDLING_FOV: float = 50.0
+const VIEW_SEC: float = 0.45
 ## Pointer pixels per pixel of mouse motion.
 const POINTER_SPEED: float = 1.0
-## Dragging the pointer this far up pulls a record all the way out of its sleeve.
-const PULL_PIXELS: float = 170.0
-## The record in the hand floats this high above the platter.
+## Dragging the pointer this share of the view's height up pulls a record all the way out of its sleeve.
+const PULL_SHARE: float = 0.16
+## The record follows the pulling hand at most this fast, and slides back or in this fast (whole ways per second).
+const PULL_RATE: float = 5.0
+const SLIDE_RATE: float = 3.2
+## All the way out, the record's lowest point is this far above its sleeve's top edge.
+const PULL_CLEAR: float = 0.016
+## How far a sleeve rises out of the crate while its record is pulled out or slid back in.
+const SLEEVE_RISE: float = 0.03
+## The record in the hand lies flat this high above the chest's top: clear of the sleeves standing in the crate.
+const CARRY_HEIGHT: float = 0.38
+## Over the spindle the record comes down to this height above the platter's mat.
 const HOVER_HEIGHT: float = 0.07
-## Within this distance of the spindle the record in the hand snaps over it.
-const SNAP_RADIUS: float = 0.045
+## With the pointer within this distance of the spindle the record in the hand goes over it.
+const SNAP_RADIUS: float = 0.09
+## Air kept between the carried record and what stands round its way.
+const CLEARANCE: float = 0.008
+## Thickness of the lid's acrylic (the room build's `props._lid`).
+const LID_WALL: float = 0.003
+## The hand: its lag behind the pointer (s), the least speeds of a motion that has to arrive (m/s), the length of
+## one piece of the way (m; the record is kept clear after each) and how near counts as there (m).
+const FOLLOW_SEC: float = 0.07
+const FOLLOW_SPEED: float = 0.15
+const GLIDE_SPEED: float = 0.9
+const RISE_SPEED: float = 0.6
+const HAND_STEP: float = 0.012
+const ARRIVED: float = 0.0015
+const GLIDE_TIMEOUT_SEC: float = 2.5
+const TAKE_SEC: float = 0.34
 const PLACE_SEC: float = 0.28
-const FLIP_SEC: float = 0.42
+const FLIP_SEC: float = 0.55
+## The turning record's lower edge stays this far above where the record lay.
+const FLIP_CLEAR: float = 0.02
 const BUTTON_PRESS_SEC: float = 0.12
-## How far a pulled sleeve rises out of the crate before the record slides out of it.
-const SLEEVE_RISE: float = 0.09
 const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"tt_button": preload("res://assets/sounds/tt_button.wav"),
 	&"tt_needle_drop": preload("res://assets/sounds/tt_needle_drop.wav"),
@@ -65,6 +100,10 @@ var pointer: Vector2 = Vector2.ZERO
 var hover: String = ""
 ## How often each sound has played (tests).
 var sounds_played: Dictionary[StringName, int] = {}
+## The game clears this while its own blend into the station runs: the view steps back only after it.
+var camera_free: bool = true
+## Tests hold the moving record where it is while a picture is saved (saving one spans several frames).
+var hold: bool = false
 
 var _room: ClubhouseRoom = null
 var _devices: RoomDevices = null
@@ -85,24 +124,40 @@ var _platter_rest: Transform3D = Transform3D.IDENTITY
 var _focused: bool = false
 var _camera_override: Camera3D = null
 
-var _record: MeshInstance3D = null
-var _record_material: ShaderMaterial = null
-var _record_shown: int = -1                             # which record the disc shows
+var _discs: Dictionary[int, MeshInstance3D] = {}        # every record's disc: in its sleeve, in the hand, on the platter
 var _sleeves: Dictionary[int, MeshInstance3D] = {}
 var _sleeve_order: Array[int] = []                      # records with a sleeve in the crate, front to back
 var _dusty_sleeve: MeshInstance3D = null
 
+# What stands round the record's way, in the turntable's frame (`_read_surroundings`).
+var _lid_hinge: Vector3 = Vector3(0.0, 0.099, -0.176)
+var _lid_size: Vector3 = Vector3(0.452, 0.08, 0.352)    # width, height, depth
+var _lid_angle: float = deg_to_rad(75.0)
+var _lid_plan: Array[PackedVector2Array] = []           # the open lid cut at CARRY_HEIGHT: segments (x, z)
+var _lid_open_now: bool = false                         # the lid stands open (it is not on its way)
+var _x_min: float = -0.54                               # the chest's left end
+var _crate_x_max: float = -0.39                         # left of the lid's swing up to here
+var _z_min: float = -0.09                               # the wall behind
+var _z_max: float = 0.16                                # a hand's reach in front of the chest
+var _flip_z: float = 0.079                              # from here forwards a turning record clears the lid
+
 var _drag: String = ""                                  # "" | "sleeve" | "arm"
 var _drag_record: int = -1
 var _drag_from: Vector2 = Vector2.ZERO
-var _pull: float = 0.0
-var _hand_point: Vector3 = Vector3.ZERO                 # turntable-local, where the record in the hand floats
-var _side_angle: float = 0.0                            # the disc's turn about its own x (0 = side A up)
-var _blend_from: Transform3D = Transform3D.IDENTITY
-var _blend_left: float = 0.0
-var _blend_sec: float = PLACE_SEC
-var _putting_back: int = -1                             # the record sliding back into its sleeve, or -1
-var _put_back_left: float = 0.0
+var _pull: float = 0.0                                  # how far the moving record is out of its sleeve (0..1)
+var _pull_goal: float = 0.0                             # ... and how far the dragging hand asks for
+var _hand_point: Vector3 = Vector3.ZERO                 # turntable-local, the middle of the record in the hand
+var _hand_goal: Vector3 = Vector3.ZERO
+var _hand_still: bool = true
+var _moving: int = -1                                   # the record a drag or the steps move, or -1
+var _side_angle: float = 0.0                            # the moving record's turn about its own x (0 = side A up)
+var _pose: Transform3D = Transform3D.IDENTITY           # where the moving record is (room coordinates)
+var _steps: Array[Dictionary] = []                      # what the moving record does next (`_run_steps`)
+var _step_begun: bool = false
+var _step_time: float = 0.0
+var _step_from: Transform3D = Transform3D.IDENTITY
+var _held_sound: StringName = &""                       # the state's sound that waits for the record to get there
+var _view_mix: float = 0.0                              # 0 = the close view, 1 = the view while a record is handled
 
 var _music: AudioStreamPlayer3D = null
 var _music_key: Vector2i = Vector2i(-1, -1)
@@ -156,7 +211,8 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 		var stream_b: AudioStream = load(VinylRecords.file(record_id, 1))
 		state.set_lengths(record_id, stream.get_length(), stream_b.get_length())
 	state.sounded.connect(_on_sounded)
-	_build_record()
+	_read_surroundings(room, info)
+	_build_discs()
 	for record_id: int in state.tray:
 		_add_sleeve(record_id)
 	_build_dusty_sleeve(anchors.get("dusty_record", []))
@@ -176,8 +232,41 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 	_pointer_view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pointer_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layer.add_child(_pointer_view)
+	_hand_point = _over_spindle()
 	_sync_devices(0.0)
 	_update_visuals(0.0)
+
+
+## The lid, the wall behind and the chest's ends, as the record's way has to know them (turntable frame).
+func _read_surroundings(room: ClubhouseRoom, info: Dictionary) -> void:
+	var lid: Array = info["lid"]
+	_lid_size = Vector3(float(lid[0]), float(lid[2]), float(lid[1]))
+	_lid_angle = deg_to_rad(float(info.get("lid_open_deg", 75.0)))
+	_lid_hinge = _from_world(_devices.pose("lid", "closed").origin)
+	var half: float = _lid_size.x * 0.5
+	_crate_x_max = _lid_hinge.x - half - _record_radius - CLEARANCE - 0.004
+	# The open lid cut at the height the record is carried at. It leans forward over the deck: its rim edge (the
+	# front of its side walls) is at `rim`, its top panel `deep` behind that.
+	var rim: float = _lid_hinge.z + (CARRY_HEIGHT - _lid_hinge.y) / tan(_lid_angle)
+	var deep: float = _lid_size.y / sin(_lid_angle)
+	var wall: float = half - LID_WALL * 0.5
+	var panel: float = rim - deep + LID_WALL * 0.5 / sin(_lid_angle)
+	_lid_plan = [
+		PackedVector2Array([Vector2(_lid_hinge.x - wall, rim - deep), Vector2(_lid_hinge.x - wall, rim)]),
+		PackedVector2Array([Vector2(_lid_hinge.x + wall, rim - deep), Vector2(_lid_hinge.x + wall, rim)]),
+		PackedVector2Array([Vector2(_lid_hinge.x - half, panel), Vector2(_lid_hinge.x + half, panel)])]
+	# A record turning over reaches its own radius every way: in front of the open lid's front edge it is clear.
+	_flip_z = _lid_hinge.z + _lid_size.z * cos(_lid_angle) + _record_radius + CLEARANCE + 0.004
+	# The wall with the panelling's rail on it, the chest's left end, and a hand's reach in front of the chest.
+	var wall_z: float = float(info.get("wall_z", -0.285))
+	var rail: Dictionary = info.get("rail", {})
+	_z_min = wall_z + float(rail.get("depth", 0.03)) + _record_radius + CLEARANCE + 0.004
+	var chest: Dictionary = room.data.get("komoda", {})
+	var chest_size: Array = chest.get("size", [1.2, 0.8, 0.46])
+	if _devices.has_part("drawer_0"):
+		var chest_middle: float = _from_world(_devices.pose("drawer_0", "closed").origin).x
+		_x_min = chest_middle - float(chest_size[0]) * 0.5 + _record_radius + CLEARANCE
+	_z_max = wall_z + float(chest.get("wall_gap", 0.04)) + float(chest_size[2]) + 0.10 - _record_radius
 
 
 func _process(delta: float) -> void:
@@ -186,6 +275,8 @@ func _process(delta: float) -> void:
 	_update_visuals(delta)
 	_update_audio()
 	if _focused:
+		# The view moves while a record is handled: what is under the pointer changes with it.
+		_update_hover()
 		_pointer_view.at = pointer
 		_pointer_view.holding = _drag != "" or state.in_hand >= 0
 		_pointer_view.active = not hint().is_empty()
@@ -196,16 +287,29 @@ func _process(delta: float) -> void:
 # Station focus (the game calls these like the arcade's and the PC's)
 # --------------------------------------------------------------------------------------------
 
-## The camera at the gramophone: above the front of the chest, looking down at the crate and the turntable.
+## The camera at the gramophone. Close: above the front of the chest, looking down at the crate and the
+## turntable. While a record is handled it steps back, so the record's whole way shows (the game follows it
+## with `PlayerController.nudge_focus`).
 func focus_view() -> Transform3D:
-	var eye: Vector3 = _to_world(Vector3(-0.20, 0.66, 0.56))
-	var target: Vector3 = _to_world(Vector3(-0.17, 0.10, -0.03))
-	return Transform3D(Basis.looking_at(target - eye, Vector3.UP), eye)
+	var close: Transform3D = _view_from(Vector3(-0.20, 0.66, 0.56), Vector3(-0.17, 0.10, -0.03))
+	if _view_mix <= 0.0:
+		return close
+	return close.interpolate_with(_view_from(Vector3(-0.22, 0.86, 0.95), Vector3(-0.22, 0.30, -0.02)), smoothstep(0.0, 1.0, _view_mix))
+
+
+func focus_fov() -> float:
+	return lerpf(FOCUS_FOV, HANDLING_FOV, smoothstep(0.0, 1.0, _view_mix))
+
+
+func _view_from(eye: Vector3, target: Vector3) -> Transform3D:
+	var from: Vector3 = _to_world(eye)
+	return Transform3D(Basis.looking_at(_to_world(target) - from, Vector3.UP), from)
 
 
 func enter() -> void:
 	_focused = true
 	_layer.visible = true
+	_view_mix = 0.0
 	pointer = get_viewport().get_visible_rect().size * 0.5
 	_update_hover()
 
@@ -214,10 +318,9 @@ func leave() -> void:
 	_focused = false
 	_layer.visible = false
 	_end_drag()
-	# A record still in the hand goes back into its sleeve rather than floating in the air.
-	if state.in_hand >= 0:
-		_put_back()
+	_view_mix = 0.0
 	hover = ""
+	# A record still in the hand goes back into its sleeve rather than floating in the air (`_update_record`).
 
 
 func is_focused() -> bool:
@@ -238,13 +341,20 @@ func move_pointer_to(at: Vector2) -> void:
 	pointer = at.clamp(Vector2.ZERO, size - Vector2.ONE)
 	match _drag:
 		"sleeve":
-			_set_pull(clampf((_drag_from.y - pointer.y) / PULL_PIXELS, 0.0, 1.0))
+			_pull_goal = clampf((_drag_from.y - pointer.y) / pull_pixels(), 0.0, 1.0)
 		"arm":
 			var point: Variant = _pointer_on_plane(_pivot.y)
 			if point != null:
 				var local: Vector3 = point
 				state.move_arm(Vector2(local.x - _platter_center.x, local.z - _platter_center.z).length())
 	_update_hover()
+
+
+## How far up the pointer drags to pull a record all the way out: a share of the view's height, less for a
+## sleeve taken close under the view's top edge.
+func pull_pixels() -> float:
+	var whole: float = get_viewport().get_visible_rect().size.y * PULL_SHARE
+	return clampf(_drag_from.y - 8.0, 40.0, whole) if _drag == "sleeve" else whole
 
 
 func mouse_button(event: InputEventMouseButton) -> void:
@@ -269,11 +379,12 @@ func key(event: InputEventKey) -> bool:
 func prompt() -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	if state.playing():
-		parts.append("Hraje: %s (strana %s)" % [VinylRecords.track(state.on_platter, state.side), VinylRecords.side_name(state.side)])
+		parts.append("Hraje: %s (strana %s)" % [VinylRecords.track(state.on_platter, state.platter_side()),
+				VinylRecords.side_name(state.platter_side())])
 	var action: String = hint()
 	if not action.is_empty():
 		parts.append("[LMB] " + action)
-	if state.can_flip():
+	if state.can_flip() and not record_busy():
 		parts.append("[F] Otočit desku")
 	parts.append("[Esc] Odejít")
 	return "    ".join(parts)
@@ -285,6 +396,8 @@ func hint() -> String:
 		return "Táhni nahoru"
 	if _drag == "arm":
 		return "Pusť raménko"
+	if record_busy():
+		return ""
 	if hover.begins_with("sleeve:"):
 		var record_id: int = int(hover.trim_prefix("sleeve:"))
 		if state.in_hand >= 0:
@@ -322,6 +435,24 @@ func hint() -> String:
 	return ""
 
 
+## A record is on its way (out of or into a sleeve, on or off the platter, turning over): until it is there the
+## clicks that would cross its way are left out.
+func record_busy() -> bool:
+	return not _steps.is_empty()
+
+
+## Nothing is on its way: no record, not the hand, the lid or the view (tests wait for this before they aim).
+func settled() -> bool:
+	var lid_pose: Basis = _devices.pose("lid", "open" if state.lid_open else "closed").basis
+	return _steps.is_empty() and _drag.is_empty() and _hand_still and is_equal_approx(_view_mix, 1.0 if _handling() else 0.0) \
+			and _devices.part_transform("lid").basis.is_equal_approx(lid_pose)
+
+
+## Where the middle of the record in the hand is (turntable frame; tests).
+func hand_point() -> Vector3:
+	return _hand_point
+
+
 # --------------------------------------------------------------------------------------------
 # What the player does
 # --------------------------------------------------------------------------------------------
@@ -330,24 +461,31 @@ func press() -> void:
 	_update_hover()
 	if hover.begins_with("sleeve:"):
 		var record_id: int = int(hover.trim_prefix("sleeve:"))
+		if record_busy():
+			return
 		if state.in_hand >= 0:
 			_put_back()
 		elif state.tray.has(record_id):
 			_drag = "sleeve"
 			_drag_record = record_id
 			_drag_from = pointer
-			_set_pull(0.0)
+			_pull = 0.0
+			_pull_goal = 0.0
+			_moving = record_id
+			_side_angle = 0.0
+		hint_changed.emit()
 		return
 	match hover:
 		"platter":
-			if state.in_hand >= 0:
-				if state.place_on_platter():
-					_start_blend(PLACE_SEC)
-			elif state.lift_from_platter():
-				_hand_point = _platter_center + Vector3.UP * (_record_y - _platter_center.y + HOVER_HEIGHT)
-				_start_blend(PLACE_SEC)
+			# Only with the lid standing open: on its way it swings through where the record would go.
+			if record_busy() or not _lid_open_now:
+				pass
+			elif state.in_hand >= 0:
+				_place()
+			else:
+				_lift()
 		"arm":
-			if state.can_move_arm():
+			if not record_busy() and state.can_move_arm():
 				_drag = "arm"
 				state.move_arm(state.arm_radius)
 		"cue":
@@ -359,7 +497,8 @@ func press() -> void:
 		"speed":
 			state.toggle_speed()
 		"lid":
-			state.toggle_lid()
+			if not record_busy():
+				_toggle_lid()
 	hint_changed.emit()
 
 
@@ -368,46 +507,132 @@ func release() -> void:
 	_update_hover()
 
 
+## Turns the record over: on the platter where it lies, in the hand where the lid is out of its reach.
 func flip_record() -> void:
-	if state.flip():
-		hint_changed.emit()
+	if record_busy() or not _drag.is_empty() or not state.can_flip():
+		return
+	var on_platter: bool = state.in_hand < 0
+	if on_platter and not _lid_open_now:
+		return
+	var record_id: int = state.on_platter if on_platter else state.in_hand
+	var from_angle: float = PI * state.side
+	if not state.flip():
+		return
+	_moving = record_id
+	_side_angle = from_angle
+	var steps: Array[Dictionary] = []
+	if not on_platter and not _flip_fits(_hand_point):
+		steps.append({"kind": "glide", "to": Vector3(_hand_point.x, CARRY_HEIGHT, _flip_z)})
+	steps.append({"kind": "flip", "from": from_angle, "to": PI * state.side, "platter": on_platter})
+	_start(steps)
+	hint_changed.emit()
 
 
 func _end_drag() -> void:
-	if _drag == "sleeve" and state.in_hand < 0:
-		# Let go before the record was out: it slides back into its sleeve.
-		_set_pull(0.0)
+	if _drag == "sleeve":
+		# Let go: a record the hand got all the way out comes out, any other slides back into its sleeve.
+		var steps: Array[Dictionary] = []
+		if _pull_goal >= 1.0:
+			steps.append({"kind": "pull", "to": 1.0})
+			steps.append({"kind": "take"})
+		else:
+			steps.append({"kind": "pull", "to": 0.0})
+		_start(steps)
 	_drag = ""
 	_drag_record = -1
 
 
-func _set_pull(amount: float) -> void:
-	_pull = amount
-	if _drag != "sleeve" or _drag_record < 0:
+## The moving record is all the way out of its sleeve: into the hand, and flat above the crate.
+func _take_out() -> void:
+	var record_id: int = _moving
+	_drag = ""
+	_drag_record = -1
+	var steps: Array[Dictionary] = []
+	if not state.take_out(record_id):
+		steps.append({"kind": "pull", "to": 0.0})
+		_start(steps)
 		return
-	if _pull >= 1.0 and state.take_out(_drag_record):
-		# Out of the sleeve: the record is in the hand where it came out; the sleeve sinks back into the crate.
-		_hand_point = _from_world(_record.global_position)
-		_blend_from = _record.global_transform
-		_drag = ""
-		_drag_record = -1
-		_pull = 0.0
-		_start_blend(PLACE_SEC)
+	_side_angle = 0.0
+	_hand_point = _over_sleeve(record_id)
+	_hand_goal = _hand_point
+	_pull = 0.0
+	steps.append({"kind": "blend", "pose": _moving_in_hand, "sec": TAKE_SEC})
+	_start(steps)
+	hint_changed.emit()
 
 
+## The record in the hand goes back: over its sleeve, upright, and down into it.
 func _put_back() -> void:
 	var record_id: int = state.in_hand
-	if record_id < 0 or not state.put_back():
+	if record_id < 0:
 		return
-	_putting_back = record_id
-	_put_back_left = PLACE_SEC
-	_start_blend(PLACE_SEC)
+	_side_angle = PI * state.side
+	# The state reports its sound at once; the record's step plays it when the record is at its sleeve.
+	_held_sound = &"record_in"
+	var went: bool = state.put_back()
+	_held_sound = &""
+	if not went:
+		return
+	if not _sleeves.has(record_id):
+		_play(SOUND_OF[&"record_in"])
+		return
+	_moving = record_id
+	_pull = 1.0
+	var steps: Array[Dictionary] = [{"kind": "glide", "to": _over_sleeve(record_id)},
+			{"kind": "blend", "pose": _pose_in_sleeve.bind(record_id, 1.0), "sec": TAKE_SEC}, {"kind": "sound", "of": &"record_in"},
+			{"kind": "pull", "to": 0.0}]
+	_start(steps)
 
 
-func _start_blend(seconds: float) -> void:
-	_blend_from = _record.global_transform
-	_blend_left = seconds
-	_blend_sec = seconds
+## The record in the hand goes over the spindle and down onto the platter.
+func _place() -> void:
+	var record_id: int = state.in_hand
+	_side_angle = PI * state.side
+	_held_sound = &"record_placed"
+	var laid: bool = state.place_on_platter()
+	_held_sound = &""
+	if not laid:
+		return
+	_moving = record_id
+	var over: Vector3 = _over_spindle()
+	if Vector2(_hand_point.x - over.x, _hand_point.z - over.z).length() <= ARRIVED:
+		over.y = _hand_point.y          # already over the spindle: straight down from where it is
+	else:
+		over.y = CARRY_HEIGHT
+	var way: float = clampf((over.y - _over_spindle().y) / (CARRY_HEIGHT - _over_spindle().y), 0.0, 1.0)
+	var steps: Array[Dictionary] = [{"kind": "glide", "to": over},
+			{"kind": "blend", "pose": _moving_on_platter, "sec": PLACE_SEC * lerpf(1.0, 1.7, way)}, {"kind": "sound", "of": &"record_placed"}]
+	_start(steps)
+
+
+## The record on the platter comes straight up into the hand.
+func _lift() -> void:
+	var record_id: int = state.on_platter
+	_side_angle = PI * state.platter_side()
+	if not state.lift_from_platter():
+		return
+	_moving = record_id
+	_pose = _platter_pose(_side_angle)
+	_hand_point = _over_spindle()
+	_hand_goal = _hand_point
+	var steps: Array[Dictionary] = [{"kind": "blend", "pose": _moving_in_hand, "sec": PLACE_SEC}]
+	_start(steps)
+
+
+## The lid swings through the air over the deck: a record in the hand steps aside over the crate first.
+func _toggle_lid() -> void:
+	if state.in_hand >= 0 and _hand_point.x > _crate_x_max + ARRIVED:
+		_moving = state.in_hand
+		_side_angle = PI * state.side
+		var steps: Array[Dictionary] = [{"kind": "glide", "to": Vector3(_crate_x_max, CARRY_HEIGHT, _hand_point.z)}, {"kind": "lid"}]
+		_start(steps)
+	else:
+		state.toggle_lid()
+
+
+func _start(steps: Array[Dictionary]) -> void:
+	_steps = steps
+	_step_begun = false
 
 
 # --------------------------------------------------------------------------------------------
@@ -444,6 +669,127 @@ func _arm_drop() -> float:
 
 
 # --------------------------------------------------------------------------------------------
+# Where a record is
+# --------------------------------------------------------------------------------------------
+
+## Standing in its sleeve, side A towards the room, `pull` (0..1) of the way out of the sleeve's open top.
+func _pose_in_sleeve(record_id: int, pull: float) -> Transform3D:
+	var sleeve: Transform3D = _sleeves[record_id].global_transform
+	var travel: float = _sleeve_size * 0.5 + _record_radius + PULL_CLEAR
+	return sleeve * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, _sleeve_size * 0.5 + pull * travel, 0.0))
+
+
+## Flat in the hand, turned `angle` about its own x.
+func _hand_pose(angle: float) -> Transform3D:
+	return _frame * Transform3D(Basis(Vector3.RIGHT, angle), _hand_point)
+
+
+## Lying on the platter and turning with it.
+func _platter_pose(angle: float) -> Transform3D:
+	var centre: Vector3 = Vector3(_platter_center.x, _record_y + _record_thickness * 0.5, _platter_center.z)
+	return _frame * Transform3D(Basis(Vector3.UP, state.platter_angle) * Basis(Vector3.RIGHT, angle), centre)
+
+
+func _moving_in_hand() -> Transform3D:
+	return _hand_pose(_side_angle)
+
+
+func _moving_on_platter() -> Transform3D:
+	return _platter_pose(_side_angle)
+
+
+## Where a record's disc is (room coordinates); null while the record is not in the room.
+func _disc_pose(record_id: int) -> Variant:
+	if record_id == _moving:
+		return _pose
+	if state.on_platter == record_id:
+		return _platter_pose(PI * state.platter_side())
+	if state.in_hand == record_id:
+		return _hand_pose(PI * state.side)
+	if state.tray.has(record_id) and _sleeves.has(record_id):
+		return _pose_in_sleeve(record_id, 0.0)
+	return null
+
+
+## The hand's place over the spindle (turntable frame): as low as the record comes before it is laid on.
+func _over_spindle() -> Vector3:
+	return Vector3(_platter_center.x, _record_y + _record_thickness * 0.5 + HOVER_HEIGHT, _platter_center.z)
+
+
+## The hand's place over a sleeve (turntable frame): where the record tips flat after it came out.
+func _over_sleeve(record_id: int) -> Vector3:
+	var out: Vector3 = _from_world(_pose_in_sleeve(record_id, 1.0).origin)
+	return Vector3(out.x, CARRY_HEIGHT, clampf(out.z, _z_min, _z_max))
+
+
+## A record turning over at `point` reaches nothing: over the crate (left of the lid) or in front of the lid.
+func _flip_fits(point: Vector3) -> bool:
+	return absf(point.y - CARRY_HEIGHT) <= ARRIVED and (point.x <= _crate_x_max + ARRIVED or point.z >= _flip_z - ARRIVED)
+
+
+## The nearest place to `at` (x, z in the turntable's frame, at CARRY_HEIGHT) where the flat record touches
+## nothing: over the chest, off the wall, and round the open lid's side walls and top panel. While the lid is
+## shut or on its way the record stays left of the lid's swing, over the crate.
+func _keep_clear(at: Vector2) -> Vector2:
+	var low: Vector2 = Vector2(_x_min, _z_min)
+	var high: Vector2 = Vector2(_platter_center.x if _lid_open_now else _crate_x_max, _z_max)
+	var point: Vector2 = at.clamp(low, high)
+	if not _lid_open_now:
+		return point
+	var keep: float = _record_radius + CLEARANCE + LID_WALL * 0.5
+	for _pass: int in range(3):
+		for piece: PackedVector2Array in _lid_plan:
+			var nearest: Vector2 = Geometry2D.get_closest_point_to_segment(point, piece[0], piece[1])
+			var off: Vector2 = point - nearest
+			if off.length() < keep:
+				point = nearest + (off.normalized() if off.length() > 0.00001 else Vector2(0.0, 1.0)) * keep
+		point = point.clamp(low, high)
+	return point
+
+
+## Moves the hand towards `goal` (turntable frame) and tells whether it is there. The record travels flat at
+## CARRY_HEIGHT, kept clear after every piece of the way; it leaves that height only straight above its goal
+## (down to the spindle). `follow`: it trails the pointer softly; otherwise it goes at GLIDE_SPEED or faster.
+func _move_hand(goal: Vector3, delta: float, follow: bool) -> bool:
+	var at: Vector2 = Vector2(_hand_point.x, _hand_point.z)
+	var to: Vector2 = Vector2(goal.x, goal.z)
+	var height: float = _hand_point.y
+	var away: float = at.distance_to(to)
+	var share: float = 1.0 - exp(-delta / FOLLOW_SEC)
+	if away > ARRIVED and height < CARRY_HEIGHT - ARRIVED:
+		# Up from over the spindle first.
+		height = move_toward(height, CARRY_HEIGHT, maxf((CARRY_HEIGHT - height) * share, RISE_SPEED * delta))
+	elif away > ARRIVED:
+		height = CARRY_HEIGHT
+		var left: float = minf(maxf(away * share, (FOLLOW_SPEED if follow else GLIDE_SPEED) * delta), away)
+		while left > 0.0:
+			var piece: float = minf(left, HAND_STEP)
+			left -= piece
+			at = _keep_clear(at.move_toward(to, piece))
+	else:
+		at = to
+		height = move_toward(height, goal.y, maxf(absf(goal.y - height) * share, RISE_SPEED * delta))
+	_hand_point = Vector3(at.x, height, at.y)
+	return at.distance_to(to) <= ARRIVED and absf(height - goal.y) <= ARRIVED
+
+
+## Where the pointer asks the record in the hand to be: over the spindle when it points at the middle of the
+## free platter, otherwise under the pointer at CARRY_HEIGHT.
+func _pointer_goal() -> Vector3:
+	if _lid_open_now and state.can_place():
+		var deck: Variant = _pointer_on_plane(_record_y + _record_thickness)
+		if deck != null:
+			var pointed: Vector3 = deck
+			if Vector2(pointed.x - _platter_center.x, pointed.z - _platter_center.z).length() <= SNAP_RADIUS:
+				return _over_spindle()
+	var carried: Variant = _pointer_on_plane(CARRY_HEIGHT)
+	if carried == null:
+		return Vector3(_hand_point.x, CARRY_HEIGHT, _hand_point.z)
+	var held: Vector3 = carried
+	return Vector3(held.x, CARRY_HEIGHT, held.z)
+
+
+# --------------------------------------------------------------------------------------------
 # Showing the state
 # --------------------------------------------------------------------------------------------
 
@@ -462,80 +808,113 @@ func _update_visuals(delta: float) -> void:
 	var angle: float = _arm_rest if state.at_rest() else angle_of_radius(state.arm_radius)
 	_devices.set_part_transform("tonearm", _frame * Transform3D(Basis(Vector3.UP, angle), _pivot + Vector3.UP * _arm_drop()))
 	_sync_devices(0.2)
-	# The disc: turning over smoothly, on the platter, in the hand, coming out of its sleeve or going back in.
-	_side_angle = move_toward(_side_angle, PI * state.side, PI / FLIP_SEC * delta)
-	var shown: int = _shown_record()
-	_record.visible = shown >= 0
-	if shown >= 0 and shown != _record_shown:
-		_show_record(shown)
-	var goal: Transform3D = _record_goal()
-	if _blend_left > 0.0:
-		_blend_left = maxf(_blend_left - delta, 0.0)
-		var t: float = smoothstep(0.0, 1.0, 1.0 - _blend_left / _blend_sec)
-		goal = _blend_from.interpolate_with(goal, t)
-	_record.global_transform = goal
-	if _putting_back >= 0:
-		_put_back_left -= delta
-		if _put_back_left <= 0.0:
-			_putting_back = -1
+	_lid_open_now = state.lid_open and _devices.part_transform("lid").basis.is_equal_approx(_devices.pose("lid", "open").basis)
+	if _focused and camera_free:
+		_view_mix = move_toward(_view_mix, 1.0 if _handling() else 0.0, delta / VIEW_SEC)
+	_update_record(delta)
 	_update_sleeves()
 
 
-## The record the disc shows: on the platter, in the hand, being pulled out or going back in.
-func _shown_record() -> int:
-	if state.on_platter >= 0:
-		return state.on_platter
-	if state.in_hand >= 0:
-		return state.in_hand
-	if _drag == "sleeve" and _pull > 0.0:
-		return _drag_record
-	return _putting_back
+## A record is in the hand or on its way between the crate and the hand: the view steps back.
+func _handling() -> bool:
+	if _drag == "sleeve" or state.in_hand >= 0:
+		return true
+	return _moving >= 0 and state.on_platter != _moving
 
 
-func _record_goal() -> Transform3D:
-	var flip: Basis = Basis(Vector3.RIGHT, _side_angle)
-	if state.on_platter >= 0:
-		var lift: float = sin(PI * fmod(_side_angle, PI) / PI) * 0.05 if not is_equal_approx(_side_angle, PI * state.side) else 0.0
-		var centre: Vector3 = Vector3(_platter_center.x, _record_y + _record_thickness * 0.5 + lift, _platter_center.z)
-		return _frame * Transform3D(Basis(Vector3.UP, state.platter_angle) * flip, centre)
-	if state.in_hand >= 0:
-		_update_hand_point()
-		var lift_hand: float = sin(PI * fmod(_side_angle, PI) / PI) * 0.03 if not is_equal_approx(_side_angle, PI * state.side) else 0.0
-		return _frame * Transform3D(flip, _hand_point + Vector3.UP * lift_hand)
-	var record_id: int = _drag_record if _drag == "sleeve" else _putting_back
-	if record_id < 0 or not _sleeves.has(record_id):
-		return _record.global_transform
-	# In the sleeve, side A towards the room; pulled up out of its open top.
-	var amount: float = _pull if _drag == "sleeve" else 0.0
-	var sleeve: Transform3D = _sleeves[record_id].global_transform
-	return sleeve * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, _sleeve_size * 0.5 + amount * (_sleeve_size + 0.01), 0.0))
+## The moving record: pulled by the dragging hand, on its steps, or following the pointer in the hand.
+func _update_record(delta: float) -> void:
+	_hand_still = true
+	if hold:
+		delta = 0.0
+	if _drag == "sleeve":
+		_pull = move_toward(_pull, _pull_goal, PULL_RATE * delta)
+		_pose = _pose_in_sleeve(_drag_record, _pull)
+		if _pull >= 1.0:
+			_take_out()
+	if not _steps.is_empty():
+		_run_steps(delta)
+	elif _drag != "sleeve":
+		_moving = -1
+		if state.in_hand >= 0:
+			if not _focused:
+				_put_back()             # stepped back from the gramophone with a record in the hand
+			else:
+				if _drag.is_empty():
+					_hand_goal = _pointer_goal()
+				var before: Vector3 = _hand_point
+				_move_hand(_hand_goal, delta, true)
+				_hand_still = before.distance_to(_hand_point) < 0.0002
+	for record_id: int in _discs:
+		var disc: MeshInstance3D = _discs[record_id]
+		var place: Variant = _disc_pose(record_id)
+		disc.visible = place != null
+		if place != null:
+			disc.global_transform = place
 
 
-func _update_hand_point() -> void:
-	if not _focused:
-		return
-	var point: Variant = _pointer_on_plane(_record_y + HOVER_HEIGHT)
-	if point == null:
-		return
-	var local: Vector3 = point
-	local.x = clampf(local.x, -0.72, 0.30)
-	local.z = clampf(local.z, -0.20, 0.30)
-	if Vector2(local.x - _platter_center.x, local.z - _platter_center.z).length() < SNAP_RADIUS:
-		local = Vector3(_platter_center.x, local.y, _platter_center.z)
-	_hand_point = local
+## The moving record's way is a queue of steps, each a Dictionary with its `kind`:
+##   pull   {to}                  slides in its sleeve's plane until it is `to` (0..1) of the way out
+##   take                         is all the way out: into the hand (`_take_out`)
+##   blend  {pose, sec}           eases from where it is to `pose` (a Callable: the place in room coordinates)
+##   glide  {to}                  the hand carries it to `to` (turntable frame), kept clear on the way
+##   flip   {from, to, platter}   turns over (angles about its own x), lifted by its radius
+##   lid                          the lid opens or shuts
+##   sound  {of}                  plays the state's sound that was held back until now
+func _run_steps(delta: float) -> void:
+	for _turn: int in range(8):
+		if _steps.is_empty():
+			return
+		var step: Dictionary = _steps[0]
+		if not _step_begun:
+			_step_begun = true
+			_step_time = 0.0
+			_step_from = _pose
+		_step_time += delta
+		var done: bool = true
+		match String(step["kind"]):
+			"pull":
+				_pull = move_toward(_pull, float(step["to"]), SLIDE_RATE * delta)
+				_pose = _pose_in_sleeve(_moving, _pull)
+				done = is_equal_approx(_pull, float(step["to"]))
+			"take":
+				_take_out()
+				continue
+			"blend":
+				var share: float = clampf(_step_time / float(step["sec"]), 0.0, 1.0)
+				var goal: Transform3D = (step["pose"] as Callable).call()
+				_pose = _step_from.interpolate_with(goal, smoothstep(0.0, 1.0, share))
+				done = share >= 1.0
+			"glide":
+				done = _move_hand(step["to"], delta, false) or _step_time > GLIDE_TIMEOUT_SEC
+				_pose = _hand_pose(_side_angle)
+			"flip":
+				var turned: float = smoothstep(0.0, 1.0, clampf(_step_time / FLIP_SEC, 0.0, 1.0))
+				_side_angle = lerpf(float(step["from"]), float(step["to"]), turned)
+				var lying: Transform3D = _platter_pose(_side_angle) if bool(step["platter"]) else _hand_pose(_side_angle)
+				_pose = lying.translated(_frame.basis.y.normalized() * (_record_radius + FLIP_CLEAR) * sin(PI * turned))
+				done = _step_time >= FLIP_SEC
+			"lid":
+				state.toggle_lid()
+			"sound":
+				_play(SOUND_OF.get(step["of"], &""))
+		if not done:
+			return
+		_steps.pop_front()
+		_step_begun = false
 
 
 func _update_sleeves() -> void:
 	for index: int in range(_sleeve_order.size()):
 		var record_id: int = _sleeve_order[index]
-		var xf: Transform3D = _slot_transform(index)
 		var rise: float = 0.0
-		if _drag == "sleeve" and _drag_record == record_id:
+		if _moving == record_id:
+			# It comes up with its record and sinks back as the record leaves it or slides home.
 			rise = SLEEVE_RISE * minf(_pull * 2.5, 1.0)
-		elif hover == "sleeve:%d" % record_id and _focused and _drag.is_empty():
+		elif _focused and _moving < 0 and _drag.is_empty() and state.in_hand < 0 and hover == "sleeve:%d" % record_id:
 			rise = 0.015
 		var sleeve: MeshInstance3D = _sleeves[record_id]
-		sleeve.global_transform = sleeve.global_transform.interpolate_with(_crate * xf.translated_local(Vector3.UP * rise), 0.35)
+		sleeve.global_transform = sleeve.global_transform.interpolate_with(_crate * _slot_transform(index).translated_local(Vector3.UP * rise), 0.35)
 
 
 ## A slot of the crate (index 0 at the front): the sleeve stands on the crate's floor, leaning back.
@@ -555,15 +934,6 @@ func add_dusty_record() -> void:
 		_add_sleeve(VinylRecords.DUSTY)
 
 
-func _show_record(record_id: int) -> void:
-	_record_shown = record_id
-	var front: Rect2 = VinylRecords.art_rect(record_id, "label", 0)
-	var back: Rect2 = VinylRecords.art_rect(record_id, "label", 1)
-	_record_material.set_shader_parameter(&"label_a", Vector4(front.position.x, front.position.y, front.size.x, front.size.y))
-	_record_material.set_shader_parameter(&"label_b", Vector4(back.position.x, back.position.y, back.size.x, back.size.y))
-	_record_material.set_shader_parameter(&"dust", 1.0 if VinylRecords.is_dusty(record_id) else 0.0)
-
-
 ## How far the playing music is from the groove under the needle, in seconds (0 when nothing plays).
 func music_drift() -> float:
 	if _music == null or not _music.playing:
@@ -573,7 +943,7 @@ func music_drift() -> float:
 
 func _update_audio() -> void:
 	if state.playing():
-		var playing_side: Vector2i = Vector2i(state.on_platter, state.side)
+		var playing_side: Vector2i = Vector2i(state.on_platter, state.platter_side())
 		var now: int = Time.get_ticks_msec()
 		if playing_side != _music_key:
 			_music_key = playing_side
@@ -607,7 +977,13 @@ func _update_audio() -> void:
 
 
 func _on_sounded(kind: StringName) -> void:
-	var sound: StringName = SOUND_OF.get(kind, &"")
+	if kind == _held_sound:
+		# The record is still on its way there: its step plays the sound when it arrives.
+		return
+	_play(SOUND_OF.get(kind, &""))
+
+
+func _play(sound: StringName) -> void:
 	if sound.is_empty() or not SOUNDS.has(sound):
 		return
 	var at: Vector3 = _to_world(_platter_center + Vector3.UP * 0.12)
@@ -704,7 +1080,7 @@ func screen_point_of(target: String) -> Vector2:
 	var world: Vector3 = Vector3.ZERO
 	if target.begins_with("sleeve:"):
 		var sleeve: MeshInstance3D = _sleeves.get(int(target.trim_prefix("sleeve:")))
-		world = sleeve.global_transform * Vector3(0.0, _sleeve_size - 0.012, 0.0)
+		world = sleeve.global_transform * Vector3(0.0, _sleeve_size - 0.004, 0.0)
 	else:
 		match target:
 			"platter":
@@ -731,32 +1107,45 @@ func screen_point_at_radius(radius: float) -> Vector2:
 	return _camera().unproject_position(_to_world(Vector3(tip.x, _pivot.y, tip.z)))
 
 
+## Where on screen a point of the turntable's frame is (tests carry the record there).
+func screen_point_at(local: Vector3) -> Vector2:
+	return _camera().unproject_position(_to_world(local))
+
+
 # --------------------------------------------------------------------------------------------
 # Building
 # --------------------------------------------------------------------------------------------
 
-func _build_record() -> void:
+## A disc for every record, each with its own two labels.
+func _build_discs() -> void:
 	var disc: CylinderMesh = CylinderMesh.new()
 	disc.top_radius = _record_radius
 	disc.bottom_radius = _record_radius
 	disc.height = _record_thickness
 	disc.radial_segments = 96
 	disc.rings = 1
-	_record_material = ShaderMaterial.new()
-	_record_material.shader = VINYL_SHADER
-	_record_material.set_shader_parameter(&"art", load(VinylRecords.art_path()))
-	_record_material.set_shader_parameter(&"label_radius", float(_room.data["turntable"]["record"]["label_radius"]))
-	_record_material.set_shader_parameter(&"record_radius", _record_radius)
 	var grooves: Dictionary = _room.data["turntable"]["grooves"]
-	_record_material.set_shader_parameter(&"music_in", float(grooves["music_in"]))
-	_record_material.set_shader_parameter(&"music_out", float(grooves["music_out"]))
-	_record = MeshInstance3D.new()
-	_record.name = "Record"
-	_record.mesh = disc
-	_record.material_override = _record_material
-	_record.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
-	_record.visible = false
-	add_child(_record)
+	for record_id: int in range(VinylRecords.count()):
+		var material: ShaderMaterial = ShaderMaterial.new()
+		material.shader = VINYL_SHADER
+		material.set_shader_parameter(&"art", load(VinylRecords.art_path()))
+		material.set_shader_parameter(&"label_radius", float(_room.data["turntable"]["record"]["label_radius"]))
+		material.set_shader_parameter(&"record_radius", _record_radius)
+		material.set_shader_parameter(&"music_in", float(grooves["music_in"]))
+		material.set_shader_parameter(&"music_out", float(grooves["music_out"]))
+		var front: Rect2 = VinylRecords.art_rect(record_id, "label", 0)
+		var back: Rect2 = VinylRecords.art_rect(record_id, "label", 1)
+		material.set_shader_parameter(&"label_a", Vector4(front.position.x, front.position.y, front.size.x, front.size.y))
+		material.set_shader_parameter(&"label_b", Vector4(back.position.x, back.position.y, back.size.x, back.size.y))
+		material.set_shader_parameter(&"dust", 1.0 if VinylRecords.is_dusty(record_id) else 0.0)
+		var node: MeshInstance3D = MeshInstance3D.new()
+		node.name = "Record%d" % record_id
+		node.mesh = disc
+		node.material_override = material
+		node.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+		node.visible = false
+		add_child(node)
+		_discs[record_id] = node
 
 
 func _add_sleeve(record_id: int) -> void:
@@ -786,11 +1175,13 @@ func _build_dusty_sleeve(anchor: Array) -> void:
 	_dusty_sleeve.transform = closed.affine_inverse() * lying
 
 
-## A sleeve: a thin box standing on its bottom edge (origin there), the front art on +Z, the back art on -Z, the
-## open top at +Y. One material: the record art atlas.
+## A sleeve: an envelope standing on its bottom edge (origin there), the front art on +Z, the back art on -Z,
+## open at the top (+Y): the record stands between its two walls and leaves through the opening. The walls show
+## their dark inside through it. One material: the record art atlas, darkened by the vertex colour.
 func _sleeve_mesh(record_id: int) -> ArrayMesh:
 	var s: float = _sleeve_size
 	var h: float = _sleeve_thickness * 0.5
+	var inside: float = h - 0.0006
 	var front: Rect2 = VinylRecords.art_rect(record_id, "front")
 	var back: Rect2 = VinylRecords.art_rect(record_id, "back")
 	# The edges take a strip just inside the front picture's border (the sleeve's own colour).
@@ -801,14 +1192,19 @@ func _sleeve_mesh(record_id: int) -> ArrayMesh:
 	var x1: float = s * 0.5
 	_quad(tool, [Vector3(x0, 0.0, h), Vector3(x1, 0.0, h), Vector3(x1, s, h), Vector3(x0, s, h)], Vector3.BACK, front, false)
 	_quad(tool, [Vector3(x1, 0.0, -h), Vector3(x0, 0.0, -h), Vector3(x0, s, -h), Vector3(x1, s, -h)], Vector3.FORWARD, back, false)
-	_quad(tool, [Vector3(x0, s, h), Vector3(x1, s, h), Vector3(x1, s, -h), Vector3(x0, s, -h)], Vector3.UP, edge, true)
 	_quad(tool, [Vector3(x0, 0.0, -h), Vector3(x1, 0.0, -h), Vector3(x1, 0.0, h), Vector3(x0, 0.0, h)], Vector3.DOWN, edge, true)
 	_quad(tool, [Vector3(x0, 0.0, -h), Vector3(x0, 0.0, h), Vector3(x0, s, h), Vector3(x0, s, -h)], Vector3.LEFT, edge, true)
 	_quad(tool, [Vector3(x1, 0.0, h), Vector3(x1, 0.0, -h), Vector3(x1, s, -h), Vector3(x1, s, h)], Vector3.RIGHT, edge, true)
+	# The inside of the two walls and their top edges.
+	_quad(tool, [Vector3(x1, 0.0, inside), Vector3(x0, 0.0, inside), Vector3(x0, s, inside), Vector3(x1, s, inside)], Vector3.FORWARD, edge, true, 0.22)
+	_quad(tool, [Vector3(x0, 0.0, -inside), Vector3(x1, 0.0, -inside), Vector3(x1, s, -inside), Vector3(x0, s, -inside)], Vector3.BACK, edge, true, 0.22)
+	_quad(tool, [Vector3(x0, s, h), Vector3(x1, s, h), Vector3(x1, s, inside), Vector3(x0, s, inside)], Vector3.UP, edge, true, 0.8)
+	_quad(tool, [Vector3(x0, s, -inside), Vector3(x1, s, -inside), Vector3(x1, s, -h), Vector3(x0, s, -h)], Vector3.UP, edge, true, 0.8)
 	tool.generate_tangents()
 	var mesh: ArrayMesh = tool.commit()
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_texture = load(VinylRecords.art_path())
+	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.82
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mesh.surface_set_material(0, mat)
@@ -816,9 +1212,9 @@ func _sleeve_mesh(record_id: int) -> ArrayMesh:
 
 
 ## Two triangles of a quad (corners given counter-clockwise seen from outside: bottom-left, bottom-right,
-## top-right, top-left) with the picture `rect` of the atlas on it. Godot's front faces wind clockwise, so the
-## triangles take the corners in the opposite order.
-static func _quad(tool: SurfaceTool, corners: Array[Vector3], normal: Vector3, rect: Rect2, flat: bool) -> void:
+## top-right, top-left) with the picture `rect` of the atlas on it (`flat`: one colour of it), darkened to
+## `shade`. Godot's front faces wind clockwise, so the triangles take the corners in the opposite order.
+static func _quad(tool: SurfaceTool, corners: Array[Vector3], normal: Vector3, rect: Rect2, flat: bool, shade: float = 1.0) -> void:
 	var uvs: Array[Vector2] = [
 		Vector2(rect.position.x, rect.end.y), Vector2(rect.end.x, rect.end.y),
 		Vector2(rect.end.x, rect.position.y), Vector2(rect.position.x, rect.position.y)]
@@ -826,6 +1222,7 @@ static func _quad(tool: SurfaceTool, corners: Array[Vector3], normal: Vector3, r
 		uvs = [rect.position, rect.position, rect.position, rect.position]
 	for index: int in [0, 2, 1, 0, 3, 2]:
 		tool.set_normal(normal)
+		tool.set_color(Color(shade, shade, shade))
 		tool.set_uv(uvs[index])
 		tool.add_vertex(corners[index])
 

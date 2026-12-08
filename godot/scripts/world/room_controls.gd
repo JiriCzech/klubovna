@@ -99,7 +99,7 @@ func options(zone: InteractZone, who: int, local: bool) -> Dictionary[StringName
 			if local and record_player != null:
 				out[VERB_INTERACT] = {"text": "Ke gramofonu", "run": _enter_gramophone}
 				if _state.turntable.playing():
-					out[VERB_INFO] = {"text": "Hraje: %s" % VinylRecords.track(_state.turntable.on_platter, _state.turntable.side)}
+					out[VERB_INFO] = {"text": "Hraje: %s" % VinylRecords.track(_state.turntable.on_platter, _state.turntable.platter_side())}
 	return out
 
 

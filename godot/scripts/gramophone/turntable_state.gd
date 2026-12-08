@@ -42,7 +42,8 @@ var tray: Array[int] = []
 var in_hand: int = -1
 ## The record on the platter, or -1.
 var on_platter: int = -1
-## The side facing up of the record in the hand or on the platter: 0 = A, 1 = B.
+## The side facing up of the record in the hand, or of the one on the platter while the hand is empty: 0 = A,
+## 1 = B. The platter's record keeps its own side while another record is in the hand (`platter_side`).
 var side: int = 0
 var lid_open: bool = true
 ## The gramophone's plug is in.
@@ -65,6 +66,7 @@ var returning: bool = false
 var _lengths: Dictionary[int, PackedFloat64Array] = {}      # record id -> [side A, side B] seconds
 var _locked_turns: float = 0.0
 var _was_down: bool = false
+var _platter_side: int = 0                                  # the platter record's side while the hand holds another
 
 
 func _init() -> void:
@@ -126,7 +128,7 @@ func zone() -> StringName:
 
 ## Seconds into the side's music at the needle (0 before the music, the side's length after it).
 func track_time() -> float:
-	var length: float = side_length(on_platter, side) if on_platter >= 0 else DEFAULT_LENGTH_SEC
+	var length: float = side_length(on_platter, platter_side()) if on_platter >= 0 else DEFAULT_LENGTH_SEC
 	return clampf((music_in - arm_radius) / (music_in - music_out), 0.0, 1.0) * length
 
 
@@ -161,6 +163,7 @@ func take_out(record_id: int) -> bool:
 		return false
 	tray.erase(record_id)
 	in_hand = record_id
+	_platter_side = side
 	side = 0
 	sounded.emit(&"record_out")
 	return true
@@ -172,8 +175,15 @@ func put_back() -> bool:
 		return false
 	tray.append(in_hand)
 	in_hand = -1
+	if on_platter >= 0:
+		side = _platter_side
 	sounded.emit(&"record_in")
 	return true
+
+
+## The side facing up of the record on the platter.
+func platter_side() -> int:
+	return _platter_side if in_hand >= 0 and on_platter >= 0 else side
 
 
 ## The arm is clear of the record: up and off it (at its rest or beyond the record's edge).
@@ -337,7 +347,7 @@ func _follow_groove(turns_time: float) -> void:
 				# Exactly on the boundary the zone would still read lead-in: step into the music.
 				arm_radius -= 0.000001
 			&"music":
-				var rate: float = (music_in - music_out) / side_length(on_platter, side)
+				var rate: float = (music_in - music_out) / side_length(on_platter, platter_side())
 				var need: float = (arm_radius - music_out) / rate
 				if need > left:
 					arm_radius -= rate * left

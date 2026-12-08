@@ -367,7 +367,7 @@ func _enter_station(station: Node3D) -> void:
 		_arcade.enter()
 	elif station == _record_player:
 		view = _record_player.focus_view()
-		fov = RecordPlayer.FOCUS_FOV
+		fov = _record_player.focus_fov()
 	else:
 		view = _pc.focus_view()
 		fov = RetroPc.FOCUS_FOV
@@ -963,6 +963,11 @@ func _process(delta: float) -> void:
 				if _repeat_left <= 0.0:
 					_repeat_left = DEAL_REPEAT_SEC
 					_card_table.click()
+	if _station != null and _station == _record_player:
+		# At the gramophone the view steps back while a record is handled: the camera follows it once its own
+		# blend to the station has ended.
+		_record_player.camera_free = not _player.focus_blending()
+		_player.nudge_focus(_record_player.focus_view(), _record_player.focus_fov())
 	if _talk != null:
 		_talk.set_warmth(_state.fire_level())
 		_talk.tick(delta)
@@ -3247,6 +3252,33 @@ func _aim_control(kind: StringName, id: String, distance: float, problems: Packe
 	return String(_options(_player).get(VERB_INTERACT, {}).get("text", ""))
 
 
+## Waits until nothing at the gramophone is on its way: no record, not the hand, the lid or the view.
+func _gramophone_settle(problems: PackedStringArray, after: String) -> void:
+	await _frames(2)
+	if not await _wait_for(func() -> bool: return _record_player.settled(), 6.0):
+		problems.append("the gramophone did not come to rest after %s" % after)
+
+
+## A picture of a record on its way: the record is held where it is while the picture is saved.
+func _gramophone_held_shot(shot_name: String) -> void:
+	_record_player.hold = true
+	await _shot(shot_name, true)
+	_record_player.hold = false
+
+
+## Pulls a record all the way out of its sleeve, the way a player drags it; with `shot_name` a picture on the way.
+func _gramophone_pull_out(record_id: int, problems: PackedStringArray, shot_name: String = "") -> void:
+	var sleeve_point: Vector2 = _record_player.screen_point_of("sleeve:%d" % record_id)
+	_record_player.move_pointer_to(sleeve_point)
+	await _frames(2)
+	if _record_player.hover != "sleeve:%d" % record_id:
+		problems.append("the pointer on the top edge of sleeve %d is over '%s'" % [record_id, _record_player.hover])
+	await _gramophone_drag(sleeve_point, sleeve_point + Vector2(0.0, -_record_player.pull_pixels() - 30.0), 24,
+			0.6 if not shot_name.is_empty() else -1.0, shot_name)
+	if _state.turntable.in_hand != record_id:
+		problems.append("dragging up did not pull record %d out of its sleeve (in hand %d)" % [record_id, _state.turntable.in_hand])
+
+
 func _gramophone_click(target: String) -> void:
 	_record_player.move_pointer_to(_record_player.screen_point_of(target))
 	await _frames(2)
@@ -3338,8 +3370,13 @@ func _play_devices() -> Dictionary:
 		problems.append("the neon's socket offers '%s', not Odpojit neon" % offered)
 	_act(_player, VERB_INTERACT)
 	await _seconds(0.5)
-	if devices.state_of("plug_neon") != "out" or devices.part("riser_neon").visible or _room.get_light_level("neon") > 0.001:
+	if devices.state_of("plug_neon") != "out" or _room.get_light_level("neon") > 0.001:
 		problems.append("the neon's plug did not come out (plug %s, level %.2f)" % [devices.state_of("plug_neon"), _room.get_light_level("neon")])
+	# The cable stays on its plug: with the plug on the floor and back in the socket.
+	var cable_gap: float = devices.riser_end("riser_neon").distance_to(devices.plug_cable_end("plug_neon"))
+	if not devices.part("riser_neon").visible or cable_gap > 0.002 or devices.plug_cable_end("plug_neon").y > 0.05:
+		problems.append("the neon's cable ends %.3f m from its plug lying on the floor (plug's end %.3f m up)" % [
+				cable_gap, devices.plug_cable_end("plug_neon").y])
 	await _shot("d03_socket_out", true)
 	_act(_player, VERB_INTERACT)
 	await _seconds(0.15)
@@ -3347,6 +3384,10 @@ func _play_devices() -> Dictionary:
 	await _seconds(0.8)
 	if _room.get_light_level("neon") < 0.999 or devices.state_of("plug_neon") != "in":
 		problems.append("the neon did not come back on when plugged in (%.2f)" % _room.get_light_level("neon"))
+	cable_gap = devices.riser_end("riser_neon").distance_to(devices.plug_cable_end("plug_neon"))
+	if cable_gap > 0.002 or devices.plug_cable_end("plug_neon").y < 0.2:
+		problems.append("the neon's cable ends %.3f m from its plug in the socket" % cable_gap)
+	out["neon_cable_gap_m"] = snappedf(cable_gap, 0.0001)
 	out["neon_level_while_flickering"] = snappedf(flicker, 0.01)
 	offered = await _aim_control(InteractZone.KIND_SOCKET, "floor_lamp", 0.8, problems)
 	if offered != "Odpojit stojací lampu":
@@ -3418,24 +3459,94 @@ func _play_devices() -> Dictionary:
 		problems.append("E did not step up to the gramophone")
 	await _seconds(1.0)
 	await _shot("d05_gramophone", true)
+	# From here to the end of the gramophone's part every frame is checked: the record cuts through nothing.
+	var probe: RecordClipProbe = RecordClipProbe.new()
+	probe.name = "RecordClipProbe"
+	add_child(probe)
+	probe.setup(_room, _record_player)
+	out["record_probe_triangles"] = probe.triangle_count
+	out["record_probe_watches"] = [probe.subjects().x, probe.subjects().y]
+	var carry: float = RecordPlayer.CARRY_HEIGHT
+	var deck: Vector3 = ClubhouseRoom._vec(_room.data["turntable"]["platter"])
+	probe.phase = "standing in the crate"
+	await _frames(3)
+	# A record let go half way out slides back into its sleeve.
+	probe.phase = "pulling out"
 	var record_id: int = VinylRecords.EVENING
 	var sleeve_point: Vector2 = _record_player.screen_point_of("sleeve:%d" % record_id)
 	_record_player.move_pointer_to(sleeve_point)
 	await _frames(2)
-	if _record_player.hover != "sleeve:%d" % record_id:
-		problems.append("the pointer on the sleeve's top edge is over '%s'" % _record_player.hover)
-	await _gramophone_drag(sleeve_point, sleeve_point + Vector2(0.0, -RecordPlayer.PULL_PIXELS - 30.0), 24, 0.6, "d06_pulling_out")
-	if tt.in_hand != record_id:
-		problems.append("dragging up did not pull the record out of its sleeve (in hand %d)" % tt.in_hand)
+	await _gramophone_drag(sleeve_point, sleeve_point + Vector2(0.0, -_record_player.pull_pixels() * 0.5), 12)
+	await _gramophone_settle(problems, "half a pull")
+	if tt.in_hand >= 0 or not tt.tray.has(record_id):
+		problems.append("a record let go half way out did not slide back into its sleeve (in hand %d, tray %s)" % [tt.in_hand, tt.tray])
+	# Pulled all the way it leaves the sleeve through its open top and tips flat into the hand above the crate.
+	await _gramophone_pull_out(record_id, problems, "d06_pulling_out")
+	await _seconds(RecordPlayer.TAKE_SEC * 0.25)
+	await _gramophone_held_shot("d06b_tipping_flat")
+	await _gramophone_settle(problems, "pulling the record out")
+	var disc: MeshInstance3D = _record_player.get_node("Record%d" % record_id) as MeshInstance3D
+	if not disc.visible or absf(_record_player.hand_point().y - carry) > 0.002:
+		problems.append("the record pulled out is not in the hand above the crate (shown %s, at %s)" % [disc.visible, _record_player.hand_point()])
+	# Carried round the open lid: towards the wall behind the deck, past the deck's right end, and to the front.
+	probe.phase = "carrying"
+	for place: Vector3 in [Vector3(deck.x, carry, -0.25), Vector3(0.30, carry, 0.0), Vector3(-0.30, carry, 0.16)]:
+		_record_player.move_pointer_to(_record_player.screen_point_at(place))
+		await _gramophone_settle(problems, "carrying the record")
+		if place.z < -0.2:
+			out["hand_at_the_lid"] = _record_player.hand_point()
+			await _shot("d07b_carried_to_the_lid", true)
+	# In the hand it turns over: next to the lid only after it has come forward, clear of the lid.
+	probe.phase = "turning over in the hand"
+	_record_player.move_pointer_to(_record_player.screen_point_at(Vector3(deck.x, carry, -0.25)))
+	await _gramophone_settle(problems, "carrying the record to the lid")
+	for turn: int in range(2):
+		_record_player.key(_key_event(KEY_F))
+		if turn == 0:
+			await _seconds(0.13 + RecordPlayer.FLIP_SEC * 0.45)
+			await _gramophone_held_shot("d07c_turning_in_the_hand")
+		await _gramophone_settle(problems, "turning the record over in the hand")
+		if tt.side != 1 - turn:
+			problems.append("F did not turn the record in the hand over (turn %d, side %d)" % [turn, tt.side])
+	# Over the spindle it comes down to the platter.
+	probe.phase = "over the spindle"
 	_record_player.move_pointer_to(_record_player.screen_point_of("spindle"))
-	await _frames(3)
+	await _gramophone_settle(problems, "carrying the record over the spindle")
+	var hovering: Vector3 = _record_player.hand_point()
+	out["hand_over_the_spindle"] = hovering
+	if hovering.y > carry - 0.1 or Vector2(hovering.x - deck.x, hovering.z - deck.z).length() > 0.002:
+		problems.append("over the spindle the record did not come down to the platter (at %s)" % hovering)
 	await _shot("d07_record_in_hand", true)
 	if _record_player.hint() != "Položit desku na talíř":
 		problems.append("over the platter the hint is '%s'" % _record_player.hint())
-	await _gramophone_click("spindle")
+	# The lid cannot shut on a record in the hand: the record steps aside over the crate first and waits there.
+	probe.phase = "the lid with a record in the hand"
+	await _gramophone_click("lid")
+	await _gramophone_settle(problems, "shutting the lid with a record in the hand")
+	if tt.lid_open:
+		problems.append("the lid did not shut while a record is in the hand")
+	_record_player.move_pointer_to(_record_player.screen_point_at(Vector3(deck.x, carry, deck.z)))
+	await _gramophone_settle(problems, "pointing at the shut lid with a record in the hand")
+	var waiting: Vector3 = _record_player.hand_point()
+	out["hand_while_the_lid_is_shut"] = waiting
+	if waiting.x > deck.x - 0.25:
+		problems.append("with the lid shut the record in the hand does not wait over the crate (at %s)" % waiting)
+	await _shot("d07d_record_waits_by_the_shut_lid", true)
+	await _gramophone_click("lid")
+	await _gramophone_settle(problems, "opening the lid with a record in the hand")
+	if not tt.lid_open:
+		problems.append("the lid did not open again while a record is in the hand")
+	# A click on the platter from a distance: the record goes over the spindle and down by itself.
+	probe.phase = "laying on the platter"
+	_record_player.move_pointer_to(_record_player.screen_point_at(Vector3(-0.30, carry, 0.16)))
+	await _gramophone_settle(problems, "carrying the record to the front")
+	await _gramophone_click("platter")
 	if tt.on_platter != record_id:
 		problems.append("clicking the platter did not lay the record on it")
-	await _seconds(0.4)
+	await _gramophone_settle(problems, "laying the record on")
+	if int(_record_player.sounds_played.get(&"record_place", 0)) != 1:
+		problems.append("laying the record on played its sound %d times" % int(_record_player.sounds_played.get(&"record_place", 0)))
+	probe.phase = "playing"
 	await _gramophone_click("button")
 	await _seconds(1.2)
 	if not tt.motor_on or tt.platter_speed < 0.99:
@@ -3499,33 +3610,70 @@ func _play_devices() -> Dictionary:
 		problems.append("the music still plays after the side ended")
 
 	# 5. Side B: turn the record over on the platter, play it briefly.
+	probe.phase = "turning over on the platter"
+	await _gramophone_settle(problems, "the end of side A")
 	_record_player.key(_key_event(KEY_F))
-	await _seconds(RecordPlayer.FLIP_SEC + 0.2)
-	if tt.side != 1:
+	await _seconds(RecordPlayer.FLIP_SEC * 0.45)
+	await _gramophone_held_shot("d09a_turning_over")
+	await _gramophone_settle(problems, "turning the record over")
+	if tt.platter_side() != 1:
 		problems.append("F did not turn the record over")
 	await _shot("d09_side_b", true)
+	probe.phase = "playing side B"
 	await _gramophone_click("button")
 	await _gramophone_drag(_record_player.screen_point_of("arm"), _record_player.screen_point_at_radius(0.140), 20)
 	await _gramophone_click("cue")
 	await _seconds(TurntableState.CUE_DOWN_SEC + 2.6)
 	if not tt.playing() or music.stream == null or music.stream.resource_path != VinylRecords.file(record_id, 1):
 		problems.append("side B does not play its own piece (%s)" % (music.stream.resource_path if music.stream != null else "nothing"))
+	# A second record comes out while the first plays: both show, the music goes on, and the platter is taken.
+	probe.phase = "a second record in the hand"
+	var second: int = VinylRecords.DUSTY
+	await _gramophone_pull_out(second, problems)
+	await _gramophone_settle(problems, "pulling a second record out")
+	var second_disc: MeshInstance3D = _record_player.get_node("Record%d" % second) as MeshInstance3D
+	if not second_disc.visible or not disc.visible:
+		problems.append("with a second record in the hand not both records show (in the hand %s, on the platter %s)" % [
+				second_disc.visible, disc.visible])
+	if not tt.playing() or tt.platter_side() != 1 or music.stream.resource_path != VinylRecords.file(record_id, 1):
+		problems.append("pulling a second record out changed what plays (playing %s, side %d)" % [tt.playing(), tt.platter_side()])
+	_record_player.move_pointer_to(_record_player.screen_point_of("spindle"))
+	await _gramophone_settle(problems, "carrying the second record over the platter")
+	if _record_player.hint() != "Na talíři už deska je" or absf(_record_player.hand_point().y - carry) > 0.002:
+		problems.append("over the taken platter the second record's hint is '%s' and it is at %s" % [
+				_record_player.hint(), _record_player.hand_point()])
+	await _shot("d09c_second_record", true)
+	_record_player.key(_key_event(KEY_F))
+	await _gramophone_settle(problems, "turning the second record over")
+	if tt.side != 1 or tt.platter_side() != 1 or not tt.playing():
+		problems.append("turning the record in the hand over touched the playing one (hand side %d, platter side %d, playing %s)" % [
+				tt.side, tt.platter_side(), tt.playing()])
+	await _gramophone_click("sleeve:%d" % second)
+	if tt.in_hand >= 0 or not tt.tray.has(second):
+		problems.append("clicking its sleeve did not put the second record back (tray %s)" % [tt.tray])
+	await _gramophone_settle(problems, "putting the second record back")
 	# Lift the needle, swing the arm home, take the record off and put it back into its sleeve.
 	await _gramophone_click("cue")
 	await _seconds(0.5)
 	await _gramophone_drag(_record_player.screen_point_of("arm"), _record_player.screen_point_at_radius(0.30), 20)
 	await _gramophone_click("button")
+	probe.phase = "taking off the platter"
 	await _gramophone_click("platter")
 	if tt.in_hand != record_id:
 		problems.append("clicking the record with the arm home did not lift it (in hand %d, rest %s)" % [tt.in_hand, tt.at_rest()])
+	await _gramophone_settle(problems, "lifting the record")
+	probe.phase = "putting back into the sleeve"
 	await _gramophone_click("sleeve:%d" % record_id)
-	await _seconds(0.5)
 	if tt.in_hand >= 0 or not tt.tray.has(record_id):
 		problems.append("clicking the sleeve did not put the record back (tray %s)" % [tt.tray])
+	await _seconds(0.25)
+	await _gramophone_held_shot("d09d_going_back")
+	await _gramophone_settle(problems, "putting the record back")
 
 	# 6. The lid and the plug: a shut lid covers the deck; without power the platter does not turn.
+	probe.phase = "lid"
 	await _gramophone_click("lid")
-	await _seconds(0.7)
+	await _gramophone_settle(problems, "shutting the lid")
 	_record_player.move_pointer_to(_record_player.screen_point_of("spindle"))
 	await _frames(2)
 	if tt.lid_open or _record_player.hover != "lid":
@@ -3549,7 +3697,22 @@ func _play_devices() -> Dictionary:
 		if int(_record_player.sounds_played.get(sound, 0)) == 0:
 			problems.append("the gramophone did not play %s" % sound)
 	out["gramophone_sounds"] = _record_player.sounds_played
+	# Stepping away with a record in the hand: it goes back into its sleeve by itself.
+	probe.phase = "stepping away with a record in the hand"
+	await _gramophone_settle(problems, "the lid and the plug")
+	await _gramophone_pull_out(VinylRecords.ROCK, problems)
+	await _gramophone_settle(problems, "pulling the last record out")
 	_leave_station()
+	var went_back: bool = await _wait_for(func() -> bool: return tt.in_hand < 0 and _record_player.settled(), 6.0)
+	if not went_back or not tt.tray.has(VinylRecords.ROCK):
+		problems.append("a record left in the hand did not go back into its sleeve (in hand %d, tray %s)" % [tt.in_hand, tt.tray])
+	await _frames(3)
+	out["record_frames_checked"] = probe.frames_checked
+	out["record_clips"] = probe.report()
+	for clip: Dictionary in probe.report():
+		problems.append("%s cuts %.1f mm into %s while %s (%d frames, at %s in the turntable's frame)" % [
+				clip["what"], float(clip["depth_mm"]), clip["with"], clip["phase"], int(clip["frames"]), clip["at"]])
+	probe.queue_free()
 	await _seconds(0.6)
 	if _station != null or _player.is_focused():
 		problems.append("Esc did not step back from the gramophone")

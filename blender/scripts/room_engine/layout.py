@@ -21,6 +21,8 @@ WOOD_TILE = 1.0             # metres covered by the furniture grain texture
 WALLPAPER_TILE = 1.0        # metres covered by one wallpaper tile
 FABRIC_TILE = 0.25          # metres covered by one fabric weave tile
 WAINSCOT_Z = 1.0            # wood panelling up to here, wallpaper above
+SKIRTING = (0.09, 0.018)    # the skirting board along the floor: height, depth off the wall
+RAIL = (0.055, 0.03)        # the rail on top of the panelling, its middle at WAINSCOT_Z: height, depth off the wall
 BEAM_Y = (-2.4, 0.0, 2.4)
 BEAM_SIZE = (0.16, 0.20)    # width (Y), height (Z)
 POST = 0.12
@@ -160,16 +162,18 @@ FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
 
 # --- Chest of drawers with the gramophone (west wall, under the posters) -------------------------
 # The chest's frame is `wall_matrix("west", center_y)`: x along the wall (towards north), -y into the room,
-# z up from the floor, the wall at y = 0. The chest stands `wall_gap` off the wall (the cables run there).
+# z up from the floor, the wall at y = 0. The chest stands `wall_gap` off the wall: the turntable's cord runs down
+# there, between the chest's back and the skirting (1.8 cm deep), so the gap is wider than the two together.
 # Drawer fronts from the top (bottom z, top z); each drawer slides `drawer_travel` out.
-KOMODA = {"center_y": -1.15, "width": 1.20, "depth": 0.46, "height": 0.80, "legs": 0.08, "wall_gap": 0.025,
+KOMODA = {"center_y": -1.15, "width": 1.20, "depth": 0.46, "height": 0.80, "legs": 0.08, "wall_gap": 0.04,
           "drawer_travel": 0.30, "drawer_fronts": [(0.555, 0.770), (0.325, 0.540), (0.095, 0.310)],
           "drawer_box": (1.08, 0.38, 0.15)}                        # inner width, depth, side height of a drawer
 # The turntable stands on the chest. Its frame: the chest's axes, origin under the middle of its plinth at the
 # chest's top (`at` is that point in the chest's frame). Feet, then the plinth (w, d, h). Positions of the parts
 # are in this frame; the tonearm's angle is measured in its XY plane from +x, `arm_rest_deg` on its rest.
-# `arm_height`: the arm's axis above the plinth top. The lid is hinged on the plinth's back edge.
-TURNTABLE = {"at": (0.10, -0.27), "plinth": (0.46, 0.36, 0.085), "feet": 0.012,
+# `arm_height`: the arm's axis above the plinth top. The lid is hinged on the plinth's back edge; open, its top
+# edge swings 7.7 cm back towards the wall, so the plinth's back stands 10.5 cm off it (the wall's rail is 3 cm deep).
+TURNTABLE = {"at": (0.10, -0.285), "plinth": (0.46, 0.36, 0.085), "feet": 0.012,
              "platter_center": (-0.06, 0.005), "platter_radius": 0.150, "platter_thickness": 0.022, "mat": 0.003,
              "pivot": (0.165, 0.095), "arm_length": 0.232, "arm_rest_deg": -90.0, "arm_height": 0.046, "arm_lift": 0.007,
              "stylus_drop": 0.012, "deck": 0.002, "lid": (0.452, 0.352, 0.08), "lid_open_deg": 75.0,
@@ -181,9 +185,9 @@ GROOVES = {"music_in": 0.146, "music_out": 0.064, "lock": 0.054}
 # A crate for the sleeves and a speaker, on the chest's top (centres in the chest's frame). The sleeves stand in
 # the crate's slots from the front (low wall, towards the room) backwards, leaning back a little; the game puts them
 # there. `floor` is the top of the crate's bottom board.
-RECORD_TRAY = {"at": (-0.37, -0.25), "size": (0.34, 0.17, 0.11), "front": 0.055, "floor": 0.008,
+RECORD_TRAY = {"at": (-0.37, -0.265), "size": (0.34, 0.17, 0.11), "front": 0.055, "floor": 0.008,
                "first_slot": 0.035, "slot_gap": 0.042, "lean_deg": 7.0}
-SPEAKER = {"at": (0.47, -0.25), "size": (0.17, 0.23, 0.30)}
+SPEAKER = {"at": (0.47, -0.265), "size": (0.17, 0.23, 0.30)}
 
 # --- Sockets, plugs and the light switch ---------------------------------------------------------
 # A wall socket (wall, along, z). An interactive one holds the plug of the device `id`: the plug comes out and
@@ -196,6 +200,9 @@ SOCKETS: List[Dict[str, Any]] = [
     {"id": "pc", "wall": "west", "along": 0.42, "z": 0.24, "fixed": True},
     {"id": "arcade", "wall": "north", "along": 2.42, "z": 0.30, "fixed": True},
 ]
+# Where the cable leaves a plug, in the plug's (= its socket's) frame: 2.5 cm off the wall, 3.5 cm under the
+# socket's middle. The cable from the floor ends there, with the plug in its socket and with it lying on the floor.
+PLUG_CABLE = (0.0, -0.025, -0.035)
 # The double switch by the door, on the latch side: the left rocker is the pendant lamp, the right the fairy lights.
 LIGHT_SWITCH = {"wall": "south", "along": -1.27, "z": 1.12}
 # The floor lamp has a pull cord hanging from its shade.
@@ -325,6 +332,7 @@ def export_devices(devices: Dict[str, Any], exterior: Dict[str, Any], plinth_top
                     for d in devices["devices"]],
         "sockets": [{"id": s["id"], "plug": s["plug"], "riser": s["riser"], "riser_length": round(s["riser_length"], 4),
                      "center": to_godot(s["center"])} for s in devices["sockets"]],
+        "plug_cable": to_godot(PLUG_CABLE),
         "anchors": {name: matrix_to_godot(m) for name, m in devices["anchors"].items()},
         "komoda": {"size": [KOMODA["width"], KOMODA["height"], KOMODA["depth"]], "drawer_fronts": KOMODA["drawer_fronts"],
                    "drawer_box": list(KOMODA["drawer_box"]), "wall_gap": KOMODA["wall_gap"]},
@@ -336,7 +344,16 @@ def export_devices(devices: Dict[str, Any], exterior: Dict[str, Any], plinth_top
             "button": local(t["button"][0], t["button"][1], plinth_top), "speed": local(t["speed"][0], t["speed"][1], plinth_top),
             "cue": local(t["cue"][0], t["cue"][1], plinth_top), "record": RECORD, "grooves": GROOVES,
             "tray": {"size": list(RECORD_TRAY["size"]), "floor": RECORD_TRAY["floor"], "first_slot": RECORD_TRAY["first_slot"],
-                     "slot_gap": RECORD_TRAY["slot_gap"], "lean_deg": RECORD_TRAY["lean_deg"]},
+                     "slot_gap": RECORD_TRAY["slot_gap"], "lean_deg": RECORD_TRAY["lean_deg"], "front": RECORD_TRAY["front"]},
+            # What stands round the turntable, in its frame (the record is carried past these): the speaker's box
+            # (centre, size x, up, depth), the wall behind (its z) and the panelling's rail on it (how far it
+            # stands off the wall, its lower and upper edge above the chest's top).
+            "speaker_box": {"center": local(SPEAKER["at"][0] - t["at"][0], SPEAKER["at"][1] - t["at"][1], SPEAKER["size"][2] * 0.5),
+                            "size": [SPEAKER["size"][0], SPEAKER["size"][2], SPEAKER["size"][1]]},
+            "wall_z": round(t["at"][1], 4),
+            "rail": {"depth": RAIL[1], "bottom": round(WAINSCOT_Z - RAIL[0] * 0.5 - KOMODA["height"], 4),
+                     "top": round(WAINSCOT_Z + RAIL[0] * 0.5 - KOMODA["height"], 4)},
+            "lid_open_deg": t["lid_open_deg"],
         },
         "speaker": to_godot(_speaker_point()),
         "light_switch": {"center": to_godot(wall_point(LIGHT_SWITCH["wall"], LIGHT_SWITCH["along"], LIGHT_SWITCH["z"], 0.01)),

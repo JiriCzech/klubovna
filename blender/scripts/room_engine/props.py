@@ -272,38 +272,48 @@ def _drawer(kit: Kit, group: str, index: int, rng: random.Random) -> None:
     floor = DRAWER_FLOOR
     if index == 0:
         # Odds and ends: candles, matches, a torch with batteries, a ball of string, a deck of cards, a notebook and a pencil.
-        for i in range(2):
-            kit.paint(group, mk.cylinder(0.011, 0.20, 10), place((-0.38, 0.10 + 0.024 * i, floor + 0.011), rot_y_deg=90.0, rot_z_deg=4.0 * i), (0.93, 0.90, 0.82))
+        for i in range(2):          # 3 cm apart: the second lies a little askew and still clears the first
+            kit.paint(group, mk.cylinder(0.011, 0.20, 10), place((-0.38, 0.10 + 0.030 * i, floor + 0.011), rot_y_deg=90.0, rot_z_deg=3.0 * i), (0.93, 0.90, 0.82))
         kit.paint(group, mk.box(0.052, 0.036, 0.016, 0.002), place((-0.20, 0.30, floor + 0.008), rot_z_deg=-14.0), (0.82, 0.22, 0.12))
         kit.paint(group, mk.box(0.040, 0.030, 0.0165, 0.001), place((-0.20, 0.30, floor + 0.0085), rot_z_deg=-14.0), (0.94, 0.80, 0.30))
         kit.paint(group, mk.cylinder(0.017, 0.15, 12, 0.003), place((-0.02, 0.14, floor + 0.017), rot_y_deg=90.0, rot_z_deg=22.0), (0.70, 0.12, 0.10), "M_Gloss")
         kit.paint(group, mk.cylinder(0.023, 0.04, 14, 0.004), place((0.05, 0.17, floor + 0.023), rot_y_deg=90.0, rot_z_deg=22.0), (0.20, 0.20, 0.22), "M_Gloss")
         for i in range(4):
             kit.paint(group, mk.cylinder(0.0072, 0.05, 10), place((0.02 + 0.016 * i, 0.30, floor + 0.0072), rot_x_deg=90.0, rot_z_deg=8.0), (0.15, 0.15, 0.16), "M_Gloss")
-        kit.paint(group, _sphere(0.036, 5, 9), place((0.20, 0.25, floor + 0.034)), (0.80, 0.70, 0.52))
-        kit.paint(group, mk.box(0.066, 0.092, 0.021, 0.003), place((0.33, 0.12, floor + 0.0105), rot_z_deg=9.0), (0.16, 0.30, 0.56))
+        kit.paint(group, _sphere(0.036, 5, 9), place((0.20, 0.25, floor + 0.036)), (0.80, 0.70, 0.52))
+        # The deck of cards lies clear of the notebook; the pencil lies on the notebook, no longer than it.
+        kit.paint(group, mk.box(0.066, 0.092, 0.021, 0.003), place((0.29, 0.10, floor + 0.0105), rot_z_deg=9.0), (0.16, 0.30, 0.56))
         kit.paint(group, mk.box(0.15, 0.21, 0.012, 0.002), place((0.43, 0.25, floor + 0.006), rot_z_deg=-6.0), (0.22, 0.42, 0.30))
-        kit.paint(group, mk.cylinder(0.004, 0.17, 6), place((0.43, 0.25, floor + 0.016), rot_y_deg=90.0, rot_z_deg=-50.0), (0.92, 0.72, 0.18))
+        kit.paint(group, mk.cylinder(0.004, 0.15, 6), place((0.43, 0.25, floor + 0.0162), rot_y_deg=90.0, rot_z_deg=-50.0), (0.92, 0.72, 0.18))
     elif index == 1:
         # Winter things: a folded striped scarf, a knitted hat with a pompom and a pair of mittens.
         for i in range(4):
             kit.add(group, mk.box(0.30, 0.22, 0.016, 0.006), place((-0.30, 0.20, floor + 0.008 + 0.016 * i), rot_z_deg=3.0), "M_Fabric", WOOL[i % 2])
+        # The hat lies on its side, pressed flat as an empty knitted hat is (9.5 cm of radius would reach through
+        # the drawer's bottom): its top points along +x, the pompom at the tip.
         hat = mk.lathe([(0.0, 0.10), (0.04, 0.095), (0.075, 0.07), (0.092, 0.03), (0.095, 0.0), (0.095, -0.025)], 14)
         mk.uv_grain(hat, L.FABRIC_TILE, 2, (rng.random(), rng.random()))
-        kit.add(group, hat, place((0.08, 0.20, floor + 0.025), rot_y_deg=78.0), "M_Fabric", L.MUSTARD)
-        kit.add(group, _sphere(0.032, 4, 8), place((0.18, 0.20, floor + 0.05)), "M_Fabric", L.CREAM)
-        for i in range(2):
-            kit.add(group, mk.box(0.11, 0.16, 0.03, 0.012), place((0.33 + 0.10 * i, 0.18 + 0.03 * i, floor + 0.015 + 0.022 * i), rot_z_deg=-18.0 + 25.0 * i),
+        bmesh.ops.rotate(hat, verts=hat.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(90.0), 3, "Y"))
+        flat = 0.30
+        bmesh.ops.scale(hat, vec=(1.0, 1.0, flat), verts=hat.verts)
+        kit.add(group, hat, place((0.08, 0.20, floor + 0.095 * flat + 0.0005)), "M_Fabric", L.MUSTARD)
+        kit.add(group, _sphere(0.030, 4, 8), place((0.20, 0.20, floor + 0.030)), "M_Fabric", L.CREAM)
+        for i in range(2):          # the second mitten lies across the first, not in it
+            kit.add(group, mk.box(0.11, 0.16, 0.03, 0.012), place((0.33 + 0.10 * i, 0.18 + 0.03 * i, floor + 0.015 + 0.0302 * i), rot_z_deg=-18.0 + 25.0 * i),
                     "M_Fabric", L.PETROL)
     else:
         # The bottom drawer: an old photo album, a coiled extension cord and a few magazines. The dusty record lies on
         # the right (the game puts it there).
         kit.paint(group, mk.box(0.30, 0.24, 0.045, 0.004), place((-0.33, 0.20, floor + 0.0225), rot_z_deg=-4.0), (0.40, 0.10, 0.09))
         kit.paint(group, mk.box(0.12, 0.05, 0.002, 0.0005), place((-0.33, 0.14, floor + 0.046), rot_z_deg=-4.0), (0.80, 0.64, 0.28), "M_Gloss")
-        coil = [(0.07 * math.cos(2.0 * math.pi * k / 18.0) + 0.004 * k, 0.07 * math.sin(2.0 * math.pi * k / 18.0), 0.006 + 0.0011 * k) for k in range(37)]
-        kit.paint(group, mk.tube(coil, 0.005, 6), place((-0.06, 0.26, floor)), CABLE_WHITE)
         for i, color in enumerate(((0.75, 0.30, 0.25), (0.25, 0.45, 0.62), (0.85, 0.78, 0.40))):
             kit.paint(group, mk.box(0.21, 0.28, 0.006, 0.001), place((-0.04 + 0.01 * i, 0.20, floor + 0.003 + 0.006 * i), rot_z_deg=10.0 - 9.0 * i), color)
+        # The cord lies on top of the magazines (1.8 cm high), wound flat: each turn 1.1 cm outside the last, so
+        # the cord (1 cm thick) touches neither itself nor the paper under it.
+        turns, steps = 2.6, 16
+        coil = [((0.040 + 0.011 * k / steps) * math.cos(2.0 * math.pi * k / steps), (0.040 + 0.011 * k / steps) * math.sin(2.0 * math.pi * k / steps), 0.0)
+                for k in range(int(turns * steps) + 1)]
+        kit.paint(group, mk.tube(coil, 0.005, 6), place((-0.02, 0.20, floor + 0.018 + 0.0055), rot_z_deg=-8.0), CABLE_WHITE)
 
 
 def _platter(kit: Kit, group: str) -> None:
@@ -324,7 +334,8 @@ def _platter(kit: Kit, group: str) -> None:
         for loop_index in poly.loop_indices:
             data[loop_index].color = color
     kit.paint(group, mk.cylinder(r - 0.004, mat, 72), place((0.0, 0.0, h + mat * 0.5)), (0.045, 0.045, 0.05), "M_Paint")
-    kit.paint(group, mk.cylinder(0.012, 0.003, 16), place((0.0, 0.0, h + mat + 0.0015)), ALUMINIUM, "M_Gloss")
+    # The spindle's hub lies in the mat, half a millimetre proud of it: a record covers it (its hole fits the spindle).
+    kit.paint(group, mk.cylinder(0.012, 0.0008, 16), place((0.0, 0.0, h + mat + 0.0001)), ALUMINIUM, "M_Gloss")
     kit.paint(group, mk.cylinder(0.0036, 0.017, 10, 0.0012), place((0.0, 0.0, h + mat + 0.0085)), ALUMINIUM, "M_Gloss")
 
 
@@ -406,7 +417,8 @@ def build_devices(kit: Kit) -> Dict[str, Any]:
         devices.append({"id": name, "mesh": "Room_Prop_Rocker", "states": {"on": at @ place((0.0, 0.0, 0.0), rot_x_deg=-7.0),
                                                                             "off": at @ place((0.0, 0.0, 0.0), rot_x_deg=7.0)}})
     # Plugs of the interactive sockets: in the socket, or lying on the floor under it. The riser is the cable from
-    # the floor up to the plug, a vertical tube 1 m long that the game scales to the plug's height.
+    # the floor to the plug, a tube 1 m long that the game stretches from the floor point to where the cable
+    # leaves the plug (`layout.PLUG_CABLE`), wherever the plug is.
     kit.paint("Prop_Plug", plug_mesh(), IDENTITY, PLASTIC_WHITE)
     kit.paint("Prop_PlugRiser", mk.tube([(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)], 0.0032, 6), IDENTITY, CABLE_WHITE)
     sockets: List[Dict[str, Any]] = []
@@ -418,8 +430,9 @@ def build_devices(kit: Kit) -> Dict[str, Any]:
         devices.append({"id": "plug_" + sid, "mesh": "Room_Prop_Plug", "states": {"in": socket_frame(socket), "out": lying}})
         floor = socket_floor_point(socket)
         devices.append({"id": "riser_" + sid, "mesh": "Room_Prop_PlugRiser", "states": {"rest": Matrix.Translation(floor)}})
-        sockets.append({"id": sid, "plug": "plug_" + sid, "riser": "riser_" + sid, "riser_length": socket["z"] - 0.035 - floor.z,
-                        "center": (socket_frame(socket) @ Vector((0.0, -0.02, 0.0)))[:]})
+        sockets.append({"id": sid, "plug": "plug_" + sid, "riser": "riser_" + sid, "riser_length": socket["z"] + L.PLUG_CABLE[2] - floor.z,
+                        "riser_radius": 0.0032, "floor": floor[:], "cable_in": (socket_frame(socket) @ Vector(L.PLUG_CABLE))[:],
+                        "cable_out": (lying @ Vector(L.PLUG_CABLE))[:], "center": (socket_frame(socket) @ Vector((0.0, -0.02, 0.0)))[:]})
     # The floor lamp's pull cord, hanging from inside the shade's rim on the side towards the room.
     lamp, cord = L.FLOOR_LAMP, L.PULL_CORD
     kit.paint("Prop_PullCord", mk.tube([(0.0, 0.0, 0.0), (0.0, 0.0, -cord["length"])], 0.0012, 5), IDENTITY, (0.85, 0.80, 0.66))

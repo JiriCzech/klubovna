@@ -24,6 +24,7 @@ func _init() -> void:
 	_test_side_plays_to_the_end()
 	_test_frames_do_not_matter()
 	_test_flip()
+	_test_second_record_in_the_hand()
 	_test_moving_the_arm_lifts_the_needle()
 	_test_lid_shut()
 	_test_room_controls()
@@ -222,6 +223,31 @@ func _test_flip() -> void:
 	_check(deck.playing() and deck.track_time() > 12.5, "side B does not play (%.2f s)" % deck.track_time())
 	_run(deck, 1.5)
 	_check(not deck.playing(), "side B (14 s) does not end at its own length (still %s at %.2f s)" % [deck.zone(), deck.track_time()])
+
+
+## A second record out of the crate while one plays on the platter: each keeps its own side.
+func _test_second_record_in_the_hand() -> void:
+	var deck: TurntableState = _deck()
+	deck.set_lengths(1, 30.0, 25.0)
+	deck.add_record(1)
+	deck.take_out(0)
+	deck.flip()
+	deck.place_on_platter()
+	_check(deck.platter_side() == 1, "the record laid on with side B up lies with side %d up" % deck.platter_side())
+	deck.toggle_motor()
+	_run(deck, TurntableState.SPIN_UP_SEC + 0.1)
+	deck.move_arm(deck.music_in - 0.0001)
+	deck.toggle_cue()
+	_run(deck, TurntableState.CUE_DOWN_SEC + 0.1 + 13.0)
+	_check(deck.take_out(1) and deck.side == 0, "the second record did not come out with side A up")
+	_check(deck.platter_side() == 1, "taking a second record out turned the playing record over")
+	_check(deck.playing() and deck.track_time() > 12.5, "taking a second record out moved the music (%.2f s)" % deck.track_time())
+	_run(deck, 1.5)
+	_check(not deck.playing(), "with a second record in the hand side B (14 s) played on as side A")
+	_check(deck.flip() and deck.side == 1 and deck.platter_side() == 1, "the record in the hand did not turn over on its own")
+	deck.flip()
+	_check(deck.side == 0 and deck.platter_side() == 1, "turning the record in the hand back turned the one on the platter")
+	_check(deck.put_back() and deck.side == 1, "with the hand empty again the side is not the platter record's")
 
 
 func _test_moving_the_arm_lifts_the_needle() -> void:

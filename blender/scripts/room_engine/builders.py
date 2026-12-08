@@ -124,7 +124,7 @@ def build_shell(kit: Kit) -> None:
         for sy in (-1.0, 1.0):
             kit.wood("Shell", (p, p, h), place((sx * (hx - p * 0.5), sy * (hy - p * 0.5), h * 0.5)), color=L.WOOD_TINT_BEAM, bevel=0.01)
     casing = door["width"] * 0.5 + 0.095        # outer edge of the door casing, from the door's centre
-    for z, height, depth in ((0.045, 0.09, 0.018), (L.WAINSCOT_Z, 0.055, 0.03), (h - 0.035, 0.07, 0.018)):
+    for z, height, depth in ((L.SKIRTING[0] * 0.5, L.SKIRTING[0], L.SKIRTING[1]), (L.WAINSCOT_Z, L.RAIL[0], L.RAIL[1]), (h - 0.035, 0.07, 0.018)):
         for sy in (-1.0, 1.0):
             if sy < 0.0 and z < door["height"]:
                 # South wall: the skirting and the rail stop at the door casing.
@@ -696,14 +696,14 @@ def _keyboard(kit: Kit, matrix: Matrix) -> None:
         kit.paint("Detail", mk.box(0.075, 0.018, 0.008, 0.002), matrix @ place((0.165, y, z)), keys, "M_Gloss")
 
 
-def _mouse(kit: Kit, matrix: Matrix) -> None:
-    """A mouse on its pad at the local origin, the cable towards +Y (the wall)."""
+def _mouse(kit: Kit, matrix: Matrix) -> List[Vector]:
+    """A mouse on its pad at the local origin, its nose towards +Y (the wall). Returns the first points of its
+    cable (world): out of the nose and off the pad; `build_desk` leads it on to the tower."""
     kit.paint("Detail", mk.box(0.22, 0.19, 0.004, 0.002), matrix @ place((0.0, 0.0, 0.002)), (0.14, 0.20, 0.36))
     body = mk.box(0.058, 0.10, 0.03, 0.013, 3)
     kit.paint("Detail", body, matrix @ place((0.01, -0.01, 0.004 + 0.015), rot_z_deg=-6.0), PC_BEIGE, "M_Gloss")
     kit.paint("Detail", mk.box(0.002, 0.042, 0.002, 0.0), matrix @ place((0.006, 0.018, 0.034), rot_z_deg=-6.0), (0.35, 0.33, 0.30))
-    cable = [(0.015, 0.04, 0.012), (0.02, 0.10, 0.006), (0.0, 0.20, 0.005), (-0.08, 0.30, 0.005), (-0.10, 0.44, 0.004)]
-    kit.paint("Detail", mk.tube(cable, 0.0025, 5), matrix, (0.70, 0.67, 0.60))
+    return [matrix @ Vector(p) for p in ((0.015, 0.04, 0.012), (0.02, 0.10, 0.0065), (0.03, 0.20, 0.0045))]
 
 
 def _tower(kit: Kit, matrix: Matrix) -> Dict[str, Any]:
@@ -786,18 +786,29 @@ def build_desk(kit: Kit) -> Dict[str, Any]:
     top = base @ place((0.0, 0.0, top_z))
     pc = _pc_monitor(kit, top @ place((dsk["monitor"][0], dsk["monitor"][1], 0.0)))
     _keyboard(kit, top @ place((dsk["keyboard"][0], dsk["keyboard"][1], 0.0), rot_z_deg=1.5))
-    _mouse(kit, top @ place((dsk["mouse"][0], dsk["mouse"][1], 0.0), rot_z_deg=-4.0))
+    mouse_lead = _mouse(kit, top @ place((dsk["mouse"][0], dsk["mouse"][1], 0.0), rot_z_deg=-4.0))
     tx, ty = dsk["tower"]
     pc.update(_tower(kit, base @ place((tx, ty, 0.0))))
-    # Cables run down behind the desk (in the gap between its top and the wall) to the tower's back.
+    # Cables: each leaves the tower's back, goes to the wall and up behind the desk (in the 2 cm gap between its
+    # top and the wall, `gap_y`). The monitor's goes into the back of its housing. The keyboard's comes over the
+    # desk's back edge and round the left of the monitor's foot (26 cm wide) to the keyboard's back. The mouse's
+    # comes over the edge right of the monitor. On the desk a cable's middle lies `lie` above the top.
     tower_back = ty + dsk["tower_size"][1] * 0.5
-    cables = (
-        [(tx, tower_back + 0.01, 0.36), (tx - 0.05, -0.012, 0.32), (0.22, -0.012, 0.55), (0.06, -0.012, top_z + 0.06), (0.03, -0.07, top_z + 0.17)],
-        [(tx + 0.02, tower_back + 0.01, 0.30), (tx - 0.02, -0.01, 0.26), (-0.08, -0.01, 0.50), (-0.10, -0.01, top_z + 0.004),
-         (-0.06, -0.20, top_z + 0.004), (-0.02, -0.44, top_z + 0.008)],
-    )
-    for points in cables:
-        kit.paint("Detail", mk.tube(points, 0.0032, 5), base, (0.16, 0.16, 0.17))
+    gap_y, lie = -0.0105, top_z + 0.0045
+    kx = dsk["keyboard"][0] - 0.12
+    key_back = dsk["keyboard"][1] + 0.08
+    dark = (0.16, 0.16, 0.17)
+    kit.cable("monitor cable", [(tx, tower_back - 0.012, 0.36), (tx, tower_back + 0.04, 0.35), (tx - 0.05, gap_y, 0.32), (0.22, gap_y, 0.55),
+                                (0.06, gap_y, top_z + 0.06), (0.03, -0.07, top_z + 0.17)], 0.0032, base, dark, bend=0.02, buried=(0.02, 0.03))
+    kit.cable("keyboard cable", [(tx + 0.02, tower_back - 0.012, 0.30), (tx + 0.02, tower_back + 0.04, 0.29), (tx - 0.02, gap_y, 0.26),
+                                 (-0.12, gap_y, 0.50), (-0.17, gap_y, lie - 0.06), (-0.17, gap_y, lie), (-0.17, -0.30, lie),
+                                 (kx, key_back + 0.04, lie), (kx, key_back - 0.03, top_z + 0.012)],
+              0.0032, base, dark, bend=0.012, buried=(0.02, 0.036))
+    to_desk = base.inverted()
+    mouse = [tuple(to_desk @ p) for p in mouse_lead] + [
+        (0.47, -0.12, lie), (0.52, -0.05, lie), (0.52, gap_y, lie), (0.52, gap_y, 0.46), (tx + 0.05, -0.06, 0.40),
+        (tx + 0.05, tower_back - 0.012, 0.40)]
+    kit.cable("mouse cable", mouse, 0.0025, base, (0.70, 0.67, 0.60), bend=0.012, buried=(0.03, 0.02))
 
     # Wall shelf above the desk.
     shelf = wall_matrix("west", dsk["center_y"], 1.50)
@@ -1179,8 +1190,13 @@ def build_neon(kit: Kit) -> List[Dict[str, Any]]:
     r = L.NEON_TUBE_RADIUS
     for sign in L.NEON_SIGNS:
         matrix = wall_matrix(sign["wall"], sign["along"], sign["z"], 0.045)
+        feed = matrix.translation.copy()
         if sign["kind"] == "text":
             bm = _text_outline_bm(sign["text"], sign["height"], r)
+            # Where the sign's cable goes in: the middle of the tube at the bottom left corner of the first letter.
+            left = min(v.co.x for v in bm.verts)
+            low = min(v.co.z for v in bm.verts if v.co.x < left + 3.0 * r)
+            feed = matrix @ Vector((left + r, 0.0, low + r))
             kit.add("Emissive", bm, matrix, "M_EmitNeon", sign["color"])
         elif sign["kind"] == "line":
             half = sign["width"] * 0.5
@@ -1189,7 +1205,8 @@ def build_neon(kit: Kit) -> List[Dict[str, Any]]:
             for outline in _shape_points(sign["kind"], sign["height"]):
                 kit.add("Emissive", mk.tube([(x, 0.0, z) for x, z in outline], r, 6, closed=True), matrix, "M_EmitNeon", sign["color"])
         info.append({"id": sign["id"], "position": L.wall_point(sign["wall"], sign["along"], sign["z"], 0.30),
-                     "facing": L.wall_normal(sign["wall"]), "color": sign["color"], "fill_energy": sign["fill_energy"]})
+                     "facing": L.wall_normal(sign["wall"]), "color": sign["color"], "fill_energy": sign["fill_energy"],
+                     "feed": tuple(feed)})
     return info
 
 
@@ -1312,15 +1329,18 @@ def build_komoda(kit: Kit) -> None:
     _board(kit, rng, (w + 0.02, d + 0.012, 0.025), frame @ place((0.0, y_mid - 0.006, h - 0.0125)), KOMODA_TINT, 0.005, group="Furniture")
     for sx in (-1.0, 1.0):
         _board(kit, rng, (t, d, body_h), frame @ place((sx * (w - t) * 0.5, y_mid, legs + body_h * 0.5)), KOMODA_TINT, 0.003, group="Furniture")
-    _board(kit, rng, (inner_w, d, t), frame @ place((0.0, y_mid, legs + t * 0.5)), KOMODA_TINT, 0.002, group="Furniture")
+    # The drawer fronts (2 cm thick) close flush with the sides: the bottom board stops behind the lowest one.
+    front_t = 0.022
+    _board(kit, rng, (inner_w, d - front_t, t), frame @ place((0.0, y_mid + front_t * 0.5, legs + t * 0.5)), KOMODA_TINT, 0.002, group="Furniture")
     _board(kit, rng, (inner_w, 0.012, body_h), frame @ place((0.0, -gap - 0.006, legs + body_h * 0.5)), shade(KOMODA_TINT, 0.8), 0.002,
            group="Furniture")
     fronts = k["drawer_fronts"]
-    # Shelves between the drawers (each drawer runs on the one under it) and the rails that show between the fronts.
+    # Shelves between the drawers (each drawer runs on the one under it) and the rails that show between the fronts:
+    # a rail fills the gap between two fronts with 1 mm of air on each side, 2 mm behind their faces.
     for upper, lower in zip(fronts, fronts[1:]):
         z = (lower[1] + upper[0]) * 0.5
         _board(kit, rng, (inner_w, d - 0.02, 0.012), frame @ place((0.0, y_mid + 0.01, z)), shade(KOMODA_TINT, 0.9), 0.002, group="Furniture")
-        _board(kit, rng, (inner_w, 0.02, upper[0] - lower[1] + 0.004), frame @ place((0.0, -gap - d + 0.01, z)), KOMODA_TINT, 0.002,
+        _board(kit, rng, (inner_w, 0.018, upper[0] - lower[1] - 0.002), frame @ place((0.0, -gap - d + 0.011, z)), KOMODA_TINT, 0.002,
                group="Furniture")
     for sx in (-1.0, 1.0):
         for y in (-gap - 0.05, -gap - d + 0.05):
@@ -1381,23 +1401,29 @@ def build_turntable_base(kit: Kit) -> None:
     cloth = mk.box(sw - 0.024, 0.004, sh - 0.03, 0.001)
     mk.uv_grain(cloth, 0.12, 0, (rng.random(), rng.random()))       # own random numbers: the props after it keep theirs
     kit.add("Furniture", cloth, spf @ place((0.0, -sd * 0.5 - 0.001, sh * 0.5 + 0.004)), "M_Fabric", (0.10, 0.09, 0.085))
-    # Cables: the turntable's power cord goes down behind the chest to the floor and on to the socket's riser;
-    # the speaker cable runs along the chest's top behind the turntable.
+    # Cables (chest's frame: the wall at y = 0, the chest's back at -wall_gap). The turntable's power cord leaves the
+    # plinth's back, lies on the chest's top, goes over its back edge and down behind the chest, then along the
+    # floor in front of the skirting to the socket's riser. The speaker cable runs along the top behind the
+    # turntable and into the speaker's back. A cable's middle lies `lie` off the surface it runs on.
     kf = komoda_frame()
     tx, ty = t["at"]
+    top_z, gap, lie = L.KOMODA["height"], L.KOMODA["wall_gap"], 0.004
     socket = next(s for s in L.SOCKETS if s["id"] == "gramophone")
     floor = kf.inverted() @ socket_floor_point(socket)
     back = ty + pd * 0.5
-    power = [(tx - 0.12, back - 0.01, L.KOMODA["height"] + 0.05), (tx - 0.12, back + 0.03, L.KOMODA["height"] + 0.006),
-             (tx - 0.12, -0.012, L.KOMODA["height"] - 0.02), (tx - 0.12, -0.012, 0.03), (tx - 0.04, -0.012, 0.006),
-             (L.KOMODA["width"] * 0.5 + 0.02, -0.014, 0.004), (floor.x, floor.y, floor.z)]
-    kit.paint("Detail", mk.tube(power, 0.0028, 5), kf, CABLE_DARK, "M_Paint")
-    speaker = [(tx + 0.15, back - 0.01, L.KOMODA["height"] + 0.04), (tx + 0.15, back + 0.025, L.KOMODA["height"] + 0.0035),
-               (sp["at"][0] - 0.02, back + 0.025, L.KOMODA["height"] + 0.0035), (sp["at"][0] - 0.02, sp["at"][1] + sd * 0.5 + 0.004, L.KOMODA["height"] + 0.05)]
-    kit.paint("Detail", mk.tube(speaker, 0.0022, 5), kf, CABLE_DARK, "M_Paint")
+    px_ = tx - 0.12
+    power = [(px_, back - 0.012, top_z + 0.045), (px_, back + 0.016, top_z + 0.045), (px_, back + 0.036, top_z + lie),
+             (px_, -gap + lie, top_z + lie), (px_, -gap + lie, lie), (L.KOMODA["width"] * 0.5 + 0.03, -gap + 0.008, lie),
+             (floor.x, floor.y, floor.z)]
+    kit.cable("gramophone power cord", power, 0.0028, kf, CABLE_DARK, sides=6, bend=0.008, buried=(0.02, 0.0))
+    sx_, sp_back = sp["at"][0] - 0.02, sp["at"][1] + sd * 0.5
+    speaker = [(tx + 0.15, back - 0.012, top_z + 0.04), (tx + 0.15, back + 0.014, top_z + 0.04), (tx + 0.15, back + 0.03, top_z + 0.0035),
+               (sx_, back + 0.03, top_z + 0.0035), (sx_, sp_back + 0.04, top_z + 0.0035), (sx_, sp_back + 0.014, top_z + 0.05),
+               (sx_, sp_back - 0.012, top_z + 0.05)]
+    kit.cable("speaker cable", speaker, 0.0022, kf, CABLE_DARK, sides=6, bend=0.008, buried=(0.02, 0.02))
 
 
-def _socket_plate(kit: Kit, frame: Matrix, fixed_plug: bool, height: float) -> None:
+def _socket_plate(kit: Kit, frame: Matrix, fixed_plug: bool, height: float, name: str = "") -> None:
     """A white socket on the wall (its middle `height` above the floor); a fixed one has its plug in, with the
     cable down to the floor."""
     kit.paint("Detail", mk.box(0.080, 0.012, 0.080, 0.004), frame @ place((0.0, -0.006, 0.0)), PLASTIC_WHITE)
@@ -1406,12 +1432,13 @@ def _socket_plate(kit: Kit, frame: Matrix, fixed_plug: bool, height: float) -> N
         kit.paint("Detail", mk.cylinder(0.0028, 0.002, 8), frame @ place((sx * 0.0095, -0.0136, 0.0), rot_x_deg=90.0), (0.04, 0.04, 0.04))
     if fixed_plug:
         kit.paint("Detail", plug_mesh(), frame, PLASTIC_WHITE)
-        kit.paint("Detail", mk.tube([(0.0, -0.025, -0.035), (0.0, -0.025, 0.004 - height)], 0.0032, 6), frame, CABLE_WHITE)
+        kit.cable("%s plug cable" % name, [L.PLUG_CABLE, (L.PLUG_CABLE[0], L.PLUG_CABLE[1], 0.004 - height)], 0.0032, frame, CABLE_WHITE,
+                  buried=(0.015, 0.0))
 
 
 def plug_mesh() -> bmesh.types.BMesh:
     """A round wall plug in its socket's frame: the body sticks out of the wall towards -y, the cable leaves it
-    downwards (to (0, -0.025, -0.035))."""
+    downwards (at `layout.PLUG_CABLE`, the end of the grip)."""
     bm = mk.cylinder(0.0205, 0.030, 20, 0.004)
     bmesh.ops.rotate(bm, verts=bm.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(90.0), 3, "X"))
     bmesh.ops.translate(bm, verts=bm.verts, vec=(0.0, -0.027, 0.0))
@@ -1425,31 +1452,44 @@ def plug_mesh() -> bmesh.types.BMesh:
     return bm
 
 
-def build_sockets(kit: Kit) -> None:
+def build_sockets(kit: Kit, neon_feed: Sequence[float]) -> None:
     """Every socket's plate. The interactive plugs are props; the fixed ones (PC, arcade) are built here with
-    their cables. Cables of the interactive devices run from the device to the floor under the socket."""
+    their cables. Cables of the interactive devices run from the device to the floor under the socket; the neon
+    sign's starts at `neon_feed`, inside the sign's first letter.
+
+    A cable keeps clear of everything it passes (`audit.py` checks it): it lies `lie` off the floor, `hug` off a
+    wall, and steps out round the skirting and the panelling's rail (`layout.SKIRTING`, `layout.RAIL`)."""
     for socket in L.SOCKETS:
-        _socket_plate(kit, socket_frame(socket), socket.get("fixed", False), socket["z"])
+        _socket_plate(kit, socket_frame(socket), socket.get("fixed", False), socket["z"], socket["id"])
     floor = {s["id"]: socket_floor_point(s) for s in L.SOCKETS}
+    lie, hug = 0.004, 0.0045
     # Floor lamp: from the lamp's base along the floor to the riser under its socket.
     lamp = L.FLOOR_LAMP
     lx, ly = lamp["position"]
     end = floor["floor_lamp"]
     # The socket is south of the lamp (between it and the couch): the cable leaves the base towards the wall and south.
-    kit.paint("Detail", mk.tube([(lx + 0.13, ly - 0.05, 0.004), (lx + 0.24, ly - 0.10, 0.004), (end.x - 0.02, end.y + 0.03, 0.004), tuple(end)],
-                                0.0032, 5), IDENTITY, CABLE_WHITE)
-    # Neon: from behind the sign's left end along the wall, down beside the shelf, to the riser under its socket.
-    sign = L.NEON_SIGNS[0]
+    kit.cable("floor lamp cable", [(lx + 0.13, ly - 0.05, lie), (lx + 0.24, ly - 0.10, lie), (end.x - 0.02, end.y + 0.03, lie), tuple(end)],
+              0.0032, IDENTITY, CABLE_WHITE, bend=0.03, buried=(0.03, 0.0))
+    # Neon: out of the first letter's bottom corner back to the wall, along the wall to above its socket, down the
+    # wall (out round the rail and the skirting) and along the floor to the riser under the socket.
     end = floor["neon"]
-    wall_y = L.HALF_Y - 0.012
-    neon = [(-0.62, L.HALF_Y - 0.03, sign["z"] - 0.06), (-0.66, wall_y, sign["z"] - 0.10), (end.x - 0.06, wall_y, sign["z"] - 0.10),
-            (end.x - 0.06, wall_y, 0.03), (end.x - 0.04, wall_y - 0.006, 0.004), tuple(end)]
-    kit.paint("Detail", mk.tube(neon, 0.0032, 5), IDENTITY, CABLE_WHITE)
-    # Arcade: from the floor under its socket to the cabinet's side.
+    feed = Vector(neon_feed)
+    wall = L.HALF_Y - hug
+    over_rail, over_skirting = L.HALF_Y - L.RAIL[1] - hug, L.HALF_Y - L.SKIRTING[1] - 0.0055
+    rail_top, rail_bottom = L.WAINSCOT_Z + L.RAIL[0] * 0.5, L.WAINSCOT_Z - L.RAIL[0] * 0.5
+    down_x, run_z = end.x - 0.06, feed.z - 0.07
+    neon = [tuple(feed), (feed.x, wall, feed.z - 0.045), (feed.x, wall, run_z), (down_x, wall, run_z),
+            (down_x, wall, rail_top + 0.045), (down_x, over_rail, rail_top + 0.008), (down_x, over_rail, rail_bottom - 0.008),
+            (down_x, wall, rail_bottom - 0.045), (down_x, wall, 0.15), (down_x, over_skirting, 0.105), (down_x, over_skirting, lie),
+            tuple(end)]
+    kit.cable("neon cable", neon, 0.0032, IDENTITY, CABLE_WHITE, bend=0.012, buried=(0.016, 0.0))
+    # Arcade: from the floor under its socket along the skirting and in behind the cabinet, up into its back.
     end = floor["arcade"]
     arcade_left = L.ARCADE["center_x"] - L.ARCADE["width"] * 0.5
-    kit.paint("Detail", mk.tube([(end.x, L.HALF_Y - 0.025, 0.004), (arcade_left - 0.04, L.HALF_Y - 0.10, 0.004), (arcade_left + 0.03, L.HALF_Y - 0.16, 0.004)],
-                                0.0032, 5), IDENTITY, CABLE_WHITE)
+    behind, enter_x = L.HALF_Y - L.SKIRTING[1] - hug, arcade_left + 0.13         # the cabinet's back stands 3 cm off the wall
+    kit.cable("arcade cable", [(end.x, L.HALF_Y - 0.025, lie), (arcade_left + 0.02, behind, lie), (enter_x - 0.03, behind, lie),
+                               (enter_x, behind, 0.03), (enter_x, L.HALF_Y - 0.06, 0.03)],
+              0.0032, IDENTITY, CABLE_WHITE, bend=0.012, buried=(0.0, 0.033))
     # PC: a power strip on the floor under the desk, its own cable to the wall socket, two plugs with cables to the tower.
     desk = L.DESK
     strip_frame = wall_matrix("west", desk["center_y"] + 0.05, 0.0, 0.10)
@@ -1457,12 +1497,18 @@ def build_sockets(kit: Kit) -> None:
     kit.paint("Detail", mk.box(0.02, 0.006, 0.012, 0.002), strip_frame @ place((-0.13, -0.026, 0.02)), (0.85, 0.12, 0.08), "M_Gloss")
     for i, x in enumerate((-0.06, 0.03)):
         kit.paint("Detail", mk.cylinder(0.019, 0.026, 16, 0.004), strip_frame @ place((x, 0.0, 0.048)), (0.10, 0.10, 0.10))
-        # The strip's frame starts 5 cm further north than the desk's; the tower's back is 4 cm further into the room.
+        # The strip's frame starts 5 cm further north than the desk's; the tower's back is at y = -0.04 in it.
+        # Each cable rises out of its plug, comes down on the wall side of the strip, runs along the floor in a
+        # lane of its own to behind the tower and goes straight into the tower's back.
         tower_x = desk["tower"][0] - 0.05 - 0.02 + 0.04 * i
-        kit.paint("Detail", mk.tube([(x, 0.0, 0.061), (x, 0.0, 0.08), (x + 0.05, -0.02, 0.04), (tower_x - 0.05, -0.03, 0.006), (tower_x, -0.04, 0.006),
-                                     (tower_x, -0.05, 0.05)], 0.003, 5), strip_frame, CABLE_DARK)
+        lane = 0.058 - 0.014 * i
+        kit.cable("power strip to tower %d" % i,
+                  [(x, 0.0, 0.058), (x, 0.0, 0.088), (x + 0.02, 0.032, 0.072), (x + 0.045, lane, 0.0045), (tower_x - 0.03, lane, 0.0045),
+                   (tower_x, lane - 0.02, 0.0045), (tower_x, -0.008, 0.05), (tower_x, -0.06, 0.05)],
+                  0.003, strip_frame, CABLE_DARK, bend=0.012, buried=(0.02, 0.026))
     wall_end = strip_frame.inverted() @ floor["pc"]
-    kit.paint("Detail", mk.tube([(-0.15, 0.0, 0.012), (-0.25, 0.01, 0.004), (wall_end.x, wall_end.y, 0.004)], 0.0032, 5), strip_frame, CABLE_WHITE)
+    kit.cable("power strip cable", [(-0.14, 0.0, 0.012), (-0.25, 0.01, lie), (wall_end.x, wall_end.y, lie)], 0.0032, strip_frame, CABLE_WHITE,
+              bend=0.02, buried=(0.02, 0.0))
 
 
 def build_switch_plate(kit: Kit) -> None:
@@ -1494,6 +1540,6 @@ def build_all(kit: Kit) -> Dict[str, Any]:
     build_plant(kit)
     build_komoda(kit)
     build_turntable_base(kit)
-    build_sockets(kit)
+    build_sockets(kit, neon[0]["feed"])
     build_switch_plate(kit)
     return {"pc": pc, "arcade": arcade, "neon": neon, "bulbs": bulbs}

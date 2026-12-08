@@ -22,7 +22,7 @@ if _THIS_DIR not in sys.path:
 
 import bpy  # noqa: E402
 
-from room_engine import bake, builders, exterior, layout, meshkit, props, texgen  # noqa: E402
+from room_engine import audit, bake, builders, exterior, layout, meshkit, props, texgen  # noqa: E402
 
 WOOD_TEXTURES: Dict[str, texgen.WoodSpec] = {
     "wall": texgen.WoodSpec(size=2048, seed=11, planks=16, joints_per_plank=(0, 1), light=(0.345, 0.225, 0.15), dark=(0.195, 0.115, 0.078)),
@@ -41,7 +41,7 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--lightmap", type=int, default=1024)
     ap.add_argument("--samples", type=int, default=96)
-    ap.add_argument("--skip", default="", help="Comma separated: textures, bake")
+    ap.add_argument("--skip", default="", help="Comma separated: textures, bake, audit")
     ap.add_argument("--blend", default="")
     ap.add_argument("--report", default="")
     ap.add_argument("--seed", type=int, default=7)
@@ -84,6 +84,16 @@ def main() -> None:
     info = builders.build_all(kit)
     loose = props.build_props(kit)
     devices = props.build_devices(kit)
+    # Clip check, while every piece is still an object of its own: no cable, plug or drawer may run through
+    # another piece. A room with a clip is not built (`audit_room.py` runs the same check alone, in seconds).
+    clips = audit.room_clips(kit, devices)
+    report["cables"] = len(kit.cables)
+    report["clips"] = clips
+    if clips and "audit" not in skip:
+        for clip in clips:
+            print("CLIP %s -> %s: %.1f mm deep over %.3f m, at %s" % (clip["what"], clip["into"], clip["depth_mm"], clip["length_m"], clip["at"]))
+        print("ROOM_BUILD_FAIL %d clips; nothing was written" % len(clips))
+        sys.exit(1)
     outside = exterior.build_exterior(kit)
     groups = kit.join()
     # The world outside is drawn unlit: its light goes into the vertex colours (glows and light pools keep theirs).
@@ -97,8 +107,14 @@ def main() -> None:
         obj.data.calc_loop_triangles()
         report["triangles"][name] = len(obj.data.loop_triangles)
 
-    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.14, groups["Furniture"].name: 0.7})
+    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.14, groups["Furniture"].name: 0.7},
+                          strip_width=4.0 / args.lightmap)
+    # The cables' strip layout was for the lightmap unwrap only: the lightmap has to stay the second UV channel.
+    for obj in groups.values():
+        if meshkit.STRIP_UV in obj.data.uv_layers:
+            obj.data.uv_layers.remove(obj.data.uv_layers[meshkit.STRIP_UV])
     report["lightmap_uv"] = bake.lightmap_coverage(lit)
+    report["uv_layers"] = {name: [layer.name for layer in obj.data.uv_layers] for name, obj in groups.items() if name in ("Shell", "Furniture", "Detail")}
 
     # Light bake.
     lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in bake.LIGHTMAP_KINDS}
@@ -108,6 +124,11 @@ def main() -> None:
         report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"], groups["ScreenPc"]] + prop_objects + outside_objects,
                                              [groups["Emissive"], groups["ScreenArcade"]], lights, args.lightmap, args.samples,
                                              {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
+        # Two objects' lightmap islands on one texel: one of them would wear the other's light.
+        shared = max(stats["shared_texels"] for stats in report["bake"].values())
+        if shared:
+            print("ROOM_BUILD_FAIL the lightmap islands of different objects share %d texels; the room was not exported" % shared)
+            sys.exit(1)
     for kind in lights.values():
         for light in kind:
             light.hide_render = False

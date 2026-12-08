@@ -127,18 +127,25 @@ def main() -> int:
     with open(log_path, "w", encoding="utf-8") as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
     with open(log_path, encoding="utf-8", errors="replace") as log:
-        ok = "ROOM_BUILD_OK" in log.read()
+        lines = log.read().splitlines()
+    ok = any(line.startswith("ROOM_BUILD_OK") for line in lines)
     if result.returncode != 0 or not ok:
+        # A cable, plug or drawer that runs through another piece stops the build before anything is written.
+        for line in lines:
+            if line.startswith(("CLIP ", "ROOM_BUILD_FAIL")):
+                print(line)
         print("ROOM BUILD FAILED, see %s" % log_path)
         return 1
     with open(report_path, encoding="utf-8") as handle:
         report = json.load(handle)
+    print("clip check: %d cables, the plugs and the drawers run through nothing" % report["cables"])
     print("triangles: %s" % report["triangles"])
     print("lightmap layout: %.0f %% of the atlas used, texels per metre: %s" % (
         100.0 * report["lightmap_uv"]["used"],
         ", ".join("%s %.0f" % (name, scale * args.lightmap) for name, scale in sorted(report["lightmap_uv"]["uv_per_metre"].items()))))
     if "bake" in report:
         print("bake: " + ", ".join("%s %.0f s" % (kind, stats["seconds"]) for kind, stats in report["bake"].items()))
+        print("lightmap islands: %d texels covered, none shared between objects" % max(stats["covered_texels"] for stats in report["bake"].values()))
 
     written = write_import_files(out_dir)
     if written:
