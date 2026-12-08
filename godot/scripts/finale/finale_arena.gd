@@ -55,6 +55,8 @@ const HOUSE_BOX_SIZE: Vector3 = Vector3(7.6, 6.2, 9.2)
 const NAV_CELL_SIZE: float = 0.15
 const NAV_CELL_HEIGHT: float = 0.1
 
+## The gate leaf stands open (the finale); the title screen sets this false before `setup()` to keep it shut.
+var gate_open: bool = true
 ## Parsed `arena.json` (Godot coordinates).
 var data: Dictionary = {}
 var collision: StaticBody3D = null
@@ -220,7 +222,7 @@ func _build_model() -> void:
 			if materials[mat_name] != null:
 				mesh_instance.set_surface_override_material(surface, materials[mat_name])
 	var gate: MeshInstance3D = _model.find_child(GATE_MESH, true, false) as MeshInstance3D
-	if gate != null:
+	if gate != null and gate_open:
 		var hinge: Vector3 = point("gate_hinge")
 		gate.transform = Transform3D(Basis.IDENTITY, hinge) * Transform3D(Basis(Vector3.UP, deg_to_rad(GATE_OPEN_DEG)), Vector3.ZERO) \
 				* Transform3D(Basis.IDENTITY, -hinge) * gate.transform

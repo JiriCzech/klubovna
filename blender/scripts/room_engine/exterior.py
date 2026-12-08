@@ -398,6 +398,43 @@ def _lamp_post(kit: Kit) -> None:
     _shadow_line(kit, (x, y, z), (x, y, z + h), 0.09)
 
 
+def _meter_box(kit: Kit) -> None:
+    """The electricity meter box on its concrete foot, in the fence line just east of the gate and under the gate lamp:
+    grey plastic, its door (the meter's little window, a lock, a yellow warning sign) towards the lane, snow on the lid.
+    From the table it is in line with the front window, the lamp and the village on the hill. No random numbers."""
+    e = L.EXTERIOR
+    x, y = e["meter_box"]
+    z = ground_height(x, y)
+    w, d = 0.46, 0.30
+    grey = (0.52, 0.53, 0.51)
+    door_grey = (0.60, 0.61, 0.58)
+    dark = (0.05, 0.05, 0.06)
+    face = y - d * 0.5          # the door's side, towards the lane (-y)
+    kit.add(LIT, mk.box(w + 0.08, d + 0.08, 0.26, 0.015), place((x, y, z + 0.08)), MAT, STONE, smooth=False)
+    kit.add(LIT, mk.box(w, d, 1.02, 0.02), place((x, y, z + 0.21 + 0.51)), MAT, grey, smooth=False)
+    top = z + 0.21 + 1.02
+    kit.add(LIT, mk.box(w + 0.05, d + 0.05, 0.04, 0.012), place((x, y, top + 0.02)), MAT, (0.42, 0.43, 0.42), smooth=False)
+    kit.add(LIT, mk.box(w + 0.01, d + 0.01, 0.07, 0.03), place((x, y, top + 0.075)), MAT, SNOW, smooth=False)
+    # The door: a raised panel, the meter's window, a lock and the warning sign (a black triangle with a yellow one on it
+    # and a black bolt).
+    door_z = z + 0.21 + 0.52
+    kit.add(LIT, mk.box(w - 0.06, 0.016, 0.90, 0.006), place((x, face - 0.008, door_z)), MAT, door_grey, smooth=False)
+    kit.add(LIT, mk.box(0.15, 0.010, 0.10, 0.003), place((x, face - 0.019, door_z + 0.25)), MAT, dark, smooth=False)
+    kit.add(LIT, mk.box(0.11, 0.006, 0.05, 0.002), place((x, face - 0.024, door_z + 0.25)), MAT, (0.16, 0.18, 0.17), smooth=False)
+    kit.add(LIT, mk.cylinder(0.014, 0.012, 8), place((x + w * 0.5 - 0.08, face - 0.020, door_z + 0.02), rot_x_deg=90.0), MAT, dark, smooth=False)
+    for size, color, out in ((0.15, dark, 0.017), (0.125, (0.95, 0.74, 0.06), 0.019)):
+        h = size * math.sqrt(3.0) * 0.5
+        triangle = mk.prism([(-size * 0.5, 0.0), (size * 0.5, 0.0), (0.0, h)], 0.003)
+        kit.add(LIT, triangle, place((x, face - out, door_z - 0.20 - h * 0.35), rot_z_deg=90.0), MAT, color, smooth=False)
+    for i, (bx, bz) in enumerate(((0.008, 0.018), (-0.006, -0.002), (0.004, -0.022))):
+        kit.add(LIT, mk.box(0.010, 0.004, 0.026, 0.0), place((x + bx, face - 0.022, door_z - 0.20 + bz), rot_y_deg=28.0 if i != 1 else -28.0),
+                MAT, dark, smooth=False)
+    # A conduit from the box's back down into the ground.
+    kit.add(LIT, mk.tube([(x + 0.12, y + d * 0.5 + 0.03, z + 0.45), (x + 0.12, y + d * 0.5 + 0.03, z - 0.05)], 0.022, 7), IDENTITY, MAT,
+            (0.18, 0.18, 0.19), smooth=False)
+    _shadow_of(kit, _box_points(x, y, z, w + 0.05, d + 0.05, 1.33))
+
+
 def _light_pool(kit: Kit, x: float, y: float, radius: float, color: Color, strength: float, squash: float = 1.0, angle: float = 0.0) -> None:
     """Soft light on the snow: a disc whose colour falls from `color * strength` in the middle to black (added)."""
     bm = bmesh.new()
@@ -646,6 +683,7 @@ def build_exterior(kit: Kit) -> Dict[str, Any]:
     _woodshed(kit, rng)
     _sled(kit)
     _lamp_post(kit)
+    _meter_box(kit)
     _drifts(kit, rng)
     cottage = _cottage(kit, rng)
     chimneys = _village(kit, rng)

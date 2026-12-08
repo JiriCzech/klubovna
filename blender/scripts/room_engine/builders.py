@@ -93,17 +93,24 @@ def build_shell(kit: Kit) -> None:
     kit.add("Shell", mk.quad(ceiling, [(c[1] / t + 0.37, c[0] / t + 0.21) for c in ceiling]), IDENTITY, "M_WallPlanks",
             L.CEILING_TINT, smooth=False)
 
-    # Walls: wood panelling below, wallpaper above. Holes for the window (east) and the door (south).
+    # Walls: wood panelling below, wallpaper above. Holes for the window (east), the door and the front window (south).
     win = L.WINDOW
     w0, w1 = win["center_y"] - win["width"] * 0.5, win["center_y"] + win["width"] * 0.5
     door = L.DOOR
     d0, d1 = door["center_x"] - door["width"] * 0.5, door["center_x"] + door["width"] * 0.5
+    front = L.FRONT_WINDOW
+    f0, f1 = front["center_x"] - front["width"] * 0.5, front["center_x"] + front["width"] * 0.5
     own = random.Random(733)        # boards that came with the door opening
     for wall, half in (("north", hx), ("south", hx), ("east", hy), ("west", hy)):
         if wall == "south":
             for a0, a1 in ((-half, d0), (d1, half)):
                 _wall_piece(kit, wall, a0, a1, 0.0, L.WAINSCOT_Z, "M_WallPlanks", L.WAINSCOT_TINT)
-                _wall_piece(kit, wall, a0, a1, L.WAINSCOT_Z, h, "M_Wallpaper")
+            _wall_piece(kit, wall, -half, d0, L.WAINSCOT_Z, h, "M_Wallpaper")
+            # East of the door the wallpaper leaves the front window's hole (its sill stands above the panelling).
+            _wall_piece(kit, wall, d1, f0, L.WAINSCOT_Z, h, "M_Wallpaper")
+            _wall_piece(kit, wall, f1, half, L.WAINSCOT_Z, h, "M_Wallpaper")
+            _wall_piece(kit, wall, f0, f1, L.WAINSCOT_Z, front["sill_z"], "M_Wallpaper")
+            _wall_piece(kit, wall, f0, f1, front["top_z"], h, "M_Wallpaper")
             _wall_piece(kit, wall, d0, d1, door["height"], h, "M_Wallpaper")
             continue
         _wall_piece(kit, wall, -half, half, 0.0, L.WAINSCOT_Z, "M_WallPlanks", L.WAINSCOT_TINT)
@@ -240,6 +247,57 @@ def build_window(kit: Kit) -> None:
         leaf = mk.lathe([(0.0, 0.0), (0.016, 0.05), (0.02, 0.11), (0.012, 0.17), (0.0, 0.21)], 6)
         bmesh.ops.scale(leaf, vec=Vector((1.0, 0.35, kit.rng.uniform(0.8, 1.25))), verts=leaf.verts)
         kit.paint("Detail", leaf, pot @ place((0.0, 0.0, 0.10), rot_z_deg=angle, rot_y_deg=lean), (0.20, kit.rng.uniform(0.40, 0.52), 0.22))
+
+
+def build_front_window(kit: Kit) -> None:
+    """The front window in the south wall, right of the porch: reveal, sash with glazing bars and sill as on the east
+    window, and curtains drawn back on a rod. The curtains are part of the room (the game does not draw them); each is two
+    faces back to back, so it shows from the yard too. Built last, with random numbers of its own."""
+    fw = L.FRONT_WINDOW
+    w, sill, top, reveal = fw["width"], fw["sill_z"], fw["top_z"], fw["reveal"]
+    height = top - sill
+    mid = (sill + top) * 0.5
+    rng = random.Random(2203)
+    base = wall_matrix("south", fw["center_x"])      # local: X along the wall, -Y into the room, +Y outside
+    for sx in (-1.0, 1.0):
+        _board(kit, rng, (0.03, reveal, height), base @ place((sx * (w * 0.5 + 0.015), reveal * 0.5, mid)), L.WOOD_TINT_TRIM, 0.003)
+        _board(kit, rng, (0.075, 0.022, height + 0.15), base @ place((sx * (w * 0.5 + 0.0375), -0.011, mid)), L.WOOD_TINT_BEAM, 0.004)
+    _board(kit, rng, (w + 0.06, reveal, 0.03), base @ place((0.0, reveal * 0.5, top + 0.015)), L.WOOD_TINT_TRIM, 0.003)
+    _board(kit, rng, (w + 0.15, 0.022, 0.075), base @ place((0.0, -0.011, top + 0.0375)), L.WOOD_TINT_BEAM, 0.004)
+    sill_out = fw["sill_out"]
+    _board(kit, rng, (w + 0.20, reveal + sill_out, 0.035), base @ place((0.0, (reveal - sill_out) * 0.5, sill - 0.0175)),
+           L.WOOD_TINT_FURNITURE, 0.006)
+    # Sash: outer frame and glazing bars (two columns, three rows), the east window's pattern.
+    y = reveal - 0.045
+    cream = (0.80, 0.74, 0.62)
+    for sx in (-1.0, 1.0):
+        kit.paint("Shell", mk.box(0.045, 0.035, height, 0.004), base @ place((sx * (w * 0.5 - 0.0225), y, mid)), cream)
+    for sz in (-1.0, 1.0):
+        kit.paint("Shell", mk.box(w - 0.09, 0.035, 0.045, 0.004), base @ place((0.0, y, mid + sz * (height * 0.5 - 0.0225))), cream)
+    kit.paint("Shell", mk.box(0.03, 0.03, height - 0.09, 0.003), base @ place((0.0, y, mid)), cream)
+    for fraction in (1.0 / 3.0, 2.0 / 3.0):
+        kit.paint("Shell", mk.box(w - 0.09, 0.03, 0.03, 0.003), base @ place((0.0, y, sill + height * fraction)), cream)
+
+    # Curtain rod on two brackets, as on the east window.
+    rod_z = top + fw["rod_rise"]
+    rod_y = -fw["rod_out"]
+    brass = (0.42, 0.33, 0.16)
+    kit.paint("Detail", mk.tube([(-w * 0.5 - 0.30, rod_y, rod_z), (w * 0.5 + 0.30, rod_y, rod_z)], 0.011, 8), base, brass, "M_Gloss")
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.tube([(sx * (w * 0.5 + 0.20), 0.0, rod_z), (sx * (w * 0.5 + 0.20), rod_y, rod_z)], 0.007, 6), base, brass, "M_Gloss")
+        kit.paint("Detail", mk.lathe([(0.0, -0.022), (0.016, -0.016), (0.022, 0.0), (0.016, 0.016), (0.0, 0.022)], 10),
+                  base @ place((sx * (w * 0.5 + 0.31), rod_y, rod_z)), brass, "M_Gloss")
+    # The curtains, drawn back: each reaches from the rod's outer end in over the window's edge, with the east curtains'
+    # folds. The second face lies 3 mm behind the first, facing the other way.
+    width = fw["curtain_open"]
+    outer = w * 0.5 + fw["curtain_side"]
+    steps = 36
+    folds = [(width * i / steps, 0.028 * math.sin(i / steps * math.pi * 9.0) + 0.006 * math.sin(i / steps * 23.0)) for i in range(steps + 1)]
+    low, high = sill - 0.24, rod_z - 0.012
+    for side in (-1.0, 1.0):
+        frame = base @ place((side * outer, rod_y, 0.0), rot_z_deg=0.0 if side < 0.0 else 180.0)
+        kit.add("Furniture", mk.ribbon(folds, low, high, L.FABRIC_TILE), frame, "M_Fabric", L.CURTAIN)
+        kit.add("Furniture", mk.ribbon([(x, fy + 0.003) for x, fy in reversed(folds)], low, high, L.FABRIC_TILE), frame, "M_Fabric", L.CURTAIN)
 
 
 def build_rugs(kit: Kit) -> None:
@@ -1563,4 +1621,5 @@ def build_all(kit: Kit) -> Dict[str, Any]:
     build_turntable_base(kit)
     build_sockets(kit, neon[0]["feed"])
     build_switch_plate(kit)
+    build_front_window(kit)
     return {"pc": pc, "arcade": arcade, "neon": neon, "bulbs": bulbs}

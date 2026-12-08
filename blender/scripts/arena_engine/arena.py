@@ -149,12 +149,19 @@ def _log(kit: Kit, rng: random.Random, a: Vector, b: Vector, radius: float) -> N
 
 def _wall_logs(kit: Kit, rng: random.Random, wall: str, gaps: Sequence[Tuple[float, float, float, float]]) -> None:
     """Logs of one wall up to the eave. `gaps` = (along0, along1, z0, z1) openings the logs stop at."""
+    for a, b in _log_pieces(wall, gaps):
+        _log(kit, rng, a, b, LOG_R)
+
+
+def _log_pieces(wall: str, gaps: Sequence[Tuple[float, float, float, float]]) -> List[Tuple[Vector, Vector]]:
+    """The ends of every log of one wall (`_wall_logs`), from the bottom up."""
     horizontal = wall in ("south", "north")
     offset = 0.0 if wall in ("east", "west") else LOG_STEP * 0.5
     sign = -1.0 if wall in ("south", "west") else 1.0
     face = (OY if horizontal else OX) + LOG_R * 0.3
     reach = (OX if horizontal else OY) + 0.28
     z = LOG_R * 0.85 + offset
+    logs: List[Tuple[Vector, Vector]] = []
     while z < EAVE_Z - LOG_R * 0.5:
         pieces = [(-reach, reach)]
         for a0, a1, z0, z1 in gaps:
@@ -171,11 +178,11 @@ def _wall_logs(kit: Kit, rng: random.Random, wall: str, gaps: Sequence[Tuple[flo
                 pieces = cut
         for p0, p1 in pieces:
             if horizontal:
-                a, b = Vector((p0, sign * face, z)), Vector((p1, sign * face, z))
+                logs.append((Vector((p0, sign * face, z)), Vector((p1, sign * face, z))))
             else:
-                a, b = Vector((sign * face, p0, z)), Vector((sign * face, p1, z))
-            _log(kit, rng, a, b, LOG_R)
+                logs.append((Vector((sign * face, p0, z)), Vector((sign * face, p1, z))))
         z += LOG_STEP
+    return logs
 
 
 def _ridge_z() -> float:
@@ -262,6 +269,24 @@ def _window_outside(kit: Kit) -> None:
     ex._light_pool(kit, OX + 1.5, win["center_y"], 2.4, ex.WINDOW_LIGHT, 0.32, 0.6, 0.0)
 
 
+def _front_window_outside(kit: Kit) -> None:
+    """Frame and a sill with snow round the front window (south wall, right of the porch), and its light on the snow.
+    No shutters: folded back, the left one would reach into the porch."""
+    fw = L.FRONT_WINDOW
+    cx = fw["center_x"]
+    x0, x1 = cx - fw["width"] * 0.5, cx + fw["width"] * 0.5
+    z0, z1 = fw["sill_z"], fw["top_z"]
+    y = -(OY + LOG_R * 0.3 + LOG_R + 0.01)
+    trim = (0.30, 0.22, 0.15)
+    for xx in (x0 - 0.06, x1 + 0.06):
+        kit.add(HOUSE, mk.box(0.12, 0.06, z1 - z0 + 0.24, 0.006), place((xx, y, (z0 + z1) * 0.5)), MAT, trim, smooth=False)
+    kit.add(HOUSE, mk.box(x1 - x0 + 0.36, 0.07, 0.12, 0.008), place((cx, y, z1 + 0.10)), MAT, trim, smooth=False)
+    kit.add(HOUSE, mk.box(x1 - x0 + 0.30, 0.14, 0.06, 0.008), place((cx, y - 0.03, z0 - 0.05)), MAT, trim, smooth=False)
+    kit.add(HOUSE, mk.box(x1 - x0 + 0.26, 0.12, 0.05, 0.02), place((cx, y - 0.04, z0 - 0.005)), MAT, SNOW, smooth=False)
+    # The room's light falls out onto the snow in front, the long way out from the wall.
+    ex._light_pool(kit, cx, -OY - 1.7, 2.7, ex.WINDOW_LIGHT, 0.50, 0.78, math.pi * 0.5)
+
+
 def _porch_outside(kit: Kit, rec: Record) -> None:
     """The porch's outer side walls and its roof from above, a lantern under its beam."""
     y0, y1 = -OY, PORCH_Y1
@@ -343,7 +368,13 @@ def build_house(kit: Kit, rng: random.Random, rec: Record) -> None:
     door_gap = (PORCH_X0 - 0.06, PORCH_X1 + 0.06, -1.0, PORCH_H + 0.12)
     window_gap = (win["center_y"] - win["width"] * 0.5 - 0.07, win["center_y"] + win["width"] * 0.5 + 0.07, win["sill_z"] - 0.04,
                   win["top_z"] + 0.06)
-    _wall_logs(kit, rng, "south", [door_gap])
+    fw = L.FRONT_WINDOW
+    front_gap = (fw["center_x"] - fw["width"] * 0.5 - 0.07, fw["center_x"] + fw["width"] * 0.5 + 0.07, fw["sill_z"] - 0.04, fw["top_z"] + 0.06)
+    # The front window came after the rest of the arena. The south wall's logs take random numbers of their own, and the
+    # shared ones are drawn as the wall drew them before (two a log), so everything built after it stays as it was.
+    _wall_logs(kit, random.Random(2742), "south", [door_gap, front_gap])
+    for _ in range(2 * len(_log_pieces("south", [door_gap]))):
+        rng.random()
     _wall_logs(kit, rng, "north", [])
     _wall_logs(kit, rng, "east", [window_gap])
     _wall_logs(kit, rng, "west", [])
@@ -352,6 +383,7 @@ def build_house(kit: Kit, rng: random.Random, rec: Record) -> None:
     _roof(kit, rng)
     _chimney(kit, rec)
     _window_outside(kit)
+    _front_window_outside(kit)
     _porch_outside(kit, rec)
     _woodpile(kit, rng, rec)
     _snow_against_walls(kit, rng)
@@ -694,6 +726,8 @@ def build_yard_colliders(rec: Record) -> None:
     rec.box((wx - 0.85 - 0.9, wy - 0.4, 0.25), (0.55, 0.55, 0.5))
     sx, sy = e["snowman"]
     rec.cylinder(sx, sy, 0.45, 1.7)
+    mx, my = e["meter_box"]
+    rec.box((mx, my, ex.ground_height(mx, my) + 0.65), (0.54, 0.38, 1.4))
     for tx, ty in ((10.6, 8.4), (-6.4, -8.4), (12.5, -3.0), (4.6, -19.6)):
         rec.cylinder(tx, ty, 0.2, 5.0)
 
@@ -782,6 +816,7 @@ def build_world(kit: Kit) -> Dict[str, Any]:
     ex._woodshed(kit, rng)
     ex._sled(kit)
     ex._lamp_post(kit)
+    ex._meter_box(kit)
     ex._drifts(kit, rng)
     cottage = ex._cottage(kit, rng)
     chimneys = ex._village(kit, rng)

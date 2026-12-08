@@ -120,7 +120,7 @@ POSTERS: List[Dict[str, Any]] = [
     {"rect": "poster_2", "wall": "north", "along": -2.45, "z": 1.74, "width": 0.50, "tilt": 0.6},
     {"rect": "poster_0", "wall": "west", "along": -0.80, "z": 1.76, "width": 0.52, "tilt": -0.5},
     {"rect": "poster_1", "wall": "west", "along": -1.58, "z": 1.68, "width": 0.44, "tilt": 0.8},
-    {"rect": "poster_5", "wall": "south", "along": 0.35, "z": 1.76, "width": 0.52, "tilt": -0.4},
+    {"rect": "poster_5", "wall": "south", "along": -2.92, "z": 1.76, "width": 0.52, "tilt": -0.4},    # west of the door
     {"rect": "poster_7", "wall": "east", "along": -0.75, "z": 1.86, "width": 0.56, "tilt": 0.4},
 ]
 
@@ -158,6 +158,11 @@ DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02, "reveal": 0.16, "leaf":
 # beyond the window edge.
 WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16,
           "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.14, "curtain_side": 0.26, "curtain_open": 0.38}
+# South wall, right of the porch: the front window, wider than the east one, so the view from the yard (the title
+# screen) sees into the room. Its curtains stay drawn back (part of the room, not props the game draws). The rod hangs
+# low enough to stay clear of the fairy lights, whose lowest bulbs hang at about 2.28 m.
+FRONT_WINDOW = {"center_x": 0.45, "width": 1.70, "sill_z": 1.05, "top_z": 2.14, "reveal": 0.16,
+                "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.10, "curtain_side": 0.24, "curtain_open": 0.34}
 # Under the table: a woven wool rug, laid a little askew. Long side east-west.
 RUG = {"center": (0.04, -0.03), "size": (3.10, 2.70), "rot_z_deg": 2.5, "thickness": 0.012, "fringe": (0.70, 0.63, 0.50)}
 RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
@@ -220,7 +225,7 @@ PULL_CORD = {"length": 0.20, "pull": 0.035}
 EXTERIOR = {
     "ground_radius": 160.0, "ground_z": -0.03, "flat_radius": 13.0,
     "fence_x": 9.0, "fence_y": -11.0, "fence_north": 12.0, "fence_west": -10.0, "gate": (-2.0, 1.8),
-    "lane_y": -16.5, "lamp_post": (-0.4, -12.0), "lamp_post_height": 3.9,
+    "lane_y": -16.5, "lamp_post": (-0.4, -12.0), "lamp_post_height": 3.9, "meter_box": (-0.62, -11.22),
     "snowman": (6.0, 2.6), "woodshed": (7.2, 5.6), "sled": (-1.3, -6.2),
     "cottage": (36.0, 9.0), "village": (-6.0, -82.0), "village_hill": 11.0,
 }
@@ -415,6 +420,11 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
         "window": {
             "center": to_godot(wall_point("east", WINDOW["center_y"], (WINDOW["sill_z"] + WINDOW["top_z"]) * 0.5, 0.0)),
             "normal": to_godot(wall_normal("east")), "width": WINDOW["width"], "height": WINDOW["top_z"] - WINDOW["sill_z"],
+        },
+        "front_window": {
+            "center": to_godot(wall_point("south", FRONT_WINDOW["center_x"], (FRONT_WINDOW["sill_z"] + FRONT_WINDOW["top_z"]) * 0.5, 0.0)),
+            "normal": to_godot(wall_normal("south")), "width": FRONT_WINDOW["width"],
+            "height": FRONT_WINDOW["top_z"] - FRONT_WINDOW["sill_z"],
         },
         "stove": {
             "position": to_godot((STOVE["position"][0], STOVE["position"][1], HEARTH_TOP_Z + 0.39)),

@@ -1,20 +1,40 @@
 extends Control
-## The title screen: the clubhouse itself behind a short menu.
+## The title screen: the clubhouse seen from its yard on a winter night, the lit front window and the porch, behind a
+## short menu. The yard is the finale's arena with its gate shut (`FinaleArena`); without the arena assets the view
+## falls back to the room from inside.
 ##
 ##   godot --path godot res://scenes/menu/title_screen.tscn
 ##   ... -- --shots=<dir>   saves title.png, title_settings.png and title_credits.png, prints TITLE_OK, quits
 ##   ... -- --autotest=<dir>  goes straight into the clubhouse, which then runs its own test
 
 const VERSION_TEXT: String = "verze 0.1"
-const VIEW_EYE: Vector3 = Vector3(1.8, 1.55, 3.3)
-const VIEW_TARGET: Vector3 = Vector3(0.0, 1.05, -0.6)
-const VIEW_FOV: float = 70.0
+## From the yard's west side, low, inside the fence (Godot coordinates: the house's south wall faces +Z at z 3.86, the
+## fence runs along z 11): the house, its porch and the lit front window right of the middle, the menu over the dark
+## forest on the left.
+const VIEW_EYE: Vector3 = Vector3(-5.6, 1.1, 10.3)
+const VIEW_TARGET: Vector3 = Vector3(-2.3, 2.6, 2.0)
+const VIEW_FOV: float = 52.0
+const VIEW_FAR: float = 160.0
+## The slow drift round the view: how far the eye wanders (metres) and how far the aim swings sideways.
+const DRIFT_EYE: Vector3 = Vector3(0.20, 0.05, 0.12)
+const DRIFT_AIM: float = 0.25
+## Without the arena: the room from inside.
+const INSIDE_EYE: Vector3 = Vector3(1.8, 1.55, 3.3)
+const INSIDE_TARGET: Vector3 = Vector3(0.0, 1.05, -0.6)
+const INSIDE_FOV: float = 70.0
 const FIRE_LEVEL: float = 0.85
 const MENU_LEFT: float = 132.0
+
+## The view the camera drifts round; a look check sets it with `set_view()`.
+var view_eye: Vector3 = VIEW_EYE
+var view_target: Vector3 = VIEW_TARGET
+## The camera's slow drift; a look check turns it off to compare views.
+var drift: bool = true
 
 var _container: SubViewportContainer = null
 var _world: SubViewport = null
 var _room: ClubhouseRoom = null
+var _arena: FinaleArena = null
 var _camera: Camera3D = null
 var _menu: VBoxContainer = null
 var _first_item: Button = null
@@ -55,10 +75,19 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _camera == null:
 		return
-	# A slow drift, so the room breathes behind the menu.
-	_time += delta
-	var eye: Vector3 = VIEW_EYE + Vector3(sin(_time * 0.11) * 0.20, sin(_time * 0.07 + 1.0) * 0.05, cos(_time * 0.09) * 0.12)
-	_camera.look_at_from_position(eye, VIEW_TARGET + Vector3(sin(_time * 0.05) * 0.25, 0.0, 0.0))
+	# A slow drift, so the night breathes behind the menu.
+	if drift:
+		_time += delta
+	var eye: Vector3 = view_eye + Vector3(sin(_time * 0.11) * DRIFT_EYE.x, sin(_time * 0.07 + 1.0) * DRIFT_EYE.y, cos(_time * 0.09) * DRIFT_EYE.z)
+	_camera.look_at_from_position(eye, view_target + Vector3(sin(_time * 0.05) * DRIFT_AIM, 0.0, 0.0))
+
+
+## Puts the camera on another view (for a look check of candidate views).
+func set_view(eye: Vector3, target: Vector3, fov: float) -> void:
+	view_eye = eye
+	view_target = target
+	if _camera != null:
+		_camera.fov = fov
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -89,11 +118,22 @@ func _build_backdrop() -> void:
 		_world.add_child(_room)
 		_room.set_fire_level(FIRE_LEVEL)
 		_camera = Camera3D.new()
-		_camera.fov = VIEW_FOV
 		_camera.near = 0.05
-		_camera.far = 40.0
 		_world.add_child(_camera)
-		_camera.look_at_from_position(VIEW_EYE, VIEW_TARGET)
+		if FinaleArena.assets_available():
+			_arena = FinaleArena.new()
+			_arena.name = "Arena"
+			_arena.gate_open = false
+			_world.add_child(_arena)
+			_arena.setup(_room)
+			_camera.fov = VIEW_FOV
+			_camera.far = VIEW_FAR
+		else:
+			view_eye = INSIDE_EYE
+			view_target = INSIDE_TARGET
+			_camera.fov = INSIDE_FOV
+			_camera.far = 40.0
+		_camera.look_at_from_position(view_eye, view_target)
 		_camera.current = true
 		QualitySettings.apply(QualitySettings.load_preset(), _world, _room.environment)
 
@@ -146,12 +186,13 @@ func _build_menu() -> void:
 	gap.custom_minimum_size.y = 44.0
 	_menu.add_child(gap)
 
-	_first_item = UiKit.menu_item("Hrát", _play)
+	_first_item = UiKit.menu_item("Nový večer", _play)
 	_menu.add_child(_first_item)
+	# Until the evening leads into the finale on its own (plan_flow_vecera, block 6), the finale has its own item.
 	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
 		ZombieFinale.start_outside = false
 		App.go_to(App.FINALE_SCENE)))
-	_menu.add_child(UiKit.menu_item("Postava", func() -> void: App.go_to(App.CREATOR_SCENE)))
+	_menu.add_child(UiKit.menu_item("Šatní skříň", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
 	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))
 	_menu.add_child(UiKit.menu_item("Ukončit hru", App.quit_game))
