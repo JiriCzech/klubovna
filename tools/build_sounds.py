@@ -349,7 +349,7 @@ def door_close() -> list[float]:
 
 
 # --------------------------------------------------------------------------------------------
-# The arcade (chip sounds of the game "Jiskra") and the old PC
+# The arcade (chip sounds of the game "Vesmírná hlídka") and the old PC
 # --------------------------------------------------------------------------------------------
 
 def hz(midi: int) -> float:

@@ -13,7 +13,7 @@ const USER_NAME: String = "Klubovna"
 const BIOS_LINES: Array[String] = [
 	"Klubovna BIOS v1.07   (C) 1998 Klubovna a spol.",
 	"",
-	"Procesor: Jiskra 486DX2, 66 MHz",
+	"Procesor: Kometa 486DX2, 66 MHz",
 	"Test paměti: {mem} KB OK",
 	"",
 	"Pevný disk: KLUB-DISK 2 GB",
@@ -63,7 +63,7 @@ const PAINT_MENU: String = "Soubor   Úpravy   Zobrazit   Obrázek   Barvy   Ná
 
 ## Files in "Dokumenty": a double click opens one in the notepad.
 const DOCUMENTS: Array[Dictionary] = [
-	{"name": "tajny_plan.txt", "text": "TAJNÝ PLÁN KLUBOVNY\n\n1. Nakoupit sušenky.\n2. Překonat rekord v Jiskře.\n3. Nikomu neříkat heslo do klubovny.\n   (Je to KAKAO.)"},
+	{"name": "tajny_plan.txt", "text": "TAJNÝ PLÁN KLUBOVNY\n\n1. Nakoupit sušenky.\n2. Překonat rekord ve Vesmírné hlídce.\n3. Nikomu neříkat heslo do klubovny.\n   (Je to KAKAO.)"},
 	{"name": "nakup.txt", "text": "Nákup:\n- dřevo do kamen\n- baterky do ovladače\n- 3x párek v rohlíku\n- větší květináč pro kytku"},
 	{"name": "ukol_z_matiky.txt", "text": "Úkol z matiky\n\n12 x 7 = 84\n144 : 12 = 12\n\nPozn.: zeptat se, jestli se smí počítat na kalkulačce v mobilu."},
 ]

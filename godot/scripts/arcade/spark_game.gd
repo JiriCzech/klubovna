@@ -1,6 +1,8 @@
 class_name SparkGame
 extends RefCounted
-## The rules of "Jiskra", the clubhouse arcade's game (our own design in the vertical shooter genre).
+## The rules of "Vesmírná hlídka", the clubhouse arcade's game (our own design in the vertical shooter genre).
+## The code keeps the words of the game's first look: `ArcadeScreen` draws the spark as the patrol ship, the
+## flakes as crystals, the icicles as plasma bolts, the log as a capsule and the frost as the shield.
 ##
 ## You are a spark at the bottom of the screen. Snowflakes fall in waves; a spark shot breaks a big flake
 ## into two middle ones, a middle one into two small ones, and melts a small one. Icicles (from wave 2)

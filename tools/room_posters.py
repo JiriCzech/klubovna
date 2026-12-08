@@ -522,22 +522,40 @@ def screen_pixel_scene(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
     pixel_text(d, "1UP", 12, 10, 4, (250, 220, 90))
 
 
-def screen_arcade(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
-    d.rectangle((0, 0, w, h), fill=(8, 8, 30))
+def arcade_side(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    """The side art printed on both sides of the arcade's wooden cabinet: the game's name, the patrol ship
+    climbing past a ringed planet, crystals and stars, in a thin neon frame."""
+    for y in range(h):
+        t = y / (h - 1)
+        d.line((0, y, w, y), fill=(int(10 + 26 * t), int(6 + 4 * t), int(28 + 34 * t)))
     rng = random.Random(21)
-    for _ in range(70):
-        x, y = rng.randrange(0, w, 6), rng.randrange(0, h, 6)
-        d.rectangle((x, y, x + 3, y + 3), fill=(120, 130, 200))
-    colors = ((240, 80, 120), (250, 180, 60), (90, 220, 240), (120, 230, 120))
-    for row in range(5):
-        for col in range(7):
-            if rng.random() < 0.82:
-                x, y = 28 + col * 48, 70 + row * 34
-                d.rectangle((x, y, x + 38, y + 22), fill=colors[(row + col) % 4])
-    d.polygon([(w * 0.5, h * 0.80), (w * 0.5 - 30, h * 0.88), (w * 0.5 + 30, h * 0.88)], fill=(240, 240, 250))
-    d.rectangle((w * 0.5 - 3, h * 0.60, w * 0.5 + 3, h * 0.66), fill=(250, 240, 120))
-    pixel_text(d, "SKÓRE 012", 20, 12, 4, (250, 240, 120))
-    centered_text(d, "HRAJ!", w, h * 0.915, 5, (90, 220, 240))
+    for _ in range(90):
+        x, y = rng.randrange(8, w - 8, 2), rng.randrange(8, h - 8, 2)
+        level = rng.choice((110, 160, 220))
+        size = rng.choice((1, 1, 2))
+        d.rectangle((x, y, x + size, y + size), fill=(level, level, min(level + 35, 255)))
+    # A ringed planet low on the left.
+    px, py, pr = w * 0.30, h * 0.80, 70
+    for i in range(8):
+        r = pr - i * 7
+        d.ellipse((px - r, py - r, px + r, py + r), fill=(int(120 + 14 * i), int(30 + 6 * i), int(140 + 10 * i)))
+    d.ellipse((px - pr * 1.7, py - 14, px + pr * 1.7, py + 14), outline=(90, 230, 255), width=3)
+    d.ellipse((px - pr, py - pr, px + pr, py - 6), outline=(255, 120, 230), width=2)
+    # The ship climbing, its engine trail below.
+    sx, sy = w * 0.62, h * 0.50
+    for i in range(6):
+        d.rectangle((sx - 6 + i, sy + 64 + i * 14, sx + 6 - i, sy + 74 + i * 14), fill=(255, max(200 - i * 30, 60), 40))
+    _neon_ship(d, sx, sy, 8.0, (60, 240, 255))
+    for cx, cy, r, sides, color in ((w * 0.20, h * 0.42, 22, 6, (255, 60, 220)), (w * 0.84, h * 0.30, 12, 5, (255, 150, 40)),
+                                    (w * 0.80, h * 0.70, 9, 4, (255, 230, 60))):
+        poly = _regular_polygon(cx, cy, r, sides, 0.4)
+        d.polygon(poly, fill=(40, 8, 44))
+        d.line(poly + [poly[0]], fill=color, width=3)
+    _neon_text(d, "VESMÍRNÁ", w, 26, 5, (255, 255, 255), (40, 170, 230))
+    _neon_text(d, "HLÍDKA", w, 82, 7, (255, 255, 255), (230, 40, 200))
+    # The printed panel's frame.
+    d.rectangle((4, 4, w - 5, h - 5), outline=(230, 40, 200), width=3)
+    d.rectangle((11, 11, w - 12, h - 12), outline=(70, 200, 240), width=1)
 
 
 def _neon_text(d: ImageDraw.ImageDraw, text: str, width: int, y: float, cell: int, color: Color, glow: Color) -> None:
@@ -621,7 +639,7 @@ def backdrop_night(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
                       fill=(52, 70, 108))
 
 
-SCREENS = {"crt_a": screen_terminal, "crt_b": screen_pixel_scene, "arcade_screen": screen_arcade, "arcade_marquee": screen_marquee,
+SCREENS = {"crt_a": screen_terminal, "crt_b": screen_pixel_scene, "arcade_side": arcade_side, "arcade_marquee": screen_marquee,
            "night": backdrop_night}
 
 

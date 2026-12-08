@@ -51,7 +51,7 @@ EMIT_MATERIALS: Dict[str, float] = {
     "M_Screen": 5.0,
     "M_ScreenLive": 3.5,          # the arcade's live screen (neon on black); the PC's is hidden while baking (it starts off)
     "M_EmitArcade": 4.0,          # the arcade's marquee
-    "M_EmitArcadeEdge": 10.0,     # the arcade's neon edge, coin slot and button rings
+    "M_EmitArcadeEdge": 3.0,      # the arcade's neon edge and coin slots (at 10 they dyed the wooden cabinet red)
     "M_EmitKey": 0.0,
     "M_EmitBulb": 0.0,
     "M_EmitFairy": 0.0,           # the fairy bulbs: the fairy pass lights the room with point lights instead

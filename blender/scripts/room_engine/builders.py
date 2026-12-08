@@ -825,29 +825,45 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
     base = wall_matrix("north", a["center_x"], 0.0, 0.03)
     outline = [(0.0, 0.0), (0.0, 1.80), (-0.56, 1.80), (-0.60, 1.58), (-0.46, 1.52), (-0.56, 1.06), (-0.78, 0.99),
                (-0.78, 0.90), (-0.66, 0.86), (-0.66, 0.0)]
-    # A near-black body; a glowing neon edge (the T-molding) runs round each side's front outline, from the
-    # top at the wall down to the floor. The edge, the marquee and the lit coin slots go out with the plug.
-    body = (0.030, 0.030, 0.045)
-    kit.paint("Furniture", mk.prism(outline, w, 0.008), base, body)
+    # A dark walnut body like the wooden cabinets of the 80s (the room's own wood, grain upright), black panels
+    # round the screen and on the controls, printed side art on both sides, and a glowing neon edge (the
+    # T-molding) round each side's front outline. The edge, the marquee and the lit coin slots go out with the plug.
+    rng = random.Random(822)          # its own numbers: the grain of the rest of the room stays as it was
+    body = mk.prism(outline, w, 0.008)
+    mk.uv_grain(body, 1.0, 2, (rng.random(), rng.random()))
+    kit.add("Furniture", body, base, "M_Wood", L.WOOD_TINT_DARK)
     edge_r = 0.0055
     for sx in (-1.0, 1.0):
         x = sx * (w * 0.5 + edge_r * 0.4)
         kit.add("Emissive", mk.tube([(x, y, z) for y, z in outline[1:]], edge_r, 6), base, "M_EmitArcadeEdge", L.ARCADE_EDGE)
-        # A thin cyan line along the side under the panel, a stripe of side art.
-        kit.add("Emissive", mk.tube([(x, -0.62, 0.80), (x, -0.08, 0.80)], 0.003, 5), base, "M_EmitArcadeEdge", L.NEON_CYAN)
+        # The side art, 1.5 mm off the side; corners bottom-left, bottom-right, top-right, top-left as seen from that side.
+        art_x = sx * (w * 0.5 + 0.0015)
+        front, back, low, high = -0.62, -0.08, 0.10, 0.82
+        if sx > 0.0:
+            art = [(art_x, front, low), (art_x, back, low), (art_x, back, high), (art_x, front, high)]
+        else:
+            art = [(art_x, back, low), (art_x, front, low), (art_x, front, high), (art_x, back, high)]
+        kit.add("Detail", atlas_quad("arcade_side", art), base, "M_Poster", smooth=False)
     kit.paint("Detail", mk.box(0.22, 0.012, 0.28, 0.004), base @ place((0.0, -0.664, 0.46)), (0.05, 0.05, 0.06), "M_Gloss")
     for sx in (-0.05, 0.05):
         kit.add("Emissive", mk.box(0.035, 0.006, 0.07, 0.002), base @ place((sx, -0.672, 0.50)), "M_EmitArcadeEdge", (1.0, 0.32, 0.10))
 
-    def panel_corners(top: Tuple[float, float], bottom: Tuple[float, float], width: float, inset: Tuple[float, float]) -> List[Vector]:
+    def panel_corners(top: Tuple[float, float], bottom: Tuple[float, float], width: float, inset: Tuple[float, float],
+                      lift: float = 0.004) -> List[Vector]:
         ty = bottom[0] + (top[0] - bottom[0]) * inset[1]
         tz = bottom[1] + (top[1] - bottom[1]) * inset[1]
         by = bottom[0] + (top[0] - bottom[0]) * inset[0]
         bz = bottom[1] + (top[1] - bottom[1]) * inset[0]
         slope = Vector((0.0, ty - by, tz - bz)).normalized()
-        out = Vector((1.0, 0.0, 0.0)).cross(slope) * 0.004      # towards the player
+        out = Vector((1.0, 0.0, 0.0)).cross(slope) * lift       # towards the player
         return [Vector((-width * 0.5, by, bz)) + out, Vector((width * 0.5, by, bz)) + out,
                 Vector((width * 0.5, ty, tz)) + out, Vector((-width * 0.5, ty, tz)) + out]
+
+    # Black panels over the wood: the bezel round the screen and the control panel (under the screen, the
+    # stick and the buttons: those stand 4 mm and more off the panel).
+    black = (0.035, 0.035, 0.045)
+    for top, bottom in (((-0.46, 1.52), (-0.56, 1.06)), ((-0.56, 1.06), (-0.78, 0.99))):
+        kit.add("Detail", mk.quad(panel_corners(top, bottom, w - 0.03, (0.0, 1.0), 0.0015), LIVE_UV), base, "M_Paint", black, smooth=False)
 
     # The screen is a mesh of its own (`ScreenArcade`, UV 0..1): the game shows the arcade's picture on it. It
     # lights the bake's "arcade" pass, which the game turns down when the plug comes out.

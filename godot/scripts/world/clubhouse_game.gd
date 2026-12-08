@@ -5092,7 +5092,7 @@ func _run_autotest() -> void:
 	phoned.erase("problems")
 	report["phone"] = phoned
 
-	# 10c. The arcade and the PC: a game of Jiskra with a saved score, the PC from power on to the blue screen and off.
+	# 10c. The arcade and the PC: a game of Vesmírná hlídka with a saved score, the PC from power on to the blue screen and off.
 	var stations: Dictionary = await _play_stations()
 	problems.append_array(stations["problems"])
 	stations.erase("problems")

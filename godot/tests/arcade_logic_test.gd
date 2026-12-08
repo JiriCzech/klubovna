@@ -1,5 +1,5 @@
 extends SceneTree
-## Unit tests of the arcade and the old PC: the rules of "Jiskra" (`SparkGame`), the score table
+## Unit tests of the arcade and the old PC: the rules of "Vesmírná hlídka" (`SparkGame`), the score table
 ## (`ArcadeScores`), the arcade's screen flow (`ArcadeScreen`) and "Wokna XP" (`WoknaOs`: boot, windows,
 ## programs, the blue screen). No scene, no rendering:
 ##
@@ -54,7 +54,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 # --------------------------------------------------------------------------------------------
-# Jiskra: the rules
+# Vesmírná hlídka: the rules
 # --------------------------------------------------------------------------------------------
 
 func _test_game_start() -> void:

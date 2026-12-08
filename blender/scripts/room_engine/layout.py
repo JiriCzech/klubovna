@@ -100,7 +100,7 @@ ATLAS_RECTS: Dict[str, Tuple[int, int, int, int]] = {     # x, y, w, h
     "puzzle": (256, 1648, 256, 232),
     "crt_a": (0, 1408, 320, 240),
     "crt_b": (320, 1408, 320, 240),
-    "arcade_screen": (640, 1408, 384, 512),
+    "arcade_side": (640, 1408, 384, 512),          # the side art on both sides of the arcade's cabinet
     "arcade_marquee": (1024, 1408, 512, 128),
     "night": (1024, 1536, 1024, 512),
     "snow": (1124, 1960, 800, 64),          # plain snow at the bottom of the night picture
