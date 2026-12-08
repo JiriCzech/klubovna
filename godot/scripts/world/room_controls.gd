@@ -23,7 +23,7 @@ const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"sleeve_slide": preload("res://assets/sounds/sleeve_slide.wav"),
 }
 ## What a socket feeds, in the accusative ("Zapojit gramofon").
-const DEVICE_NAMES: Dictionary[String, String] = {"gramophone": "gramofon", "floor_lamp": "stojací lampu", "neon": "neon"}
+const DEVICE_NAMES: Dictionary[String, String] = {"gramophone": "gramofon", "floor_lamp": "stojací lampu", "neon": "neon", "arcade": "automat"}
 const DRAWER_NAMES: PackedStringArray = ["horní", "prostřední", "spodní"]
 const LIGHT_NAMES: Dictionary[String, String] = {"pendant": "lampu nad stolem", "fairy": "světýlka"}
 
@@ -215,7 +215,7 @@ func _on_plug_changed(socket_id: String, plugged: bool) -> void:
 	var aim: Array = _zone_points.get("socket:" + socket_id, [])
 	if not aim.is_empty():
 		_play(&"plug_in" if plugged else &"plug_out", aim[0])
-	if socket_id == "floor_lamp" or socket_id == "neon":
+	if socket_id == "floor_lamp" or socket_id == "neon" or socket_id == "arcade":
 		var on: bool = _state.light_on(socket_id)
 		_room.switch_light(socket_id, on)
 		if socket_id == "neon" and on:

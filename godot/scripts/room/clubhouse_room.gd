@@ -88,7 +88,7 @@ var _curtain_amount: float = 0.0
 var devices: RoomDevices = null
 var exterior: RoomExterior = null
 ## Switchable lights besides the pendant lamp (`RoomLook.LIGHTS`): 0 = off, 1 = on.
-var _light_levels: Dictionary[String, float] = {"fairy": 1.0, "floor_lamp": 1.0, "neon": 1.0}
+var _light_levels: Dictionary[String, float] = {"fairy": 1.0, "floor_lamp": 1.0, "neon": 1.0, "arcade": 1.0}
 ## light id -> {material: Vector2(full energy, share left when off)}: the glowing parts of that light.
 var _light_emitters: Dictionary[String, Dictionary] = {}
 var _light_tweens: Dictionary[String, Tween] = {}
@@ -551,7 +551,7 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 		var lightmap: Dictionary = data.get("lightmap", {})
 		mat.set_shader_parameter(&"lightmap_base", load(ASSET_DIR + String(lightmap.get("base", ""))))
 		mat.set_shader_parameter(&"lightmap_key", load(ASSET_DIR + String(lightmap.get("key", ""))))
-		for kind: String in ["fire", "fairy", "floor", "neon"]:
+		for kind: String in ["fire", "fairy", "floor", "neon", "arcade"]:
 			if lightmap.has(kind):
 				mat.set_shader_parameter(StringName("lightmap_" + kind), load(ASSET_DIR + String(lightmap[kind])))
 		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY)

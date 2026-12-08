@@ -30,6 +30,9 @@ const UNLIT: Dictionary[String, Dictionary] = {
 	"M_EmitFairy": {"energy": 5.0, "light": "fairy", "off": 0.02},
 	"M_EmitKey": {"energy": 1.5, "key": true},
 	"M_Screen": {"energy": 1.5, "texture": "atlas.png"},
+	## The arcade's marquee (atlas) and its neon edge, coin slot and button rings (vertex colour): out when unplugged.
+	"M_EmitArcade": {"energy": 1.9, "texture": "atlas.png", "light": "arcade", "off": 0.0},
+	"M_EmitArcadeEdge": {"energy": 1.5, "light": "arcade", "off": 0.06},
 	## The live screens of the arcade and the PC (UV 0..1): the game puts their pictures on them; until then
 	## they show their vertex colour (a dim screen).
 	"M_ScreenLive": {"energy": 1.0},
@@ -57,6 +60,7 @@ const LIGHTS: Dictionary[String, Dictionary] = {
 	"fairy": {"uniform": "fairy_energy", "fill": "", "ambient": 0.30},
 	"floor_lamp": {"uniform": "floor_energy", "fill": "floor_lamp", "ambient": 0.10},
 	"neon": {"uniform": "neon_energy", "fill": "klubovna", "ambient": 0.05},
+	"arcade": {"uniform": "arcade_energy", "fill": "arcade", "ambient": 0.02},
 }
 ## The pendant lamp's share of the flat ambient; what is left (moonlight, screens) always stays.
 const PENDANT_AMBIENT: float = 0.40

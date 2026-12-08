@@ -120,7 +120,8 @@ def main() -> None:
     lightmaps = {kind: "textures/lightmap_%s.exr" % kind for kind in bake.LIGHTMAP_KINDS}
     lights = bake.make_lights(info)
     if "bake" not in skip:
-        # The arcade's live screen lights the room like a screen; the PC's is dark (the PC starts off).
+        # The arcade's live screen lights the room (in a pass of its own: it follows the plug); the PC's is dark
+        # (the PC starts off).
         report["bake"] = bake.bake_lightmaps(lit, [groups["Fairy"], groups["Backdrop"], groups["ScreenPc"]] + prop_objects + outside_objects,
                                              [groups["Emissive"], groups["ScreenArcade"]], lights, args.lightmap, args.samples,
                                              {kind: os.path.join(out_dir, rel) for kind, rel in lightmaps.items()})
@@ -155,7 +156,7 @@ def main() -> None:
             fill_lights.append({"id": sign["id"], "position": layout.to_godot(sign["position"]), "color": list(sign["color"]),
                                 "energy": sign["fill_energy"], "range": 3.2,
                                 "direction": layout.to_godot(sign["facing"]), "spot_angle": 65.0})
-    fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade"]["lights"][0]["position"]), "color": list(layout.SCREEN_BLUE),
+    fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade"]["lights"][0]["position"]), "color": list(layout.ARCADE_GLOW),
                         "energy": 0.8, "range": 2.6})
     # The PC's screen: the game switches this light with the PC.
     corners = info["pc"]["screen_corners"]

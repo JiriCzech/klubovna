@@ -25,6 +25,7 @@ func _init() -> void:
 	_test_scores_file()
 	_test_scores_bad_file()
 	_test_screen_flow()
+	_test_screen_power()
 	_test_font_covers_texts()
 	_test_os_boot()
 	_test_os_windows()
@@ -305,11 +306,40 @@ func _test_screen_flow() -> void:
 	screen.free()
 
 
+## The plug: out during a game loses it and nothing answers the keys; back in, the boot test runs into the
+## attract loop; the score table survives.
+func _test_screen_power() -> void:
+	var screen: ArcadeScreen = ArcadeScreen.new()
+	screen.scores = ArcadeScores.new(TEST_DIR.path_join("power.json"))
+	screen.scores.insert("ABC", 500, 3)
+	var sounds: Array[StringName] = []
+	screen.sound_requested.connect(func(sound: StringName) -> void: sounds.append(sound))
+	screen.start_game(5)
+	screen.tick(0.5)
+	screen.power_off()
+	_check(screen.state == ArcadeScreen.State.OFF and screen.game == null and not screen.is_powered(), "unplugging loses the running game")
+	screen.press(&"start")
+	screen.tick(1.0)
+	_check(screen.state == ArcadeScreen.State.OFF and screen.hint().is_empty(), "an unplugged arcade does not start a game")
+	screen.power_on()
+	_check(screen.state == ArcadeScreen.State.BOOT and screen.is_powered(), "plugging in starts the boot test")
+	sounds.clear()
+	screen.press(&"start")
+	_check(screen.state == ArcadeScreen.State.BOOT, "Enter does nothing during the boot test")
+	for _i: int in range(ceili(ArcadeScreen.BOOT_SEC * 60.0) + 2):
+		screen.tick(1.0 / 60.0)
+	_check(screen.state == ArcadeScreen.State.ATTRACT and screen.page == 0, "the boot test ends on the title page (state %d)" % screen.state)
+	_check(sounds.count(&"arcade_blip") == ArcadeScreen.BOOT_LINES.size(), "each boot line beeps once (%d)" % sounds.count(&"arcade_blip"))
+	_check(screen.scores.best() == 500, "the score table survives unplugging")
+	screen.free()
+
+
 ## Every letter the arcade prints has a glyph in its pixel font (a missing one would be a gap).
 func _test_font_covers_texts() -> void:
-	var texts: PackedStringArray = ["JISKRA", "ZASTAV ZIMU!", "STISKNI ENTER", "REKORD 0123456789", "NEJLEPŠÍ JISKRY", "---", "DEMO",
-			"PAUZA", "ENTER = DÁL", "KONEC HRY", "SKÓRE", "NOVÝ REKORD!", "TVOJE ZNAČKA", "↑↓ PÍSMENO  ENTER DÁL", "VLNA", "3×",
-			"ENTER = NOVÁ HRA", " 1.", ArcadeScores.LETTERS]
+	var texts: PackedStringArray = [ArcadeScreen.TITLE, "CHRAŇ PLANETU!", "STISKNI ENTER", "REKORD 0123456789", "NEJLEPŠÍ HLÍDKY",
+			"---", "DEMO", "PAUZA", "ENTER = DÁL", "KONEC HRY", "SKÓRE", "NOVÝ REKORD!", "TVOJE ZNAČKA", "↑↓ PÍSMENO  ENTER DÁL", "VLNA",
+			"3×", "ENTER = NOVÁ HRA", " 1.", "1UP", "VOLNÁ HRA", "TEST SYSTÉMU", ArcadeScores.LETTERS]
+	texts.append_array(ArcadeScreen.BOOT_LINES)
 	var missing: String = ""
 	for text: String in texts:
 		for letter: String in text:

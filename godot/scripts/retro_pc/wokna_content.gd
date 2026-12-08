@@ -88,7 +88,7 @@ const INTERNET_LINES: Array[String] = [
 	"Zkuste toto:",
 	"•  Požádejte babičku, ať zavěsí.",
 	"•  Zkontrolujte, zda je kabel v zásuvce (ne v kamnech).",
-	"•  Zahrajte si mezitím Jiskru na automatu.",
+	"•  Zahrajte si mezitím Vesmírnou hlídku na automatu.",
 ]
 
 const WELCOME_TEXT: String = "Vítejte"
@@ -104,7 +104,7 @@ const BSOD_LINES: Array[String] = [
 	"PŘÍLIŠ_MNOHO_PRÁCE_V_KLUBOVNĚ",
 	"",
 	"Pokud tuto chybovou obrazovku vidíte poprvé, restartujte počítač.",
-	"Pokud ji vidíte znovu, nechte počítač počítačem a jděte si zahrát Jiskru.",
+	"Pokud ji vidíte znovu, nechte počítač počítačem a jděte si zahrát Vesmírnou hlídku.",
 	"",
 	"Zkontrolujte, zda je v kamnech zatopeno a zda nikdo nesedí na kabelu od myši.",
 	"",

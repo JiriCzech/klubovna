@@ -49,7 +49,9 @@ LIT_MATERIALS: Dict[str, Tuple[float, float, float]] = {
 EMIT_MATERIALS: Dict[str, float] = {
     "M_EmitNeon": 34.0,
     "M_Screen": 5.0,
-    "M_ScreenLive": 5.0,          # the arcade's live screen; the PC's is hidden while baking (it starts off)
+    "M_ScreenLive": 3.5,          # the arcade's live screen (neon on black); the PC's is hidden while baking (it starts off)
+    "M_EmitArcade": 4.0,          # the arcade's marquee
+    "M_EmitArcadeEdge": 10.0,     # the arcade's neon edge, coin slot and button rings
     "M_EmitKey": 0.0,
     "M_EmitBulb": 0.0,
     "M_EmitFairy": 0.0,           # the fairy bulbs: the fairy pass lights the room with point lights instead
@@ -64,7 +66,9 @@ EMIT_MATERIALS: Dict[str, float] = {
 # The lightmap passes: the lights (`make_lights` groups) and emitters on in each, the bake's filter and how hard
 # the result is denoised. The emissive meshes are shown only in passes with an emitter on.
 PASSES: List[Dict[str, Any]] = [
-    {"name": "base", "lights": ["moon"], "emit": ["M_Screen", "M_ScreenLive"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 2},
+    {"name": "base", "lights": ["moon"], "emit": ["M_Screen"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 2},
+    # The arcade on its plug: its screen, marquee and neon edge.
+    {"name": "arcade", "lights": [], "emit": ["M_ScreenLive", "M_EmitArcade", "M_EmitArcadeEdge"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
     {"name": "fairy", "lights": ["fairy"], "emit": [], "filter": {"DIRECT", "INDIRECT"}, "denoise": 2},
     {"name": "floor", "lights": ["floor"], "emit": ["M_EmitShade"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
     {"name": "neon", "lights": [], "emit": ["M_EmitNeon"], "filter": {"DIRECT", "INDIRECT"}, "denoise": 3},
@@ -73,6 +77,9 @@ PASSES: List[Dict[str, Any]] = [
 ]
 LIGHTMAP_KINDS = [p["name"] for p in PASSES]
 SCREEN_COLOR = L.SCREEN_BLUE
+# Emitters that light the bake in one flat colour (screens and the marquee: their pictures come only in the game);
+# the others take their vertex colour.
+FLAT_EMIT_COLORS = {"M_Screen": SCREEN_COLOR, "M_ScreenLive": L.ARCADE_GLOW, "M_EmitArcade": L.ARCADE_GLOW}
 
 
 def make_materials() -> Dict[str, bpy.types.Material]:
@@ -97,8 +104,8 @@ def make_materials() -> Dict[str, bpy.types.Material]:
         else:
             emission = nodes.new("ShaderNodeEmission")
             emission.inputs["Strength"].default_value = EMIT_MATERIALS[name]
-            if name in ("M_Screen", "M_ScreenLive"):
-                emission.inputs["Color"].default_value = mk.linear_color(SCREEN_COLOR)
+            if name in FLAT_EMIT_COLORS:
+                emission.inputs["Color"].default_value = mk.linear_color(FLAT_EMIT_COLORS[name])
             else:
                 links.new(attr.outputs["Color"], emission.inputs["Color"])
             links.new(emission.outputs["Emission"], out.inputs["Surface"])

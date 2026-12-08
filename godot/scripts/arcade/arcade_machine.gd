@@ -3,8 +3,9 @@ extends Node3D
 ## The arcade in the corner as a working machine: its screen (`ArcadeScreen` in a `SubViewport`) on the
 ## room's live screen mesh, its speaker, and the keys while the player stands at it (station focus).
 ##
-## The attract loop runs all the time, so the arcade lives in the room; the player's game waits while
-## the player is away. Scores go to `user://arcade.json` (`ArcadeScores`).
+## The attract loop runs while the arcade is plugged in, so the arcade lives in the room; the player's game
+## waits while the player is away. Pulling the plug (`set_powered`) puts the screen out and loses a running
+## game. Scores go to `user://arcade.json` (`ArcadeScores`) and stay.
 
 const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"arcade_start": preload("res://assets/sounds/arcade_start.wav"),
@@ -25,6 +26,14 @@ const FOCUS_FOV: float = 50.0
 ## The screen fills this share of the view height in focus.
 const FOCUS_FILL: float = 0.80
 const SPEAKERS: int = 3
+## The neon extras of the screen shader (`screen_crt.gdshader`): halo, the tube's bulge, phosphor stripes, flicker.
+## A dim reflection and a dark glass, so black reads as black on and off.
+const NEON: Dictionary[StringName, float] = {&"bloom": 1.1, &"curve": 0.16, &"mask": 0.12, &"flicker": 0.012, &"sheen_level": 0.0015}
+const GLASS: Color = Color(0.0025, 0.0025, 0.0035)
+## The picture shrinks to a line, then the line fades (seconds), when the plug comes out.
+const OFF_SQUEEZE_SEC: float = 0.14
+const OFF_FADE_SEC: float = 0.22
+const ON_SEC: float = 0.35
 ## Keys held down for the game (steering, firing).
 const HOLDS: Dictionary[int, StringName] = {KEY_LEFT: &"left", KEY_A: &"left", KEY_RIGHT: &"right", KEY_D: &"right", KEY_SPACE: &"fire"}
 ## Keys pressed once (menus, the name).
@@ -43,6 +52,8 @@ var _corners: PackedVector3Array = PackedVector3Array()
 var _speakers: Array[AudioStreamPlayer3D] = []
 var _next_speaker: int = 0
 var _focused: bool = false
+var _material: ShaderMaterial = null
+var _power_tween: Tween = null
 
 
 ## Builds the screen on the room's mesh `screen_mesh` with the corners from `room.json` (bottom-left,
@@ -66,9 +77,15 @@ func setup(screen_mesh: MeshInstance3D, corners: PackedVector3Array, scores: Arc
 		material.shader = preload("res://shaders/screen_crt.gdshader")
 		material.set_shader_parameter(&"screen_tex", viewport.get_texture())
 		material.set_shader_parameter(&"energy", SCREEN_LEVEL / RoomLook.EXPOSURE)
+		material.set_shader_parameter(&"screen_tex_smooth", viewport.get_texture())
 		material.set_shader_parameter(&"lines", float(ArcadeScreen.SIZE.y))
 		material.set_shader_parameter(&"line_depth", 0.30)
+		material.set_shader_parameter(&"texel", Vector2.ONE / Vector2(ArcadeScreen.SIZE))
+		for parameter: StringName in NEON:
+			material.set_shader_parameter(parameter, NEON[parameter])
+		material.set_shader_parameter(&"glass", Vector3(GLASS.r, GLASS.g, GLASS.b))
 		screen_mesh.material_override = material
+		_material = material
 	for index: int in range(SPEAKERS):
 		var speaker: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
 		speaker.name = "Speaker%d" % index
@@ -82,6 +99,48 @@ func setup(screen_mesh: MeshInstance3D, corners: PackedVector3Array, scores: Arc
 func tick(delta: float) -> void:
 	if screen != null:
 		screen.tick(delta)
+
+
+func is_powered() -> bool:
+	return screen != null and screen.is_powered()
+
+
+## The plug (`ClubhouseState.plugs["arcade"]`): off, the picture collapses to a line and goes, a running game is
+## lost and the speakers stop; on, the tube warms up and the machine runs its boot test. `instant` skips the
+## animation (setting up the room).
+func set_powered(on: bool, instant: bool = false) -> void:
+	if screen == null or on == screen.is_powered():
+		return
+	if _power_tween != null and _power_tween.is_valid():
+		_power_tween.kill()
+	if on:
+		screen.power_on()
+	else:
+		screen.power_off()
+		for speaker: AudioStreamPlayer3D in _speakers:
+			speaker.stop()
+	if _material == null:
+		return
+	if instant or not is_inside_tree():
+		_material.set_shader_parameter(&"squeeze", 1.0)
+		_material.set_shader_parameter(&"power", 1.0 if on else 0.0)
+		return
+	_power_tween = create_tween()
+	if on:
+		_material.set_shader_parameter(&"squeeze", 1.0)
+		_power_tween.tween_method(_set_power, 0.0, 1.0, ON_SEC)
+	else:
+		_power_tween.tween_method(_set_squeeze, 1.0, 0.0, OFF_SQUEEZE_SEC)
+		_power_tween.tween_method(_set_power, 1.0, 0.0, OFF_FADE_SEC)
+		_power_tween.tween_callback(_set_squeeze.bind(1.0))
+
+
+func _set_power(level: float) -> void:
+	_material.set_shader_parameter(&"power", level)
+
+
+func _set_squeeze(level: float) -> void:
+	_material.set_shader_parameter(&"squeeze", level)
 
 
 func screen_center() -> Vector3:

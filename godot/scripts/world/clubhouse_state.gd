@@ -244,13 +244,13 @@ signal drawer_changed(index: int, open: bool)
 signal dusty_record_taken(participant: int)
 
 const SWITCHES: PackedStringArray = ["pendant", "fairy", "floor_lamp"]
-const SOCKETS: PackedStringArray = ["gramophone", "floor_lamp", "neon"]
+const SOCKETS: PackedStringArray = ["gramophone", "floor_lamp", "neon", "arcade"]
 const DRAWERS: int = 3
 ## The drawer that holds the dusty record.
 const DUSTY_DRAWER: int = 2
 
 var switches: Dictionary[String, bool] = {"pendant": true, "fairy": true, "floor_lamp": true}
-var plugs: Dictionary[String, bool] = {"gramophone": true, "floor_lamp": true, "neon": true}
+var plugs: Dictionary[String, bool] = {"gramophone": true, "floor_lamp": true, "neon": true, "arcade": true}
 var drawers: Array[bool] = [false, false, false]
 var dusty_record_found: bool = false
 ## The gramophone's state (its own rules: `TurntableState`); two records lie in its tray from the start.
@@ -262,15 +262,16 @@ func _init() -> void:
 	turntable.add_record(VinylRecords.ROCK)
 
 
-## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" (plugged in).
+## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" and
+## "arcade" (the arcade's screen and neon edge: plugged in).
 func light_on(light_id: String) -> bool:
 	match light_id:
 		"pendant", "fairy":
 			return switches[light_id]
 		"floor_lamp":
 			return switches["floor_lamp"] and plugs["floor_lamp"]
-		"neon":
-			return plugs["neon"]
+		"neon", "arcade":
+			return plugs[light_id]
 	return false
 
 

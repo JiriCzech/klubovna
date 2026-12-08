@@ -57,6 +57,9 @@ NEON_SIGN: Color = (1.0, 0.36, 0.50)
 NEON_PINK: Color = (1.0, 0.22, 0.62)
 NEON_CYAN: Color = (0.20, 0.90, 1.0)
 SCREEN_BLUE: Color = (0.45, 0.70, 1.0)
+# The arcade's light on the room: a neon picture on a black screen reads violet-pink, not screen blue.
+ARCADE_GLOW: Color = (0.62, 0.34, 1.0)
+ARCADE_EDGE: Color = (1.0, 0.18, 0.80)
 FIRE: Color = (1.0, 0.50, 0.18)
 MOON: Color = (0.55, 0.70, 1.0)
 
@@ -198,8 +201,11 @@ SOCKETS: List[Dict[str, Any]] = [
     {"id": "floor_lamp", "wall": "east", "along": 0.24, "z": 0.30},
     {"id": "neon", "wall": "north", "along": -1.42, "z": 0.30},
     {"id": "pc", "wall": "west", "along": 0.42, "z": 0.24, "fixed": True},
-    {"id": "arcade", "wall": "north", "along": 2.42, "z": 0.30, "fixed": True},
+    # The arcade's cable runs east from under it to the cabinet, so its pulled plug lies west of it (`lie_along`).
+    {"id": "arcade", "wall": "north", "along": 2.42, "z": 0.30, "lie_along": -0.075},
 ]
+# How far along the wall from its socket a pulled plug lies (default; a socket may set "lie_along").
+PLUG_LIE_ALONG = 0.075
 # Where the cable leaves a plug, in the plug's (= its socket's) frame: 2.5 cm off the wall, 3.5 cm under the
 # socket's middle. The cable from the floor ends there, with the plug in its socket and with it lying on the floor.
 PLUG_CABLE = (0.0, -0.025, -0.035)

@@ -540,39 +540,45 @@ def screen_arcade(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
     centered_text(d, "HRAJ!", w, h * 0.915, 5, (90, 220, 240))
 
 
-def _pixel_flake(d: ImageDraw.ImageDraw, cx: float, cy: float, cell: int, color: Color) -> None:
-    """A six-armed snowflake of square cells (the arcade game's enemy)."""
-    for dx, dy in ((0, 0), (0, -1), (0, -2), (0, 1), (0, 2), (-1, 0), (-2, 0), (1, 0), (2, 0), (-1, -1), (1, 1), (-1, 1), (1, -1),
-                   (-2, -3), (2, -3), (-2, 3), (2, 3), (-3, -2), (3, -2), (-3, 2), (3, 2)):
-        if abs(dx) + abs(dy) <= 3 or (abs(dx), abs(dy)) in ((2, 3), (3, 2)):
-            x, y = cx + dx * cell, cy + dy * cell
-            d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=color)
+def _neon_text(d: ImageDraw.ImageDraw, text: str, width: int, y: float, cell: int, color: Color, glow: Color) -> None:
+    """Pixel text with a neon fringe: the glow colour a cell to each side, then the text itself."""
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+        pixel_text(d, text, (width - text_width(text, cell)) * 0.5 + dx * cell * 0.5, y + dy * cell * 0.5, cell, glow)
+    centered_text(d, text, width, y, cell, color)
 
 
-def _pixel_flame(d: ImageDraw.ImageDraw, cx: float, cy: float, cell: int) -> None:
-    """The spark of the arcade game: a flame of square cells, white-yellow inside, orange-red outside."""
-    rows = ["...r...", "..rr...", "..ror..", ".rooor.", ".roYor.", "roYYYor", "roYWYor", ".rYWYr.", "..rrr.."]
-    colors = {"r": (226, 70, 40), "o": (250, 140, 40), "Y": (255, 214, 80), "W": (255, 250, 220)}
-    for row, line in enumerate(rows):
-        for col, key in enumerate(line):
-            if key in colors:
-                x, y = cx + (col - 3) * cell, cy + (row - 4) * cell
-                d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=colors[key])
+def _neon_ship(d: ImageDraw.ImageDraw, cx: float, cy: float, k: float, color: Color) -> None:
+    """The patrol ship of the arcade's game, nose up, as an outline."""
+    hull = [(0.0, -8.0), (2.5, -3.0), (3.0, 1.0), (6.5, 4.0), (6.5, 7.0), (2.0, 5.0), (-2.0, 5.0), (-6.5, 7.0), (-6.5, 4.0), (-3.0, 1.0), (-2.5, -3.0)]
+    points = [(cx + x * k, cy + y * k) for x, y in hull]
+    d.polygon(points, fill=(10, 40, 50))
+    d.line(points + [points[0]], fill=color, width=max(int(k * 0.6), 2))
+    d.rectangle((cx - k * 1.0, cy + 5.0 * k, cx + k * 1.0, cy + 9.0 * k), fill=(255, 140, 40))
 
 
 def screen_marquee(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
-    """The arcade's marquee: the name of its game, JISKRA (a spark against the snow)."""
-    for y in range(h):
-        t = y / (h - 1)
-        d.line((0, y, w, y), fill=(int(14 + 30 * t), int(18 + 26 * t), int(52 + 40 * t)))
+    """The arcade's marquee: the name of its game, VESMÍRNÁ HLÍDKA, in neon on black with the patrol ship and
+    two crystals, under a neon grid running towards the viewer."""
+    d.rectangle((0, 0, w, h), fill=(4, 2, 10))
     rng = random.Random(5)
-    for _ in range(40):
-        x, y = rng.randrange(0, w, 4), rng.randrange(0, h, 4)
-        d.rectangle((x, y, x + 1, y + 1), fill=(150, 170, 230))
-    _pixel_flame(d, 46, h * 0.5, 7)
-    _pixel_flake(d, w - 50, h * 0.5 - 8, 6, (200, 230, 255))
-    _pixel_flake(d, w - 20, 24, 3, (150, 190, 240))
-    centered_text(d, "JISKRA", w, h * 0.5 - 40, 9, (255, 200, 70), (120, 30, 20))
+    for _ in range(60):
+        x, y = rng.randrange(0, w, 2), rng.randrange(0, int(h * 0.7), 2)
+        level = rng.choice((120, 170, 230))
+        d.rectangle((x, y, x + 1, y + 1), fill=(level, level, min(level + 30, 255)))
+    horizon = int(h * 0.74)
+    for i in range(6):
+        t = (i + 0.5) / 6.0
+        y = horizon + (h - horizon) * t * t
+        d.line((0, y, w, y), fill=(150, 20, 160), width=1)
+    for lane in range(-10, 11):
+        d.line((w * 0.5 + lane * 6, horizon, w * 0.5 + lane * 60, h), fill=(150, 20, 160), width=1)
+    d.line((0, horizon, w, horizon), fill=(255, 60, 220), width=2)
+    _neon_ship(d, 40, h * 0.5 + 4, 4.0, (60, 240, 255))
+    for cx, cy, r, sides, color in ((w - 46, h * 0.42, 18, 6, (255, 60, 220)), (w - 18, h * 0.22, 9, 4, (255, 230, 60))):
+        poly = _regular_polygon(cx, cy, r, sides, 0.3)
+        d.polygon(poly, fill=(40, 8, 44))
+        d.line(poly + [poly[0]], fill=color, width=3)
+    _neon_text(d, "VESMÍRNÁ HLÍDKA", w, h * 0.5 - 22, 4, (255, 255, 255), (230, 40, 200))
 
 
 def backdrop_night(d: ImageDraw.ImageDraw, w: int, h: int) -> None:

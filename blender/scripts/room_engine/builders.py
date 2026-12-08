@@ -825,14 +825,19 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
     base = wall_matrix("north", a["center_x"], 0.0, 0.03)
     outline = [(0.0, 0.0), (0.0, 1.80), (-0.56, 1.80), (-0.60, 1.58), (-0.46, 1.52), (-0.56, 1.06), (-0.78, 0.99),
                (-0.78, 0.90), (-0.66, 0.86), (-0.66, 0.0)]
-    navy = (0.10, 0.12, 0.24)
-    kit.paint("Furniture", mk.prism(outline, w, 0.008), base, navy)
+    # A near-black body; a glowing neon edge (the T-molding) runs round each side's front outline, from the
+    # top at the wall down to the floor. The edge, the marquee and the lit coin slots go out with the plug.
+    body = (0.030, 0.030, 0.045)
+    kit.paint("Furniture", mk.prism(outline, w, 0.008), base, body)
+    edge_r = 0.0055
     for sx in (-1.0, 1.0):
-        for z, color in ((0.52, L.NEON_PINK), (0.63, L.NEON_CYAN), (0.74, (0.98, 0.80, 0.20))):
-            kit.paint("Detail", mk.box(0.004, 0.60, 0.075, 0.0), base @ place((sx * (w * 0.5 + 0.0015), -0.33, z)), shade(color, 0.8))
-    kit.paint("Detail", mk.box(0.22, 0.012, 0.28, 0.004), base @ place((0.0, -0.664, 0.46)), (0.06, 0.06, 0.08), "M_Gloss")
+        x = sx * (w * 0.5 + edge_r * 0.4)
+        kit.add("Emissive", mk.tube([(x, y, z) for y, z in outline[1:]], edge_r, 6), base, "M_EmitArcadeEdge", L.ARCADE_EDGE)
+        # A thin cyan line along the side under the panel, a stripe of side art.
+        kit.add("Emissive", mk.tube([(x, -0.62, 0.80), (x, -0.08, 0.80)], 0.003, 5), base, "M_EmitArcadeEdge", L.NEON_CYAN)
+    kit.paint("Detail", mk.box(0.22, 0.012, 0.28, 0.004), base @ place((0.0, -0.664, 0.46)), (0.05, 0.05, 0.06), "M_Gloss")
     for sx in (-0.05, 0.05):
-        kit.paint("Detail", mk.box(0.035, 0.006, 0.07, 0.002), base @ place((sx, -0.672, 0.50)), (0.95, 0.55, 0.12), "M_Gloss")
+        kit.add("Emissive", mk.box(0.035, 0.006, 0.07, 0.002), base @ place((sx, -0.672, 0.50)), "M_EmitArcadeEdge", (1.0, 0.32, 0.10))
 
     def panel_corners(top: Tuple[float, float], bottom: Tuple[float, float], width: float, inset: Tuple[float, float]) -> List[Vector]:
         ty = bottom[0] + (top[0] - bottom[0]) * inset[1]
@@ -845,12 +850,12 @@ def build_arcade(kit: Kit) -> List[Dict[str, Any]]:
                 Vector((width * 0.5, ty, tz)) + out, Vector((-width * 0.5, ty, tz)) + out]
 
     # The screen is a mesh of its own (`ScreenArcade`, UV 0..1): the game shows the arcade's picture on it. It
-    # lights the bake like a screen (the arcade is always on).
+    # lights the bake's "arcade" pass, which the game turns down when the plug comes out.
     screen = panel_corners((-0.46, 1.52), (-0.56, 1.06), 0.36, (0.04, 0.96))
     kit.add("ScreenArcade", mk.quad(screen, LIVE_UV), base, "M_ScreenLive", (0.10, 0.14, 0.30), smooth=False)
     screen_center = base @ ((screen[0] + screen[2]) * 0.5)
     marquee = panel_corners((-0.56, 1.80), (-0.60, 1.58), 0.60, (0.08, 0.92))
-    kit.add("Emissive", atlas_quad("arcade_marquee", marquee), base, "M_Screen", smooth=False)
+    kit.add("Emissive", atlas_quad("arcade_marquee", marquee), base, "M_EmitArcade", smooth=False)
     marquee_center = base @ ((marquee[0] + marquee[2]) * 0.5)
 
     # Controls on the sloped panel.

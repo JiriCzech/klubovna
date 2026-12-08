@@ -24,6 +24,8 @@ extends Control
 
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
 const LOCAL_PARTICIPANT: int = 1
+## What aiming at the arcade offers.
+const ARCADE_PLAY: String = "Hrát Vesmírnou hlídku"
 const LOOK_SPEED: float = 0.0024
 const THROW_SPEED: float = 6.5
 const CURTAIN_SEC: float = 0.9
@@ -328,6 +330,10 @@ func _build_stations(zones: Node3D) -> void:
 		scores.load_file()
 		var screen: Dictionary = screens["arcade"]
 		_arcade.setup(_room.model_mesh(String(screen["mesh"])), _corners_of(screen["corners"]), scores)
+		_arcade.set_powered(_state.plugs["arcade"], true)
+		_state.plug_changed.connect(func(socket_id: String, plugged: bool) -> void:
+			if socket_id == "arcade":
+				_arcade.set_powered(plugged))
 		zones.add_child(InteractZone.create(InteractZone.KIND_ARCADE, "", _box_of(arcade["size"]), ClubhouseRoom.transform_from(arcade["transform"])))
 	var pc: Dictionary = _room.data.get("pc", {})
 	if not pc.is_empty() and screens.has("pc"):
@@ -1324,7 +1330,10 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 					out[VERB_INTERACT] = {"text": "Sednout si", "run": func() -> void: _state.request_sit(who, zone.id)}
 			InteractZone.KIND_ARCADE:
 				if player == _player and _arcade != null:
-					out[VERB_INTERACT] = {"text": "Hrát Jiskru", "run": func() -> void: _enter_station(_arcade)}
+					if _arcade.is_powered():
+						out[VERB_INTERACT] = {"text": ARCADE_PLAY, "run": func() -> void: _enter_station(_arcade)}
+					else:
+						out[VERB_INFO] = {"text": "Automat není zapojený"}
 			InteractZone.KIND_PC_TOWER:
 				if player == _player and _pc != null:
 					out[VERB_INTERACT] = {"text": "Vypnout počítač" if _pc.powered else "Zapnout počítač", "run": _pc.toggle_power}
@@ -3844,8 +3853,8 @@ func _play_stations() -> Dictionary:
 	# The arcade.
 	await _stand_and_look(_arcade.screen_center(), _arcade.screen_normal(), 1.15)
 	var offered: Dictionary[StringName, Dictionary] = _options(_player)
-	if String(offered.get(VERB_INTERACT, {}).get("text", "")) != "Hrát Jiskru":
-		problems.append("aiming at the arcade does not offer Hrát Jiskru (%s)" % _prompt_text(offered))
+	if String(offered.get(VERB_INTERACT, {}).get("text", "")) != ARCADE_PLAY:
+		problems.append("aiming at the arcade does not offer %s (%s)" % [ARCADE_PLAY, _prompt_text(offered)])
 	await _shot("s01_arcade_attract", true)
 	if not _act(_player, VERB_INTERACT) or _station != _arcade or not _player.is_focused():
 		problems.append("E did not step up to the arcade")

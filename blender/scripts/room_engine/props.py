@@ -426,7 +426,11 @@ def build_devices(kit: Kit) -> Dict[str, Any]:
         if socket.get("fixed", False):
             continue
         sid = socket["id"]
-        lying = wall_matrix(socket["wall"], socket["along"] + 0.075, 0.0205, 0.03) @ place((0.0, 0.0, 0.0), rot_y_deg=90.0, rot_z_deg=12.0)
+        # On its side, the cable's end towards the socket: mirrored when the plug lies on the socket's other side.
+        lie = socket.get("lie_along", L.PLUG_LIE_ALONG)
+        side = 1.0 if lie >= 0.0 else -1.0
+        lying = wall_matrix(socket["wall"], socket["along"] + lie, 0.0205, 0.03) @ place((0.0, 0.0, 0.0), rot_y_deg=90.0 * side,
+                                                                                         rot_z_deg=12.0 * side)
         devices.append({"id": "plug_" + sid, "mesh": "Room_Prop_Plug", "states": {"in": socket_frame(socket), "out": lying}})
         floor = socket_floor_point(socket)
         devices.append({"id": "riser_" + sid, "mesh": "Room_Prop_PlugRiser", "states": {"rest": Matrix.Translation(floor)}})
