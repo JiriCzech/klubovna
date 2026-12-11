@@ -28,6 +28,11 @@ const EXTERIOR_SHADERS: Dictionary[String, Shader] = {
 	"exterior_add": preload("res://shaders/exterior_add.gdshader"),
 }
 const SKY_SHADER: Shader = preload("res://shaders/night_sky.gdshader")
+const GLASS_SHADER: Shader = preload("res://shaders/window_glass.gdshader")
+## The glass stands this far out from the wall's inner face (the sash's plane) and is this much smaller than the
+## window's opening (it ends inside the sash's frame).
+const GLASS_DEPTH: float = 0.115
+const GLASS_INSET: float = 0.06
 ## How a switchable light comes on and goes off (seconds); the neon flickers before it settles.
 const SWITCH_ON_SEC: float = 0.08
 const SWITCH_OFF_SEC: float = 0.15
@@ -67,6 +72,12 @@ var _flame_materials: Array[ShaderMaterial] = []
 var _fire_energy: float = 0.0
 var _fire_level: float = 1.0
 var _fire_time: float = 0.0
+var _fire_tint: Color = Color.WHITE
+var _fire_color: Color = Color.WHITE
+var _fire_flicker: float = RoomLook.FIRE_FLICKER
+var _fire_pace: float = 1.0
+## The stove's door and the fire in its firebox (built when room.json has the stove's devices).
+var stove: StoveView = null
 
 ## Off = the fire burns steadily (for screenshots that must be repeatable).
 var fire_flicker_enabled: bool = true
@@ -83,6 +94,11 @@ var _curtain_rest: Array[Transform3D] = []
 var _curtain_material: BaseMaterial3D = null
 var _curtain_closed_scale: float = 1.0
 var _curtain_amount: float = 0.0
+var _front_curtains: Array[MeshInstance3D] = []
+var _front_curtain_rest: Array[Transform3D] = []
+var _front_curtain_material: BaseMaterial3D = null
+var _front_curtain_closed_scale: float = 1.0
+var _front_curtain_amount: float = 0.0
 
 ## The moving parts (built when room.json has "devices") and what moves outside (when it has "exterior").
 var devices: RoomDevices = null
@@ -120,6 +136,7 @@ func _ready() -> void:
 	data = parsed
 	_build_model()
 	_build_curtains()
+	_build_glass()
 	_build_door()
 	if spawn_static_props:
 		_build_static_props()
@@ -136,11 +153,13 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _fire_level <= 0.0 or not fire_flicker_enabled:
 		return
-	_fire_time += delta
+	_fire_time += delta * _fire_pace
 	for mat: ShaderMaterial in _flame_materials:
 		mat.set_shader_parameter(&"fire_time", _fire_time)
+	if stove != null:
+		stove.set_clock(_fire_time)
 	var wander: float = 0.55 * sin(_fire_time * 9.7) + 0.30 * sin(_fire_time * 23.3 + 1.7) + 0.15 * sin(_fire_time * 41.0 + 0.4)
-	_apply_fire(_fire_level * (1.0 + RoomLook.FIRE_FLICKER * wander))
+	_apply_fire(_fire_level * (1.0 + _fire_flicker * wander))
 
 
 ## Floor point of a seat with the sitter facing the table ("south", "east", "north", "west").
@@ -456,6 +475,20 @@ func get_fire_level() -> float:
 func set_fire_level(level: float) -> void:
 	_fire_level = clampf(level, 0.0, 1.0)
 	_apply_fire(_fire_level)
+	if stove != null and not stove.driven:
+		stove.show_level(_fire_level)
+
+
+## The fire's colour against the baked full fire (white = as baked), how much its light wanders and how fast.
+## `StoveView.room_light()` gives the values for each stage of the fire.
+func set_fire_tone(tint: Color, flicker: float = RoomLook.FIRE_FLICKER, pace: float = 1.0) -> void:
+	_fire_tint = tint
+	_fire_flicker = flicker
+	_fire_pace = pace
+	for mat: ShaderMaterial in _lit_materials:
+		mat.set_shader_parameter(&"fire_tint", Vector3(tint.r, tint.g, tint.b))
+	if _fire_light != null:
+		_fire_light.light_color = _fire_color * tint
 
 
 ## Sets the fire's own clock (seconds). The flames are a function of this time, so a test can step
@@ -464,6 +497,16 @@ func set_fire_clock(seconds: float) -> void:
 	_fire_time = seconds
 	for mat: ShaderMaterial in _flame_materials:
 		mat.set_shader_parameter(&"fire_time", _fire_time)
+	if stove != null:
+		stove.set_clock(_fire_time)
+
+
+## How bright the lamps make the room, 0..1 (for things that draw their own light, like the stove's inside).
+func lamp_brightness() -> float:
+	var total: float = 0.0
+	for light_id: String in _light_levels:
+		total += _light_levels[light_id]
+	return clampf(total / 2.0, 0.0, 1.0)
 
 
 func _apply_fire(brightness: float) -> void:
@@ -637,6 +680,63 @@ func _build_curtains() -> void:
 		add_child(visual)
 		_curtains.append(visual)
 		_curtain_rest.append(visual.transform)
+	# The front window's pair: the same kind of cloth, a state of its own.
+	var front: Dictionary = data.get("front_curtains", {})
+	_front_curtain_closed_scale = float(front.get("closed_scale", 1.0))
+	for panel: Dictionary in front.get("panels", []):
+		var visual: MeshInstance3D = make_prop_visual(String(panel["mesh"]))
+		if visual == null:
+			continue
+		visual.name = String(panel["id"])
+		if _front_curtain_material == null:
+			_front_curtain_material = visual.get_surface_override_material(0).duplicate() as BaseMaterial3D
+		visual.set_surface_override_material(0, _front_curtain_material)
+		visual.transform = transform_from(panel["transform"])
+		add_child(visual)
+		_front_curtains.append(visual)
+		_front_curtain_rest.append(visual.transform)
+
+
+func has_front_curtains() -> bool:
+	return not _front_curtains.is_empty()
+
+
+func get_front_curtains_closed() -> float:
+	return _front_curtain_amount
+
+
+## The front window's curtains: 0 = drawn back, 1 = closed (as `set_curtains_closed`).
+func set_front_curtains_closed(amount: float) -> void:
+	_front_curtain_amount = clampf(amount, 0.0, 1.0)
+	var stretch: float = lerpf(1.0, _front_curtain_closed_scale, _front_curtain_amount)
+	for index: int in range(_front_curtains.size()):
+		_front_curtains[index].transform = _front_curtain_rest[index].scaled_local(Vector3(stretch, 1.0, 1.0))
+	if _front_curtain_material != null:
+		_front_curtain_material.uv1_scale = Vector3(stretch, 1.0, 1.0)
+
+
+## Glass in the two windows (a sheen and frost in the panes' corners), in the plane of each sash.
+func _build_glass() -> void:
+	for key: String in ["window", "front_window"]:
+		var info: Dictionary = data.get(key, {})
+		if not (info.has("center") and info.has("normal") and info.has("width") and info.has("height")):
+			continue
+		var inward: Vector3 = _vec(info["normal"]).normalized()
+		var size: Vector2 = Vector2(float(info["width"]) - GLASS_INSET, float(info["height"]) - GLASS_INSET)
+		var quad: QuadMesh = QuadMesh.new()
+		quad.size = size
+		var material: ShaderMaterial = ShaderMaterial.new()
+		material.shader = GLASS_SHADER
+		material.set_shader_parameter(&"glass_size", size)
+		quad.material = material
+		var glass: MeshInstance3D = MeshInstance3D.new()
+		glass.name = "Glass_" + key
+		glass.mesh = quad
+		glass.layers = LAYER_STATIC
+		glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# The quad faces +Z: turn that into the room, and set it out into the wall where the sash stands.
+		glass.transform = Transform3D(Basis.looking_at(-inward, Vector3.UP), _vec(info["center"]) - inward * GLASS_DEPTH)
+		add_child(glass)
 
 
 ## The door leaf (a loose prop of the room build), shut on its hinge.
@@ -692,7 +792,8 @@ func _build_lights() -> void:
 		_fire_light = OmniLight3D.new()
 		_fire_light.name = "FireLight"
 		_fire_light.position = _vec(fire["position"])
-		_fire_light.light_color = _color(fire["color"])
+		_fire_color = _color(fire["color"])
+		_fire_light.light_color = _fire_color
 		_fire_energy = float(fire["energy"])
 		_fire_light.omni_range = float(fire["range"])
 		_fire_light.omni_attenuation = 2.0
@@ -776,6 +877,11 @@ func _build_devices() -> void:
 	devices.name = "Devices"
 	add_child(devices)
 	devices.setup(self)
+	if devices.has_part(StoveView.DOOR) and (data.get("anchors", {}) as Dictionary).has(StoveView.ANCHOR):
+		stove = StoveView.new()
+		stove.name = "Stove"
+		add_child(stove)
+		stove.setup(self)
 
 
 func _build_exterior() -> void:

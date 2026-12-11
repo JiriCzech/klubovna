@@ -1,7 +1,7 @@
 class_name CreditsPanel
 extends PanelContainer
-## The credits sheet of the title screen: the music on the gramophone's records (its licence asks for the credit)
-## and the fonts on the record sleeves.
+## The credits sheet of the title screen: the music on the gramophone's records and the piano pieces of the menu and
+## of the end card (their licences ask for the credit) and the fonts on the record sleeves.
 
 signal closed
 
@@ -10,6 +10,13 @@ const FONT_LINES: PackedStringArray = [
 	"Lobster: The Lobster Project Authors",
 	"Oswald: The Oswald Project Authors",
 	"SIL Open Font License 1.1",
+]
+
+## The two piano pieces of the menu and of the end card (title, author as on their Freesound pages, `freesound/manifest.json`).
+const TUNE_LINES: PackedStringArray = [
+	"„Simple Piano Improvisation_ waw.“ ValentinSosnitskiy (Freesound)",
+	"„Atmospheric Piano Soundtrack 06“ Akkaittou (Freesound)",
+	"Licensed under Creative Commons: By Attribution 4.0 https://creativecommons.org/licenses/by/4.0/",
 ]
 
 var _back: Button = null
@@ -27,6 +34,7 @@ func _init() -> void:
 	title.add_theme_font_size_override("font_size", 32)
 	column.add_child(title)
 	column.add_child(_section("Hudba na gramofonových deskách", VinylRecords.credits()))
+	column.add_child(_section("Hudba v menu a na konci večera", TUNE_LINES))
 	column.add_child(_section("Písmo na obalech desek", FONT_LINES))
 
 	var footer: HBoxContainer = HBoxContainer.new()

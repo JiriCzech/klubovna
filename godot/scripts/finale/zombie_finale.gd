@@ -61,6 +61,12 @@ const TARGET_SECONDS: float = 0.3
 const DEATH_VIEW_SECONDS: float = 2.2
 const ROOM_LEVELS: Dictionary[String, float] = {"pendant": 0.35, "fairy": 0.4, "floor_lamp": 0.0, "neon": 0.0}
 const ROOM_FIRE: float = 0.3
+## The tune of the end card (CC BY 4.0, credited in "Autoři"; `tools/build_arrival_audio.py`): it fades in with the card
+## and out when the card is left.
+const END_TUNE: AudioStream = preload("res://assets/music/end_tune.ogg")
+const END_TUNE_DB: float = -12.0
+const END_TUNE_FADE_IN_SEC: float = 4.0
+const END_TUNE_FADE_OUT_SEC: float = 0.6
 const INSIDE_FOG_BEGIN: float = 9.0
 const PROMPTS: Dictionary[StringName, String] = {
 	&"pistol": "[E] Vzít pistoli",
@@ -109,6 +115,7 @@ var _world: SubViewport = null
 var _room: ClubhouseRoom = null
 var _catalog: CharacterCatalog = null
 var _stage: Stage = Stage.INTRO
+var _end_tune: AudioStreamPlayer = null
 var _friends: Array[SurvivorAI] = []
 var _ai_by_id: Dictionary[int, SurvivorAI] = {}
 var _actors: Array[ZombieActor] = []
@@ -1237,8 +1244,29 @@ func _show_end() -> void:
 	hud.set_fear(0.0, 0.0)
 	audio.loop(&"wind_loop", -16.0, 3.0)
 	audio.loop(&"drone_loop", -80.0, 4.0)
+	_end_tune = AudioStreamPlayer.new()
+	_end_tune.name = "EndTune"
+	_end_tune.stream = END_TUNE
+	_end_tune.volume_db = -60.0
+	add_child(_end_tune)
+	_end_tune.play()
+	create_tween().tween_property(_end_tune, "volume_db", END_TUNE_DB, END_TUNE_FADE_IN_SEC)
 	if not _testing:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+## Whether the end card's tune plays (tests).
+func end_tune_playing() -> bool:
+	return _end_tune != null and _end_tune.playing
+
+
+## The card is left: the tune fades out.
+func _stop_end_tune() -> void:
+	if _end_tune == null or not _end_tune.playing:
+		return
+	var fade: Tween = create_tween()
+	fade.tween_property(_end_tune, "volume_db", -60.0, END_TUNE_FADE_OUT_SEC)
+	fade.tween_callback(_end_tune.stop)
 
 
 func _restart(outside: bool) -> void:
@@ -1246,6 +1274,7 @@ func _restart(outside: bool) -> void:
 		return
 	start_outside = outside
 	get_tree().paused = false
+	_stop_end_tune()
 	App.go_to(App.FINALE_SCENE)
 
 
@@ -1254,6 +1283,7 @@ func _to_menu() -> void:
 		return
 	start_outside = false
 	get_tree().paused = false
+	_stop_end_tune()
 	App.go_to(App.TITLE_SCENE)
 
 
@@ -1503,6 +1533,10 @@ func _run_test() -> void:
 	await _seconds(1.8)
 	_expect(hud.is_end_shown(), "no end card after the death")
 	await _shot("19_end_card", true)
+	_expect(end_tune_playing(), "the end card's tune does not play")
+	_stop_end_tune()
+	await _seconds(END_TUNE_FADE_OUT_SEC + 0.3)
+	_expect(not end_tune_playing(), "the end card's tune goes on after the card was left")
 
 	await _run_lineup()
 	OS.remove_logger(catcher)

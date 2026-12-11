@@ -10,7 +10,11 @@ Groups (exported as `Arena_<Group>` objects of `arena.glb`):
                     glows, light pools and moon shadows; the finale hides the room's copy and shows this one
     Gate            the gate leaf (the finale swings it open on its hinge)
     House           the clubhouse from outside: log walls, roof under snow, chimney, window frame, porch sides
-    Props           cars, the blockade on the road home, its lamp posts, bushes, spruces, a burning house
+    PorchGlow, PorchAdd, WindowAdd   the clubhouse's own lights (the porch lantern's glass and pool, the pools under
+                    the windows), apart so the game can switch them (`FinaleArena.set_porch_light`, `set_window_light`)
+    Props           the road home, its lamp posts, bushes, spruces
+    Wreck, WreckGlow, WreckAdd, WreckShadow   what only the finale shows: the cars, the blockade on the road home,
+                    the burning house (`FinaleArena.set_aftermath`)
     GroundCollision the ground near the arena, exactly as drawn (the game builds its collision from it)
 All drawn groups use the exterior's materials: unlit in the room, lit on top in the finale (`exterior_night`).
 
@@ -20,6 +24,7 @@ hatchet and the torch, each around its grip (the hand's socket), forward along +
 
 import math
 import random
+from contextlib import contextmanager
 from typing import Any, Dict, List, Sequence, Tuple
 
 import bmesh
@@ -34,6 +39,12 @@ Color = Tuple[float, float, float]
 IDENTITY = Matrix.Identity(4)
 LIT, SHADOW, GLOW, ADD = ex.LIT, ex.SHADOW, ex.GLOW, ex.ADD
 GATE, HOUSE, PROPS, GROUND = "Gate", "House", "Props", "GroundCollision"
+# The clubhouse's own lights, apart from the rest so the game can switch them: the porch lantern's glass, its pool
+# of light on the snow, and the pools under the two windows (the room's light falling out).
+PORCH_GLOW, PORCH_ADD, WINDOW_ADD = "PorchGlow", "PorchAdd", "WindowAdd"
+# What only the finale shows (the wrecks, the blockade, the burning house, the friends' car): groups of their own, so
+# the title screen and the arrival can show the same yard on a quiet evening (`FinaleArena.set_aftermath`).
+WRECK_GROUPS = {LIT: "Wreck", PROPS: "Wreck", GLOW: "WreckGlow", ADD: "WreckAdd", SHADOW: "WreckShadow"}
 MAT, MAT_GLOW, MAT_ADD = ex.MAT, ex.MAT_GLOW, ex.MAT_ADD
 
 SNOW = ex.SNOW
@@ -265,8 +276,30 @@ def _window_outside(kit: Kit) -> None:
                     MAT, SHUTTER, smooth=False)
         kit.add(HOUSE, mk.box(0.035, width, 0.06, 0.004), place((x + 0.04, yy, z0 + leaf * 0.25)), MAT, SHUTTER, smooth=False)
         kit.add(HOUSE, mk.box(0.035, width, 0.06, 0.004), place((x + 0.04, yy, z1 - leaf * 0.25)), MAT, SHUTTER, smooth=False)
+    _window_casing(kit, place((OX, win["center_y"], 0.0), rot_z_deg=-90.0), win["width"], z0, z1)
     # The room's light falls out of the window onto the snow.
-    ex._light_pool(kit, OX + 1.5, win["center_y"], 2.4, ex.WINDOW_LIGHT, 0.32, 0.6, 0.0)
+    ex._light_pool(kit, OX + 1.5, win["center_y"], 2.4, ex.WINDOW_LIGHT, 0.32, 0.6, 0.0, WINDOW_ADD)
+
+
+def _window_casing(kit: Kit, frame: Matrix, width: float, sill_z: float, top_z: float) -> None:
+    """Closes the wall round a window's opening. The logs are left out in whole courses, so the hole in them is taller
+    and rougher than the window, and the room's walls are one-sided: without this the room showed under the sill and
+    the snow between the two sills (the user, 2026-12-10). Four dark boards through the wall's thickness, from the
+    room's outer face (local y 0, `frame`: x along the wall, +y outwards) to just inside the logs' outer side, lapping
+    over the logs' cut ends, and the sill board carried in to the room's own sill."""
+    half = width * 0.5
+    depth = LOG_R * 0.3 + LOG_R - 0.005          # to just inside the logs' outer side
+    lap = 0.30                                   # more than a course of logs (LOG_STEP), so no gap is left
+    wood = (0.20, 0.14, 0.10)
+    span_z = (top_z + 0.03 + lap) - (sill_z - 0.035 - lap)
+    mid_z = ((top_z + 0.03 + lap) + (sill_z - 0.035 - lap)) * 0.5
+    for sx in (-1.0, 1.0):                       # the jambs, outside the room's reveal boards
+        kit.add(HOUSE, mk.box(0.12, depth, span_z, 0.0), frame @ place((sx * (half + 0.03 + 0.06), depth * 0.5, mid_z)), MAT, wood, smooth=False)
+    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, depth * 0.5, sill_z - 0.035 - lap * 0.5)), MAT, wood, smooth=False)
+    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, depth * 0.5, top_z + 0.03 + lap * 0.5)), MAT, wood, smooth=False)
+    # The sill board from the room's sill out under the snow-capped outer sill.
+    kit.add(HOUSE, mk.box(width + 0.06, depth + 0.06, 0.035, 0.0), frame @ place((0.0, (depth + 0.06) * 0.5, sill_z - 0.0175)), MAT,
+            (0.30, 0.22, 0.15), smooth=False)
 
 
 def _front_window_outside(kit: Kit) -> None:
@@ -283,8 +316,9 @@ def _front_window_outside(kit: Kit) -> None:
     kit.add(HOUSE, mk.box(x1 - x0 + 0.36, 0.07, 0.12, 0.008), place((cx, y, z1 + 0.10)), MAT, trim, smooth=False)
     kit.add(HOUSE, mk.box(x1 - x0 + 0.30, 0.14, 0.06, 0.008), place((cx, y - 0.03, z0 - 0.05)), MAT, trim, smooth=False)
     kit.add(HOUSE, mk.box(x1 - x0 + 0.26, 0.12, 0.05, 0.02), place((cx, y - 0.04, z0 - 0.005)), MAT, SNOW, smooth=False)
+    _window_casing(kit, place((cx, -OY, 0.0), rot_z_deg=180.0), fw["width"], z0, z1)
     # The room's light falls out onto the snow in front, the long way out from the wall.
-    ex._light_pool(kit, cx, -OY - 1.7, 2.7, ex.WINDOW_LIGHT, 0.50, 0.78, math.pi * 0.5)
+    ex._light_pool(kit, cx, -OY - 1.7, 2.7, ex.WINDOW_LIGHT, 0.50, 0.78, math.pi * 0.5, WINDOW_ADD)
 
 
 def _porch_outside(kit: Kit, rec: Record) -> None:
@@ -323,8 +357,8 @@ def _porch_outside(kit: Kit, rec: Record) -> None:
     iron = (0.06, 0.06, 0.07)
     kit.add(HOUSE, mk.box(0.03, 0.03, 0.30, 0.003), place((lx, ly, lz + 0.30)), MAT, iron, smooth=False)
     kit.add(HOUSE, mk.cylinder(0.075, 0.035, 6, radius_top=0.03), place((lx, ly, lz + 0.14)), MAT, iron, smooth=False)
-    kit.add(GLOW, mk.cylinder(0.055, 0.16, 6, radius_top=0.07), place((lx, ly, lz + 0.03)), MAT_GLOW, LANTERN, smooth=False)
-    ex._light_pool(kit, lx, ly - 1.1, 2.6, LANTERN, 0.30, 0.9, 0.0)
+    kit.add(PORCH_GLOW, mk.cylinder(0.055, 0.16, 6, radius_top=0.07), place((lx, ly, lz + 0.03)), MAT_GLOW, LANTERN, smooth=False)
+    ex._light_pool(kit, lx, ly - 1.1, 2.6, LANTERN, 0.30, 0.9, 0.0, PORCH_ADD)
     rec.lamps.append({"id": "porch", "position": (lx, ly, lz + 0.03), "color": LANTERN, "energy": 1.6, "range": 6.5, "lights_world": True})
 
 
@@ -735,7 +769,7 @@ def build_yard_colliders(rec: Record) -> None:
 def build_burning_house(kit: Kit, rng: random.Random, rec: Record) -> None:
     """The first house of the village by the road, on fire: dark windows glowing orange, flames on the roof."""
     x, y = BURNING_HOUSE
-    ex._house(kit, rng, x, y, 6.5, 5.0, 2.8, 180.0, ex.WALL_WHITE, 3, True, 1.0)        # its front (lit windows) north
+    ex._house(kit, rng, x, y, 6.5, 5.0, 2.8, 180.0, ex.WALL_WHITE, 3, True, 1.0, ("bright",) * 3)        # its front (lit windows) north
     z = ex.ground_height(x, y)
     for i in range(9):
         fx = x + rng.uniform(-2.8, 2.8)
@@ -847,6 +881,19 @@ def pine_colliders(rec: Record, pines: Sequence[Tuple[float, float, float]]) -> 
     return count
 
 
+@contextmanager
+def finale_only(kit: Kit):
+    """Everything built inside goes to the finale's own groups (`WRECK_GROUPS`) instead of the shared ones. The
+    pieces and the random numbers are the same as without it."""
+    before = {group: len(kit.groups.get(group, [])) for group in WRECK_GROUPS}
+    yield
+    for group, target in WRECK_GROUPS.items():
+        new = kit.groups.get(group, [])[before[group]:]
+        if new:
+            kit.groups[group] = kit.groups[group][:before[group]]
+            kit.groups.setdefault(target, []).extend(new)
+
+
 def build_arena(kit: Kit) -> Tuple[Record, Dict[str, Any]]:
     rec = Record()
     world = build_world(kit)
@@ -854,11 +901,13 @@ def build_arena(kit: Kit) -> Tuple[Record, Dict[str, Any]]:
     rng = random.Random(2612)
     build_house(kit, rng, rec)
     build_road(kit, rng, rec)
-    build_blockade(kit, rng, rec)
-    build_lane_ends(kit, rng, rec)
+    with finale_only(kit):
+        build_blockade(kit, rng, rec)
+        build_lane_ends(kit, rng, rec)
     build_borders(kit, rng, rec)
     build_yard_colliders(rec)
-    build_burning_house(kit, rng, rec)
+    with finale_only(kit):
+        build_burning_house(kit, rng, rec)
     build_ground_collision(kit)
     build_spawns(rec)
     e = L.EXTERIOR

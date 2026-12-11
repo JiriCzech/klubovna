@@ -73,6 +73,7 @@ const DYNAMIC: Dictionary[String, Dictionary] = {
 	"M_Fabric": {"set": "fabric", "double_sided": true},
 	"M_Paint": {"roughness": 0.82},
 	"M_Gloss": {"roughness": 0.30},
+	"M_Iron": {"roughness": 0.55},
 	"M_Glass": {"roughness": 0.12, "alpha": 0.42, "double_sided": true},
 }
 

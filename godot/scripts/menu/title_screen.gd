@@ -1,7 +1,10 @@
 extends Control
-## The title screen: the clubhouse seen from its yard on a winter night, the lit front window and the porch, behind a
-## short menu. The yard is the finale's arena with its gate shut (`FinaleArena`); without the arena assets the view
-## falls back to the room from inside.
+## The title screen: the clubhouse seen from its yard on a winter night, waiting dark for the first one to come (the
+## lights off, the stove cold, the door shut; a light wind and snow that comes and goes: `YardNight`), behind a short
+## menu. The yard is the finale's arena with its gate shut (`FinaleArena`); without the arena assets the view falls
+## back to the lit room from inside. "Nový večer" plays the arrival here (`ArrivalScene`: the player's character walks
+## in through the gate, unlocks, switches the light on, and the view glides into its eyes); the game scene, loaded in
+## the background meanwhile, then takes over from exactly that view (`EveningStart.Mode.ARRIVED`).
 ##
 ##   godot --path godot res://scenes/menu/title_screen.tscn
 ##   ... -- --shots=<dir>   saves title.png, title_settings.png and title_credits.png, prints TITLE_OK, quits
@@ -24,17 +27,28 @@ const INSIDE_TARGET: Vector3 = Vector3(0.0, 1.05, -0.6)
 const INSIDE_FOV: float = 70.0
 const FIRE_LEVEL: float = 0.85
 const MENU_LEFT: float = 132.0
+## At "Nový večer" the menu and the darkness behind it fade out together.
+const MENU_FADE_SEC: float = 1.4
+const SHADE_FADE_SEC: float = 1.4
 
 ## The view the camera drifts round; a look check sets it with `set_view()`.
 var view_eye: Vector3 = VIEW_EYE
 var view_target: Vector3 = VIEW_TARGET
 ## The camera's slow drift; a look check turns it off to compare views.
 var drift: bool = true
+## The yard's night (the waiting clubhouse, the wind, the snow); null without the arena assets.
+var night: YardNight = null
+## The arrival that "Nový večer" plays (the walk from the gate into the room); null without the arena assets.
+var arrival: ArrivalScene = null
 
+var _arriving: bool = false
+var _game_requested: bool = false
+var _menu_shades: Array[CanvasItem] = []
 var _container: SubViewportContainer = null
 var _world: SubViewport = null
 var _room: ClubhouseRoom = null
 var _arena: FinaleArena = null
+var _audio: MenuAudio = null
 var _camera: Camera3D = null
 var _menu: VBoxContainer = null
 var _first_item: Button = null
@@ -70,6 +84,9 @@ func _ready() -> void:
 	_first_item.grab_focus.call_deferred()
 	if not _shots_dir.is_empty():
 		_take_shots.call_deferred()
+	elif arrival != null:
+		# The game scene loads in the background while the menu waits.
+		_game_requested = ResourceLoader.load_threaded_request(App.CLUBHOUSE_SCENE) == OK
 
 
 func _process(delta: float) -> void:
@@ -79,7 +96,13 @@ func _process(delta: float) -> void:
 	if drift:
 		_time += delta
 	var eye: Vector3 = view_eye + Vector3(sin(_time * 0.11) * DRIFT_EYE.x, sin(_time * 0.07 + 1.0) * DRIFT_EYE.y, cos(_time * 0.09) * DRIFT_EYE.z)
-	_camera.look_at_from_position(eye, view_target + Vector3(sin(_time * 0.05) * DRIFT_AIM, 0.0, 0.0))
+	var target: Vector3 = view_target + Vector3(sin(_time * 0.05) * DRIFT_AIM, 0.0, 0.0)
+	if _arriving:
+		# The arrival moves the camera now; it starts from this view.
+		arrival.menu_eye = eye
+		arrival.menu_target = target
+		return
+	_camera.look_at_from_position(eye, target)
 
 
 ## Puts the camera on another view (for a look check of candidate views).
@@ -111,12 +134,12 @@ func _build_backdrop() -> void:
 		add_child(_container)
 		_world = SubViewport.new()
 		_world.own_world_3d = true
+		_world.audio_listener_enable_3d = true      # off by default in a SubViewport: the arrival's 3D sounds would be silent
 		_world.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		_container.add_child(_world)
 		_room = ClubhouseRoom.new()
 		_room.name = "Room"
 		_world.add_child(_room)
-		_room.set_fire_level(FIRE_LEVEL)
 		_camera = Camera3D.new()
 		_camera.near = 0.05
 		_world.add_child(_camera)
@@ -126,20 +149,39 @@ func _build_backdrop() -> void:
 			_arena.gate_open = false
 			_world.add_child(_arena)
 			_arena.setup(_room)
+			# Nobody is here yet: the clubhouse waits dark in the wind and the snow.
+			night = YardNight.new()
+			night.name = "Night"
+			_world.add_child(night)
+			night.setup(_room, _arena)
+			night.set_waiting()
+			# The one who comes: the player's character, as dressed in Šatní skříň.
+			arrival = ArrivalScene.new()
+			arrival.name = "Arrival"
+			_world.add_child(arrival)
+			arrival.setup(_room, _arena, night, _camera, CharacterStore.load_character())
+			arrival.finished.connect(_on_arrived)
 			_camera.fov = VIEW_FOV
 			_camera.far = VIEW_FAR
 		else:
+			_room.set_fire_level(FIRE_LEVEL)
 			view_eye = INSIDE_EYE
 			view_target = INSIDE_TARGET
 			_camera.fov = INSIDE_FOV
 			_camera.far = 40.0
+		_audio = MenuAudio.new()
+		_audio.name = "Audio"
+		_world.add_child(_audio)
+		_audio.setup(arrival, night)
 		_camera.look_at_from_position(view_eye, view_target)
 		_camera.current = true
 		QualitySettings.apply(QualitySettings.load_preset(), _world, _room.environment)
 
 	# Darkness on the menu's side and along the bottom edge keeps the text readable over any view.
-	add_child(_shade(Vector2(0.0, 0.5), Vector2(0.62, 0.5), 0.86))
-	add_child(_shade(Vector2(0.5, 1.0), Vector2(0.5, 0.55), 0.55))
+	_menu_shades.append(_shade(Vector2(0.0, 0.5), Vector2(0.62, 0.5), 0.86))
+	_menu_shades.append(_shade(Vector2(0.5, 1.0), Vector2(0.5, 0.55), 0.55))
+	for shade: CanvasItem in _menu_shades:
+		add_child(shade)
 
 
 func _shade(from: Vector2, to: Vector2, strength: float) -> TextureRect:
@@ -207,6 +249,7 @@ func _build_menu() -> void:
 	version.offset_bottom = -44.0
 	version.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(version)
+	_menu_shades.append(version)
 
 
 func _build_settings() -> void:
@@ -247,10 +290,76 @@ func _show_credits(open: bool) -> void:
 		_first_item.grab_focus()
 
 
-## A new player makes a character first; the creator then leads into the clubhouse.
+## "Nový večer". A new player makes a character first (the creator leads back here); then the character arrives at the
+## clubhouse (`ArrivalScene`) and the evening starts where the arrival ends.
 func _play() -> void:
+	if _arriving:
+		return
 	var has_character: bool = CharacterStore.load_character() != null
-	App.go_to(App.CLUBHOUSE_SCENE if has_character or CharacterCatalog.load_default() == null else App.CREATOR_SCENE)
+	if not has_character and CharacterCatalog.load_default() != null:
+		App.go_to(App.CREATOR_SCENE)
+	elif arrival != null:
+		_start_arrival()
+	else:
+		App.go_to(App.CLUBHOUSE_SCENE)
+
+
+func _start_arrival() -> void:
+	_arriving = true
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+	for item: Node in _menu.get_children():
+		var button: Button = item as Button
+		if button != null:
+			# Out of use, but looking as it did: a disabled, hovered or pressed button would change colour for a
+			# moment before the fade (the brown flash the user saw).
+			button.release_focus()
+			button.focus_mode = Control.FOCUS_NONE
+			button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var plain: StyleBox = button.get_theme_stylebox("normal")
+			for look: String in ["hover", "pressed", "focus", "hover_pressed"]:
+				button.add_theme_stylebox_override(look, plain)
+			var ink: Color = button.get_theme_color("font_color")
+			for look: String in ["font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+				button.add_theme_color_override(look, ink)
+	# The menu and the darkness behind it fade in one move, so the yard opens up for the walk.
+	var fade: Tween = create_tween().set_parallel(true)
+	fade.tween_property(_menu, "modulate:a", 0.0, MENU_FADE_SEC).set_trans(Tween.TRANS_SINE)
+	for shade: CanvasItem in _menu_shades:
+		fade.tween_property(shade, "modulate:a", 0.0, SHADE_FADE_SEC).set_trans(Tween.TRANS_SINE)
+	_audio.begin_arrival()
+	var hold: HoldSkip = HoldSkip.new()
+	hold.name = "HoldSkip"
+	hold.skipped.connect(arrival.skip)
+	add_child(hold)
+	arrival.start()
+
+
+## The arrival is over: the evening starts in the game scene, with the player where the arrival left the view.
+func _on_arrived(skipped: bool) -> void:
+	EveningStart.mode = EveningStart.Mode.ARRIVED
+	EveningStart.stand_at = arrival.stand_point()
+	EveningStart.look_at = arrival.look_point()
+	if skipped:
+		# The view jumps, so the change goes behind the usual fade.
+		App.go_to(App.CLUBHOUSE_SCENE)
+		return
+	# Both scenes show the same room from the same eye, so the change is a cut with nothing to see.
+	var next: PackedScene = null
+	if _game_requested:
+		next = ResourceLoader.load_threaded_get(App.CLUBHOUSE_SCENE) as PackedScene
+	if next == null:
+		next = load(App.CLUBHOUSE_SCENE) as PackedScene
+	_hand_over.call_deferred(next)
+
+
+## Puts the game scene in this one's place. This scene stays until the game has built itself, so the room's model and
+## lightmaps are not dropped and loaded again in between (the change would stand still for seconds).
+func _hand_over(next: PackedScene) -> void:
+	var tree: SceneTree = get_tree()
+	var game: Node = next.instantiate()
+	tree.root.add_child(game)
+	tree.current_scene = game
+	queue_free()
 
 
 func _show_settings(open: bool) -> void:
@@ -276,6 +385,11 @@ func _take_shots() -> void:
 	DirAccess.make_dir_recursive_absolute(_shots_dir)
 	await get_tree().create_timer(1.6).timeout
 	await _save_shot("title.png")
+	# The menu sounds: the camera's viewport hears 3D sounds, the tune plays and the wind has come up.
+	if _audio != null and not (_world.audio_listener_enable_3d and _audio.tune_playing() and _audio.wind_volume_db() > MenuAudio.SILENT_DB + 10.0):
+		print("TITLE_FAIL the menu sounds: listener %s, tune %s, wind %.1f dB" % [_world.audio_listener_enable_3d, _audio.tune_playing(), _audio.wind_volume_db()])
+		get_tree().quit(1)
+		return
 	_show_settings(true)
 	await _save_shot("title_settings.png")
 	_show_settings(false)

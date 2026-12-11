@@ -35,7 +35,7 @@ ITEM_MATERIALS: Dict[str, Tuple[Tuple[float, float, float], float, float, float]
     "M_TorchBody": ((0.07, 0.07, 0.08), 0.3, 0.45, 0.0),
     "M_TorchLens": ((1.0, 0.96, 0.86), 0.0, 0.2, 4.0),
 }
-LIT_GROUPS = ("Exterior", "House", "Props", "Gate")
+LIT_GROUPS = ("Exterior", "House", "Props", "Gate", "Wreck")
 
 
 def _parse_args() -> argparse.Namespace:
@@ -100,6 +100,7 @@ def main() -> None:
     for name in LIT_GROUPS:
         exterior.shade_exterior(groups[name], moonlit=True)
     exterior.shade_exterior(groups["ExteriorShadow"], moonlit=False)
+    exterior.shade_exterior(groups["WreckShadow"], moonlit=False)
     report["triangles"] = {}
     for name, obj in groups.items():
         obj.data.calc_loop_triangles()

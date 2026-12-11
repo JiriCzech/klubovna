@@ -29,6 +29,8 @@ const ARCADE_PLAY: String = "Hrát Vesmírnou hlídku"
 const LOOK_SPEED: float = 0.0024
 const THROW_SPEED: float = 6.5
 const CURTAIN_SEC: float = 0.9
+## Id of the front window's curtain zone (the east window's has none).
+const FRONT_CURTAINS_ID: String = "front"
 const HINT_SEC: float = 12.0
 const VERB_INTERACT: StringName = &"interact"
 const VERB_PRIMARY: StringName = &"primary"
@@ -37,6 +39,20 @@ const VERB_FOCUS: StringName = &"focus"
 const VERB_INFO: StringName = &"info"
 const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM", VERB_FOCUS: "F"}
 const CARD_BOX_ID: String = "card_game"
+## The lights the room starts without in `EveningStart.Mode.ARRIVAL` (the arcade's screen glows on its own).
+const DARK_START_LIGHTS: PackedStringArray = ["pendant", "fairy", "floor_lamp", "neon"]
+## The room's own sound (made by `tools/build_arrival_audio.py`): the neon's hum, which plays while the neon gives
+## light. Its level is the one the title scene's arrival ends on (`MenuAudio`, which a test compares), so the change
+## of scene has no step in the sound. No room tone: the room is silent until the stove burns (the user, 2026-12-10).
+const NEON_HUM: AudioStream = preload("res://assets/sounds/arrival/neon_hum_loop.ogg")
+const NEON_HUM_DB: float = 0.0
+const NEON_HUM_UNIT_SIZE: float = 2.5
+const NEON_HUM_MIN_LEVEL: float = 0.05
+## In the room the hum is a faint sound that is heard only close to the sign: `NEON_HUM_NEAR_DB` under the arrival's
+## level, and gone at `NEON_HUM_MAX_DISTANCE` m (Godot fades a 3D sound linearly to nothing there). The table in the
+## middle of the room is farther from the neon than that.
+const NEON_HUM_NEAR_DB: float = -8.0
+const NEON_HUM_MAX_DISTANCE: float = 3.0
 ## The friends of the evening: the seat each likes -> seed of their looks, in the order they come in
 ## (G3 slice B; the phone's roles a, b, c).
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
@@ -100,6 +116,7 @@ var _props: Dictionary[String, PropBody] = {}
 var _prop_holder: Node3D = null
 var _shards: Array[RigidBody3D] = []
 var _curtain_amount: float = 0.0
+var _front_curtain_amount: float = 0.0
 var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
 var _repeat_left: float = 0.0
@@ -156,13 +173,18 @@ var _station: Node3D = null                  # the arcade, the PC or the gramoph
 var _station_only: bool = false              # --station-test: only the arcade and the PC
 var _controls: RoomControls = null           # the light switch, the sockets, the drawers and the gramophone
 var _record_player: RecordPlayer = null
+var _stove_station: StoveStation = null      # lighting and feeding the stove by hand
+var _stove_audio: StoveAudio = null
 var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
+var _neon_hum: AudioStreamPlayer3D = null
+var _start_mode: EveningStart.Mode = EveningStart.Mode.DEFAULT     # how this evening starts (`EveningStart`)
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
 var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
 		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
 
 
 func _ready() -> void:
+	_start_mode = EveningStart.take()
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			_autotest_dir = arg.trim_prefix("--autotest=")
@@ -187,6 +209,7 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	_build_play()
+	_build_ambience()
 	_build_hud()
 	_build_evening()
 	var testing: bool = not _autotest_dir.is_empty()
@@ -213,6 +236,19 @@ func _ready() -> void:
 		get_window().size_changed.connect(_fit_view)
 		_fit_view.call_deferred()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## The mode this evening started in (`EveningStart`).
+func start_mode() -> EveningStart.Mode:
+	return _start_mode
+
+
+## The local player presses the wall switch by the door: both rockers go to `on` as a command to the state, which
+## the room then shows (the pendant, the fairy lights and, from them, the neon with its flicker). Returns whether
+## anything changed; pressing it to the state it is in does nothing. The arrival intro calls this at its light step,
+## and again with `true` when it is skipped.
+func press_wall_switch(on: bool = true) -> bool:
+	return _state.request_wall_switch(LOCAL_PARTICIPANT, on)
 
 
 ## The 3D view at the window's own pixels (the 2D around it is scaled to the window).
@@ -249,10 +285,25 @@ func _build_world() -> void:
 	_world.add_child(_room)
 
 
+## The neon's hum at the neon (it plays only while the neon gives light, see `_process`).
+func _build_ambience() -> void:
+	_neon_hum = AudioStreamPlayer3D.new()
+	_neon_hum.name = "NeonHum"
+	_neon_hum.stream = NEON_HUM
+	_neon_hum.unit_size = NEON_HUM_UNIT_SIZE
+	_neon_hum.max_distance = NEON_HUM_MAX_DISTANCE
+	_world.add_child(_neon_hum)
+	_neon_hum.global_position = ClubhouseRoom._vec(_room.data.get("neon", {}).get("center", [0.0, 2.03, -3.64]))
+
+
 func _build_play() -> void:
 	_room.build_collision()
 	_room.set_fire_level(0.0)
-	_state = ClubhouseState.new()
+	_state = ClubhouseState.new(EveningStart.is_dark(_start_mode))
+	if EveningStart.wall_switch_pressed(_start_mode):
+		# The arrival pressed the wall switch before this scene began; nothing listens to the state yet.
+		for switch_id: String in ClubhouseState.WALL_SWITCHES:
+			_state.switches[switch_id] = true
 	_state.prop_picked.connect(_on_prop_picked)
 	_state.prop_released.connect(_on_prop_released)
 	_state.prop_broke.connect(_on_prop_broke)
@@ -284,6 +335,13 @@ func _build_play() -> void:
 		var normal: Vector3 = ClubhouseRoom._vec(window["normal"])
 		zones.add_child(InteractZone.create(InteractZone.KIND_CURTAINS, "", Vector3(float(window["width"]) + 1.0, float(window["height"]) + 0.7, 0.36),
 				Transform3D(Basis(Vector3.UP, atan2(normal.x, normal.z)), ClubhouseRoom._vec(window["center"]) + normal * 0.14)))
+	# The front window's curtains: the same kind as the east window's, told apart by the id "front".
+	var front_window: Dictionary = _room.data.get("front_window", {})
+	if _room.has_front_curtains() and not front_window.is_empty():
+		var front_normal: Vector3 = ClubhouseRoom._vec(front_window["normal"])
+		# A little narrower than the east zone (+0.6, not +1.0) so it keeps clear of the door's and the wall switch's zones.
+		zones.add_child(InteractZone.create(InteractZone.KIND_CURTAINS, FRONT_CURTAINS_ID, Vector3(float(front_window["width"]) + 0.6, float(front_window["height"]) + 0.7, 0.36),
+				Transform3D(Basis(Vector3.UP, atan2(front_normal.x, front_normal.z)), ClubhouseRoom._vec(front_window["center"]) + front_normal * 0.14)))
 	for seat_id: String in _room.seat_ids():
 		var seat: Transform3D = _room.seat_transform(seat_id)
 		zones.add_child(InteractZone.create(InteractZone.KIND_SEAT, seat_id, Vector3(0.5, 0.95, 0.5),
@@ -295,6 +353,22 @@ func _build_play() -> void:
 	_world.add_child(_controls)
 	_controls.setup(_room, _state, zones, func() -> void: _enter_station(_record_player))
 	_record_player = _controls.record_player
+	if _room.stove != null:
+		_stove_station = StoveStation.new()
+		_stove_station.name = "StoveStation"
+		_world.add_child(_stove_station)
+		_stove_station.setup(_room, _state)
+		_stove_station.done.connect(func() -> void:
+			if _station == _stove_station:
+				_leave_station())
+		_stove_audio = StoveAudio.new()
+		_stove_audio.name = "StoveAudio"
+		_world.add_child(_stove_audio)
+		_stove_audio.setup(_room, _state)
+	if EveningStart.is_dark(_start_mode):
+		# The room starts with the lights the state says (all off); the rockers already follow the state.
+		for light_id: String in DARK_START_LIGHTS:
+			_room.set_light_level(light_id, 1.0 if _state.light_on(light_id) else 0.0)
 
 	_player = PlayerController.new()
 	_player.name = "Player"
@@ -304,6 +378,12 @@ func _build_play() -> void:
 	_world.add_child(_player)
 	var spawn: Transform3D = _room.spawn_transform()
 	_player.place_at(spawn.origin, spawn.basis.z)
+	if _start_mode == EveningStart.Mode.ARRIVAL:
+		_player.place_at(_room.door_inside(EveningStart.DOORWAY_DEPTH), _room.door_outside(0.0) - _room.door_outside(1.0))
+	elif _start_mode == EveningStart.Mode.ARRIVED:
+		# Exactly where the arrival's camera ended: in the character's eyes at the wall switch, looking at the neon.
+		_player.place_at(EveningStart.stand_at, EveningStart.look_at - EveningStart.stand_at)
+		_player.look_at_point(EveningStart.look_at)
 	_participants[_player.participant_id] = _player
 	_build_friends()
 	_build_card_table()
@@ -374,6 +454,9 @@ func _enter_station(station: Node3D) -> void:
 	elif station == _record_player:
 		view = _record_player.focus_view()
 		fov = _record_player.focus_fov()
+	elif station == _stove_station:
+		view = _stove_station.focus_view()
+		fov = _stove_station.focus_fov()
 	else:
 		view = _pc.focus_view()
 		fov = RetroPc.FOCUS_FOV
@@ -382,6 +465,14 @@ func _enter_station(station: Node3D) -> void:
 	if station == _record_player:
 		# After the camera: the pointer starts in the middle of the view the player now sees.
 		_record_player.enter()
+	elif station == _stove_station:
+		# A piece of wood carried to the stove is in the hand game's hand; the carried body hides meanwhile.
+		var carried: PropBody = _props.get(_state.held_prop(_player.participant_id))
+		var piece: String = ""
+		if carried != null and carried.kind == ClubhouseState.KIND_LOG:
+			piece = carried.mesh_names[0]
+			carried.visible = false
+		_stove_station.enter(_player.participant_id, piece)
 	_crosshair.visible = false
 	_prompt.offset_bottom = PROMPT_BOTTOM_FOCUS
 	if _autotest_dir.is_empty():
@@ -395,6 +486,11 @@ func _leave_station() -> void:
 		_arcade.leave()
 	elif _station == _record_player:
 		_record_player.leave()
+	elif _station == _stove_station:
+		_stove_station.leave()
+		var carried: PropBody = _props.get(_state.held_prop(_player.participant_id))
+		if carried != null:
+			carried.visible = true
 	else:
 		_pc.leave()
 	_station = null
@@ -411,6 +507,8 @@ func _station_key(event: InputEventKey) -> bool:
 		return _arcade.key(event)
 	if _station == _record_player:
 		return _record_player.key(event)
+	if _station == _stove_station:
+		return _stove_station.key(event)
 	return _pc.key(event)
 
 
@@ -428,6 +526,11 @@ func _station_mouse(event: InputEvent) -> void:
 			_record_player.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
 		elif event is InputEventMouseButton:
 			_record_player.mouse_button(event as InputEventMouseButton)
+	elif _station == _stove_station:
+		if event is InputEventMouseMotion:
+			_stove_station.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
+		elif event is InputEventMouseButton:
+			_stove_station.mouse_button(event as InputEventMouseButton)
 	elif event is InputEventMouseButton:
 		_arcade.mouse_button(event as InputEventMouseButton)
 
@@ -441,6 +544,8 @@ func _on_pc_power_changed(on: bool) -> void:
 func _station_prompt() -> String:
 	if _station == _record_player:
 		return _record_player.prompt()
+	if _station == _stove_station:
+		return _stove_station.prompt()
 	return _arcade.prompt() if _station == _arcade else _pc.prompt()
 
 
@@ -930,13 +1035,29 @@ func _process(delta: float) -> void:
 		_arcade.tick(delta)
 	if _pc != null:
 		_pc.tick(delta)
-	var fire: float = _state.fire_level()
-	if absf(fire - _room.get_fire_level()) > 0.002:
-		_room.set_fire_level(fire)
+	# The neon hums while it gives light, with its flicker (the room's level follows its plug and its rocker).
+	var neon_level: float = _room.get_light_level("neon")
+	if neon_level > NEON_HUM_MIN_LEVEL:
+		if not _neon_hum.playing:
+			_neon_hum.play()
+		_neon_hum.volume_db = NEON_HUM_DB + NEON_HUM_NEAR_DB + linear_to_db(neon_level)
+	elif _neon_hum.playing:
+		_neon_hum.stop()
+	# The stove: the firebox shows the fire as it is, and the room gets the light that fits its stage.
+	if _room.stove != null:
+		_room.stove.show_fire(_state.stove)
+	var firelight: Dictionary = StoveView.room_light(_state.stove)
+	_room.set_fire_tone(firelight["tint"], float(firelight["flicker"]), float(firelight["pace"]))
+	if absf(float(firelight["level"]) - _room.get_fire_level()) > 0.002:
+		_room.set_fire_level(float(firelight["level"]))
 	var curtain_target: float = 1.0 if _state.curtains_closed else 0.0
 	if not is_equal_approx(_curtain_amount, curtain_target):
 		_curtain_amount = move_toward(_curtain_amount, curtain_target, delta / CURTAIN_SEC)
 		_room.set_curtains_closed(smoothstep(0.0, 1.0, _curtain_amount))
+	var front_target: float = 1.0 if _state.front_curtains_closed else 0.0
+	if not is_equal_approx(_front_curtain_amount, front_target):
+		_front_curtain_amount = move_toward(_front_curtain_amount, front_target, delta / CURTAIN_SEC)
+		_room.set_front_curtains_closed(smoothstep(0.0, 1.0, _front_curtain_amount))
 
 	if _autotest_dir.is_empty():
 		var direction: Vector2 = Vector2.ZERO
@@ -975,7 +1096,7 @@ func _process(delta: float) -> void:
 		_record_player.camera_free = not _player.focus_blending()
 		_player.nudge_focus(_record_player.focus_view(), _record_player.focus_fov())
 	if _talk != null:
-		_talk.set_warmth(_state.fire_level())
+		_talk.set_warmth(_state.stove_heat())
 		_talk.tick(delta)
 	_tick_evening(delta)
 	_update_talk_hud()
@@ -1212,7 +1333,7 @@ func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
 	var problems: PackedStringArray = _talk.setup(TableTalk.read_file(), talk_seats, 2026 if testing else randi())
 	for problem: String in problems:
 		push_error("TableTalk: %s: %s" % [TableTalk.DEFAULT_FILE, problem])
-	_talk.set_warmth(_state.fire_level())
+	_talk.set_warmth(_state.stove_heat())
 	_card_rules.happened.connect(_talk.on_event)
 	_talk.spoke.connect(_on_friend_spoke)
 	_card_table.resting_face = _talk.resting_face
@@ -1305,7 +1426,10 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 		out[VERB_SECONDARY] = {"text": "Položit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)}
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_LOG:
 			if _state.can_add_log(who):
-				out[VERB_INTERACT] = {"text": "Přiložit", "run": func() -> void: _state.request_add_log(who)}
+				if player == _player and _stove_station != null:
+					out[VERB_INTERACT] = {"text": "Přiložit", "run": func() -> void: _enter_station(_stove_station)}
+				else:
+					out[VERB_INTERACT] = {"text": "Přiložit", "run": func() -> void: _state.request_add_log(who)}
 			else:
 				out[VERB_INFO] = {"text": "Kamna jsou plná"}
 		return out
@@ -1317,14 +1441,26 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 		match zone.kind:
 			InteractZone.KIND_STOVE:
 				if _state.stove_lit:
-					out[VERB_INFO] = {"text": "Kamna hoří"}
+					if _state.stove.door_open:
+						out[VERB_INTERACT] = {"text": "Zavřít dvířka", "run": func() -> void: _state.request_stove_door(who, false)}
+					else:
+						out[VERB_INFO] = {"text": "Kamna hoří"}
 				elif _state.can_light_stove():
-					out[VERB_INTERACT] = {"text": "Zatopit", "run": func() -> void: _state.request_light_stove(who)}
+					if player == _player and _stove_station != null:
+						out[VERB_INTERACT] = {"text": "Zatopit", "run": func() -> void: _enter_station(_stove_station)}
+					else:
+						out[VERB_INTERACT] = {"text": "Zatopit", "run": func() -> void: _state.request_light_stove(who)}
+				elif _state.can_prepare_stove():
+					out[VERB_INTERACT] = {"text": "Připravit oheň", "run": func() -> void: _state.request_prepare_stove(who)}
 				else:
-					out[VERB_INFO] = {"text": "Do kamen chybí poleno"}
+					out[VERB_INFO] = {"text": "V kamnech je jen žhavo"}
 			InteractZone.KIND_CURTAINS:
-				out[VERB_INTERACT] = {"text": "Roztáhnout závěsy" if _state.curtains_closed else "Zatáhnout závěsy",
-						"run": func() -> void: _state.request_toggle_curtains(who)}
+				if zone.id == FRONT_CURTAINS_ID:
+					out[VERB_INTERACT] = {"text": "Roztáhnout závěsy" if _state.front_curtains_closed else "Zatáhnout závěsy",
+							"run": func() -> void: _state.request_toggle_front_curtains(who)}
+				else:
+					out[VERB_INTERACT] = {"text": "Roztáhnout závěsy" if _state.curtains_closed else "Zatáhnout závěsy",
+							"run": func() -> void: _state.request_toggle_curtains(who)}
 			InteractZone.KIND_SEAT:
 				if _state.can_sit(who, zone.id):
 					out[VERB_INTERACT] = {"text": "Sednout si", "run": func() -> void: _state.request_sit(who, zone.id)}
@@ -2820,12 +2956,11 @@ func _test_talk_moods(out: Dictionary) -> PackedStringArray:
 	_talk.mood(seat).nalada = saved
 	out["talk_resting_faces"] = faces
 	# The stove goes out: comfort falls over minutes of the test's time.
-	var fuel: float = _state.stove_fuel_sec
-	var lit: bool = _state.stove_lit
+	var fire_before: Dictionary = _state.stove.snapshot()
 	var comfort: Array[float] = []
 	for index: int in range(_talk.seat_count()):
 		comfort.append(_talk.mood(index).pohoda if _talk.is_friend(index) else 0.0)
-	_state.stove_fuel_sec = 0.0
+	_state.stove.make_cold()
 	await get_tree().process_frame
 	await get_tree().process_frame
 	if _state.fire_level() > 0.0 or _talk.mood(seat).warmth > 0.0:
@@ -2858,8 +2993,7 @@ func _test_talk_moods(out: Dictionary) -> PackedStringArray:
 	if not said_cold:
 		problems.append("nobody said that it got cold when the stove went out")
 	# Put the room and the moods back.
-	_state.stove_fuel_sec = fuel
-	_state.stove_lit = lit
+	_state.stove.restore(fire_before)
 	for index: int in range(_talk.seat_count()):
 		if _talk.is_friend(index):
 			_talk.mood(index).pohoda = comfort[index]
@@ -3167,6 +3301,8 @@ func _phone_up() -> void:
 			refusal = "Od automatu nejdřív odejdi [Esc]"
 		elif _station == _record_player:
 			refusal = "Od gramofonu nejdřív odejdi [Esc]"
+		elif _station == _stove_station:
+			refusal = "Od kamen nejdřív odejdi [Esc]"
 		else:
 			refusal = "Od počítače nejdřív odejdi [Esc]"
 	elif _player.is_focused():
@@ -3294,6 +3430,99 @@ func _gramophone_click(target: String) -> void:
 	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
 	await _frames(2)
 	_record_player.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
+	await _frames(2)
+
+
+## Lights the stove the way a player does, standing at its door (`StoveStation`): opens the door, scratches a
+## match too slowly once, strikes it, holds it to the paper, shuts the door; the station then lets the player go.
+func _light_stove_by_hand(door_open: bool = false) -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	var station: StoveStation = _stove_station
+	if not door_open:
+		await _seconds(0.7)                               # the view comes to the door
+		await _stove_pull_door(1.0)
+	if not _state.stove.door_open:
+		problems.append("a pull on the stove's door did not open it")
+		return problems
+	if not await _wait_for(func() -> bool: return station.box_ready(), 3.0):
+		problems.append("the matchbox did not come to the hand")
+		return problems
+	await _shot("05b_matchbox_in_hand", true)
+	# A slow stroke only scratches.
+	await _stove_stroke(0.5)
+	if station.tries != 1 or station.match_state == StoveStation.MatchState.BURNING:
+		problems.append("a slow stroke did not just scratch (tries %d, state %d)" % [station.tries, station.match_state])
+	# A fast one lights the match.
+	await _stove_stroke(0.04)
+	if station.match_state != StoveStation.MatchState.BURNING:
+		problems.append("a fast stroke did not light the match")
+		return problems
+	await _shot("05c_match_burning", true)
+	station.move_pointer_to(station.screen_point_of("aside"))
+	await _seconds(0.6)
+	if _state.stove_lit:
+		problems.append("the fire caught with the match away from the paper")
+	station.move_pointer_to(station.screen_point_of("paper"))
+	await _seconds(0.5)
+	await _shot("05d_match_at_paper", true)
+	if not await _wait_for(func() -> bool: return _state.stove_lit, StoveFire.PAPER_TAKE_SEC + 2.0):
+		problems.append("the match held at the paper did not light the fire")
+		return problems
+	await _seconds(1.0)
+	await _shot("05e_paper_caught", true)
+	await _stove_pull_door(-1.0)
+	if _state.stove.door_open:
+		problems.append("a pull on the open door did not shut it")
+	if not await _wait_for(func() -> bool: return _station == null, 4.0):
+		problems.append("the player was not let go after the door was shut on the fire")
+	for sound: StringName in [&"door_open", &"hinge", &"rattle", &"scratch", &"strike", &"paper_catch", &"door_shut"]:
+		if int(station.sounds_played.get(sound, 0)) < 1:
+			problems.append("the sound '%s' was not played at the stove" % sound)
+	return problems
+
+
+func _stove_click(target: String) -> void:
+	_stove_station.move_pointer_to(_stove_station.screen_point_of(target))
+	await _frames(2)
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
+	await _frames(2)
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
+	await _frames(2)
+
+
+## Takes the stove's door and pulls it by `share` of its whole swing (negative = towards shut), then lets go.
+func _stove_pull_door(share: float) -> void:
+	var from: Vector2 = _stove_station.screen_point_of("door")
+	_stove_station.move_pointer_to(from)
+	await _frames(2)
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
+	var travel: Vector2 = _stove_station.door_pull() * share
+	var began: int = Time.get_ticks_msec()
+	var done: float = 0.0
+	while done < 1.0:
+		await _frames(1)
+		done = clampf(float(Time.get_ticks_msec() - began) / 450.0, 0.0, 1.0)
+		_stove_station.move_pointer_to(from + travel * done)
+	await _seconds(0.35)
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
+	await _frames(2)
+
+
+## A stroke of the match along the box's striking side that takes `seconds` (by the clock, not by frames: the
+## hand game times the stroke).
+func _stove_stroke(seconds: float) -> void:
+	var from: Vector2 = _stove_station.screen_point_of("box")
+	var to: Vector2 = _stove_station.screen_point_of("box_end")
+	_stove_station.move_pointer_to(from)
+	await _frames(2)
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, true))
+	var began: int = Time.get_ticks_msec()
+	var share: float = 0.0
+	while share < 1.0:
+		await _frames(1)
+		share = clampf(float(Time.get_ticks_msec() - began) / (seconds * 1000.0), 0.0, 1.0)
+		_stove_station.move_pointer_to(from.lerp(to, share))
+	_stove_station.mouse_button(_mouse_event(MOUSE_BUTTON_LEFT, false))
 	await _frames(2)
 
 
@@ -3823,6 +4052,22 @@ func _view_patch(world_point: Vector3, half: int) -> Color:
 	return sum / float(maxi(count, 1))
 
 
+## The share of the pixels around `world_point` on screen (a square of 2 x `half`) that are lit (brightness over 0.2).
+func _view_patch_lit(world_point: Vector3, half: int) -> float:
+	await RenderingServer.frame_post_draw
+	var image: Image = _world.get_texture().get_image()
+	var center: Vector2i = Vector2i(_player.active_camera().unproject_position(world_point))
+	var lit: int = 0
+	var count: int = 0
+	for y: int in range(center.y - half, center.y + half):
+		for x: int in range(center.x - half, center.x + half):
+			if x >= 0 and y >= 0 and x < image.get_width() and y < image.get_height():
+				count += 1
+				if image.get_pixel(x, y).get_luminance() > 0.2:
+					lit += 1
+	return float(lit) / float(maxi(count, 1))
+
+
 static func _rgb(color: Color) -> Array[float]:
 	return [snappedf(color.r, 0.01), snappedf(color.g, 0.01), snappedf(color.b, 0.01)]
 
@@ -3870,8 +4115,13 @@ func _play_stations() -> Dictionary:
 	# The screen shows the game's night-blue picture (a broken screen material renders brown or black).
 	var arcade_patch: Color = await _view_patch(_arcade.screen_center(), 80)
 	out["arcade_screen_rgb"] = _rgb(arcade_patch)
-	if arcade_patch.b < arcade_patch.r + 0.03:
-		problems.append("the arcade screen does not show the game (rgb %s)" % [_rgb(arcade_patch)])
+	# The game draws bright ships and stars on a nearly black sky (`ArcadeScreen.COL_BG`), so the patch's mean is
+	# close to black; a working screen has some lit pixels in it and is not brown.
+	# Measured on three runs (2026-12-10): 0.0015 to 0.022 of a 280 px square, by what the game shows just then.
+	var arcade_lit: float = await _view_patch_lit(_arcade.screen_center(), 140)
+	out["arcade_screen_lit"] = snappedf(arcade_lit, 0.0001)
+	if arcade_lit < 0.0003 or (arcade_patch.r > 0.1 and arcade_patch.r > arcade_patch.b + 0.05):
+		problems.append("the arcade screen does not show the game (rgb %s, lit pixels %.4f)" % [_rgb(arcade_patch), arcade_lit])
 	out["arcade_score_8s"] = screen.game.score
 	out["arcade_wave_8s"] = screen.game.wave
 	if screen.game.score <= 0:
@@ -4874,7 +5124,7 @@ func _run_autotest() -> void:
 	# 4. Take a log, put it into the stove, light the stove.
 	var stove_position: Vector3 = ClubhouseRoom._vec(_room.data["stove"]["position"])
 	var stove_front: Vector3 = ClubhouseRoom._vec(_room.data["stove"]["front"])
-	var log_body: PropBody = _props.get("log_3")
+	var log_body: PropBody = _props.get("log_6")
 	if log_body == null:
 		problems.append("no log to pick up")
 	else:
@@ -4883,7 +5133,7 @@ func _run_autotest() -> void:
 		if aimed != log_body:
 			problems.append("aiming at the top log hits %s" % (String(aimed.name) if aimed != null else "nothing"))
 		await _shot("04_aim_at_log", true)
-		if not _act(_player, VERB_PRIMARY) or _state.held_prop(who) != "log_3":
+		if not _act(_player, VERB_PRIMARY) or _state.held_prop(who) != "log_6":
 			problems.append("the log was not picked up")
 		await _seconds(0.6)
 		report["carry_gap_m"] = snappedf((log_body.global_position - _player.hands().global_position).length(), 0.001)
@@ -4892,13 +5142,30 @@ func _run_autotest() -> void:
 		await _stand_and_look(stove_position, stove_front, 1.25)
 		await _seconds(0.4)
 		await _shot("05_log_at_stove", true)
-		if not _act(_player, VERB_INTERACT) or _state.stove_logs() != 1 or _props.has("log_3"):
+		# "Přiložit" with the piece in the hands: the hand game at the door. The door is opened, the piece laid in
+		# with a click; the fire is still only laid, so the matches come next without leaving.
+		if not _act(_player, VERB_INTERACT) or _station != _stove_station or not _stove_station.feeding():
+			problems.append("'Přiložit' did not bring the player with the piece to the stove's door")
+		else:
+			await _seconds(0.7)
+			await _stove_pull_door(1.0)
+			await _wait_for(func() -> bool: return _room.stove.door_amount() >= 0.95, 3.0)
+			_stove_station.move_pointer_to(_stove_station.screen_point_of("inside"))
+			await _seconds(0.5)
+			await _shot("05a_piece_at_the_door", true)
+			await _stove_click("inside")
+			await _seconds(StoveStation.LAY_SEC + 0.3)
+		if _state.stove_logs() != 3 or _props.has("log_6") or not _state.held_prop(who).is_empty():
 			problems.append("the log did not go into the stove")
 		if _state.fire_level() > 0.0:
 			problems.append("the stove burns before it was lit")
-		if not _act(_player, VERB_INTERACT) or not _state.stove_lit:
+		if _station != _stove_station:
+			problems.append("the player is not at the stove's door after laying the piece in")
+		else:
+			problems.append_array(await _light_stove_by_hand(true))
+		if not _state.stove_lit:
 			problems.append("the stove was not lit")
-		await _seconds(ClubhouseState.FIRE_KINDLE_SEC + 0.5)
+		await _seconds(StoveFire.CATCH_SEC + StoveFire.RISE_SEC + 0.5)
 		report["fire_level"] = snappedf(_room.get_fire_level(), 0.01)
 		if _room.get_fire_level() < 0.9:
 			problems.append("the fire did not catch (level %.2f)" % _room.get_fire_level())
@@ -5076,14 +5343,16 @@ func _run_autotest() -> void:
 	var drift: float = 0.0
 	var drifted: PackedStringArray = PackedStringArray()
 	for prop_id: String in _props:
-		if prop_id in ["log_3", "vase", "card_game"]:
+		if prop_id in ["log_6", "vase", "card_game"]:
 			continue
 		var moved: float = (_props[prop_id].global_position - rest[prop_id]).length()
+		# The wood lies in a heap in the basket: taking the top piece lets the ones under it settle a little.
+		var allowed: float = 0.08 if _state.prop_kind(prop_id) == ClubhouseState.KIND_LOG else 0.02
 		drift = maxf(drift, moved)
-		if moved > 0.02:
+		if moved > allowed:
 			drifted.append("%s %.2f" % [prop_id, moved])
 	report["untouched_prop_drift_m"] = snappedf(drift, 0.001)
-	if drift > 0.02:
+	if not drifted.is_empty():
 		problems.append("untouched props moved: %s" % ", ".join(drifted))
 
 	# 10b. The phone: out of the pocket with Tab, every app through its screen, back into the pocket.

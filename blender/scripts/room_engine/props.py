@@ -1,4 +1,5 @@
-"""Loose things in the clubhouse: logs, the card game box, the vase, the curtains and the door leaf.
+"""Loose things in the clubhouse: split firewood, the axe, the card game box, the vase, the curtains and the door
+leaf; and the devices (parts with named poses), among them the stove's door and what lies in its firebox.
 
 Every prop is built around its own origin in its own group (`Prop_<Name>`), so the room build exports
 it as a separate object (`Room_Prop_<Name>`) in the same GLB. Where each one stands goes to room.json.
@@ -16,17 +17,12 @@ from mathutils import Matrix, Vector
 
 from . import layout as L
 from . import meshkit as mk
-from .builders import (ALUMINIUM, BRASS, CABLE_WHITE, KOMODA_TINT, PLASTIC_WHITE, komoda_frame, plinth_top, plug_mesh, shade,
-                       shelf_cubby_matrix, socket_floor_point, socket_frame, tray_frame, turntable_frame, wall_matrix)
+from .builders import (ALUMINIUM, BRASS, CABLE_WHITE, KOMODA_TINT, PLASTIC_WHITE, firebox_frame, komoda_frame, plinth_top, plug_mesh, shade,
+                       shelf_cubby_matrix, socket_floor_point, socket_frame, stove_frame, tray_frame, turntable_frame, wall_matrix)
 from .meshkit import Color, Kit, place
 
 IDENTITY = Matrix.Identity(4)
 
-LOG_RADIUS = 0.05
-LOG_LENGTH = 0.36
-LOG_SIDES = 10
-# A log is a prism, not a round cylinder: it rests on a flat side and does not roll away.
-LOG_FLAT_RADIUS = LOG_RADIUS * math.cos(math.pi / LOG_SIDES)
 # The card game's box: width, depth (lid height), length of the cover, built standing (cover towards -Y)
 # and laid flat, cover up, in the shelf. In Godot the edition's look (`CardBox`) replaces this block.
 CARD_BOX_SIZE = (0.20, 0.065, 0.24)
@@ -41,34 +37,139 @@ VASE_SECTORS = 5
 VASE_SECTOR_STEPS = 4
 
 
-def _log(kit: Kit) -> None:
-    """One log lying along its local X axis, centred on the origin, with a flat side down."""
-    turn = place((0.0, 0.0, 0.0), rot_y_deg=90.0) @ Matrix.Rotation(math.pi / LOG_SIDES, 4, "Z")
-    bm = mk.cylinder(LOG_RADIUS, LOG_LENGTH, LOG_SIDES, bevel=0.004)
-    mk.uv_grain(bm, L.WOOD_TILE, 2, kit.rand_offset())
-    kit.add("Prop_Log", bm, turn, "M_Wood", (0.80, 0.70, 0.62))
-    for end in (-1.0, 1.0):
-        cap = mk.cylinder(LOG_RADIUS * 0.86, 0.004, LOG_SIDES)
-        mk.uv_grain(cap, 0.18, 0, kit.rand_offset())
-        kit.add("Prop_Log", cap, turn @ place((0.0, 0.0, end * (LOG_LENGTH * 0.5 + 0.001))), "M_Wood", (1.0, 0.93, 0.80))
+BARK: Color = (0.62, 0.54, 0.46)                 # greyish, so a piece reads as bark and split wood, not as a dark block
+SPLIT_FACE: Color = (1.0, 0.90, 0.72)
+SPLIT_END: Color = (0.92, 0.80, 0.62)
 
 
-def _log_placements(kit: Kit) -> List[Matrix]:
-    """Three logs stacked on the hearth and four standing in the basket, none touching another."""
-    out: List[Matrix] = []
-    gap = 0.002
-    half = LOG_RADIUS + gap
-    rise = math.sqrt((2.0 * LOG_RADIUS + gap) ** 2 - half ** 2)
-    sx, sy, sz = L.LOG_STACK["position"]
-    side = 2.0 * math.pi / LOG_SIDES
-    for dy, dz in ((-half, LOG_FLAT_RADIUS), (half, LOG_FLAT_RADIUS), (0.0, LOG_FLAT_RADIUS + rise + gap)):
-        out.append(place((sx, sy + dy, sz + dz + 0.001)) @ Matrix.Rotation(side * kit.rng.randrange(LOG_SIDES), 4, "X"))
-    bx, by = L.LOG_BASKET["position"]
-    spread = LOG_RADIUS + 0.006
-    for dx, dy in ((-spread, -spread), (spread, -spread), (spread, spread), (-spread, spread)):
-        out.append(place((bx + dx, by + dy, L.LOG_BASKET["floor_z"] + LOG_LENGTH * 0.5 + 0.006), rot_y_deg=90.0)
-                   @ Matrix.Rotation(side * kit.rng.randrange(LOG_SIDES), 4, "X"))
+def _half_outline(radius: float, rng: random.Random, steps: int = 7) -> List[Tuple[float, float]]:
+    """Cross-section of a log split in two, flat side down: (y, z) points, the flat side on z = 0 round y = 0.
+    The bark side is a little uneven."""
+    out = [(radius, 0.0)]
+    for i in range(1, steps):
+        a = math.pi * i / steps
+        r = radius * rng.uniform(0.93, 1.0)
+        out.append((r * math.cos(a), r * math.sin(a)))
+    out.append((-radius, 0.0))
     return out
+
+
+def _quarter_outline(radius: float, rng: random.Random, steps: int = 5) -> List[Tuple[float, float]]:
+    """Cross-section of a log split in four: (y, z) points, the split faces on z = 0 and y = 0, the bark between
+    (radius, 0) and (0, radius)."""
+    out = [(0.0, 0.0), (radius, 0.0)]
+    for i in range(1, steps):
+        a = 0.5 * math.pi * i / steps
+        r = radius * rng.uniform(0.93, 1.0)
+        out.append((r * math.cos(a), r * math.sin(a)))
+    out.append((0.0, radius))
+    return out
+
+
+def _split_piece(kit: Kit, group: str, outline: Sequence[Tuple[float, float]], length: float, shift: Tuple[float, float] = (0.0, 0.0)) -> None:
+    """A piece of split wood lying along its local X axis: `outline` (y, z) moved by `shift`, extruded over
+    `length`. The split faces and the ends are pale, the round side is bark."""
+    bm = mk.prism([(y + shift[0], z + shift[1]) for y, z in outline], length)
+    mk.uv_grain(bm, L.WOOD_TILE, 0, kit.rand_offset())
+    obj = kit.add(group, bm, IDENTITY, "M_Wood", BARK, smooth=False)
+    colors: List[Color] = []
+    for poly in obj.data.polygons:
+        n = poly.normal
+        if abs(n.x) > 0.9:
+            colors.append(SPLIT_END)
+        elif n.z < -0.9 or n.y < -0.9:
+            colors.append(SPLIT_FACE)
+        else:
+            colors.append(BARK)
+    _paint_faces(obj, colors)
+
+
+# Split firewood: halves (flat side down, stacked on the hearth) and quarters (standing in the basket). Each is
+# built round its own origin; `rest` is how far under the origin its flat side lies.
+SPLIT_HALF = {"radius": 0.055, "length": 0.28, "rest": 0.022}
+SPLIT_QUARTER = {"radius": 0.075, "length": 0.30, "rest": 0.030}
+SPLIT_VARIANTS = 2
+
+
+def _split_wood(kit: Kit) -> List[Dict[str, Any]]:
+    """The loose firewood, thrown into the basket: a pile lying in the middle (two halves on the bottom, two
+    quarters across them, a half on top) and five pieces standing on end against the rim on two sides, leaning
+    out by different amounts. Halves are `log_1`..`log_6` (`log_6` is the one on top of the pile), quarters
+    `log_7`..`log_10`. None touches another or the basket, so nothing moves until somebody takes a piece.
+
+    A standing piece's cross-section (the outline's y, z) lies in the floor plane turned by 90 degrees plus its
+    turn about Z: `away` is the direction in which its round side looks."""
+    rng = random.Random(5150)
+    half, quarter = SPLIT_HALF, SPLIT_QUARTER
+    for variant in range(SPLIT_VARIANTS):
+        _split_piece(kit, "Prop_SplitHalf%d" % variant, _half_outline(half["radius"], rng), half["length"], (0.0, -half["rest"]))
+        _split_piece(kit, "Prop_SplitQuarter%d" % variant, _quarter_outline(quarter["radius"], rng), quarter["length"],
+                     (-quarter["rest"], -quarter["rest"]))
+    out: List[Dict[str, Any]] = []
+    bx, by = L.LOG_BASKET["position"]
+    floor = L.LOG_BASKET["floor_z"] + 0.004
+
+    def add(index: int, kind: Dict[str, float], matrix: Matrix) -> None:
+        name = "Half" if kind is half else "Quarter"
+        out.append({"id": "log_%d" % index, "kind": "log", "mesh": "Room_Prop_Split%s%d" % (name, index % SPLIT_VARIANTS),
+                    "matrix": Matrix.Translation((bx, by, 0.0)) @ matrix, "shape": {"type": "convex", "rest_offset": kind["rest"]}})
+
+    def lie(index: int, kind: Dict[str, float], at: Tuple[float, float], under: float, turn_deg: float) -> None:
+        """Lying with its flat side down on the level `under`."""
+        add(index, kind, place((at[0], at[1], under + kind["rest"]), rot_z_deg=turn_deg))
+
+    def stand(index: int, kind: Dict[str, float], point: Tuple[float, float], away_deg: float, lean_deg: float, lean_y: float) -> None:
+        """On end. `point`: the middle of a half's flat side or a quarter's split corner; the round side looks
+        `away_deg`; the top leans `lean_deg` towards +y or -y (`lean_y`)."""
+        away = math.radians(away_deg)
+        reach = kind["rest"] * (1.0 if kind is half else math.sqrt(2.0))
+        turn = away_deg - (180.0 if kind is half else 135.0)
+        on_end = Matrix.Rotation(math.radians(turn), 4, "Z") @ Matrix.Rotation(math.radians(-90.0), 4, "Y")
+        lean = Matrix.Rotation(math.radians(lean_deg), 4, Vector((-lean_y, 0.0, 0.0)))
+        # Lifted a little, so the low edge of the leaning end stays above the basket's floor.
+        add(index, kind, Matrix.Translation((point[0] + reach * math.cos(away), point[1] + reach * math.sin(away), floor + 0.014))
+            @ lean @ on_end @ Matrix.Translation((kind["length"] * 0.5, 0.0, 0.0)))
+
+    # The pile: two halves on the floor, two quarters across them, a half across those.
+    on_halves = floor + half["radius"] + 0.002
+    on_quarters = on_halves + quarter["radius"] + 0.002
+    lie(1, half, (-0.010, -0.068), floor, 6.0)
+    lie(2, half, (0.012, 0.062), floor, 3.0)
+    lie(7, quarter, (-0.075, 0.0), on_halves, 84.0)
+    lie(8, quarter, (0.070, 0.004), on_halves, 97.0)
+    lie(6, half, (0.0, 0.010), on_quarters, 38.0)
+    # Standing against the rim: two on the north side, three on the south side.
+    stand(3, half, (0.058, 0.165), 90.0, 12.0, 1.0)
+    stand(9, quarter, (-0.012, 0.165), 135.0, 5.0, 1.0)
+    stand(4, half, (-0.105, -0.168), 270.0, 10.0, -1.0)
+    stand(10, quarter, (-0.040, -0.168), 315.0, 5.0, -1.0)
+    stand(5, half, (0.105, -0.168), 270.0, 8.0, -1.0)
+    out.sort(key=lambda prop: int(prop["id"].split("_")[1]))
+    return out
+
+
+AXE = {"length": 0.50, "head_at": 0.215, "edge": 0.121, "bite": 0.025, "lift_deg": 30.0, "turn_deg": 20.0}
+
+
+def _axe(kit: Kit) -> Dict[str, Any]:
+    """The axe: the handle along local X (the head at +X), the edge towards +Z, flat sides towards +-Y, origin in
+    the middle of the handle. It stands with its edge in the chopping block, the handle rising into the room."""
+    a = AXE
+    half = a["length"] * 0.5
+    kit.paint("Prop_Axe", mk.tube([(-half, 0.0, 0.0), (0.0, 0.0, 0.005), (half, 0.0, -0.004)], 0.016, 8), IDENTITY, (0.70, 0.52, 0.33))
+    s = 1.15
+    outline = [(-0.032 * s, -0.035 * s), (-0.040 * s, 0.025 * s), (-0.055 * s, 0.105 * s), (0.035 * s, 0.105 * s), (0.026 * s, 0.025 * s),
+               (0.020 * s, -0.035 * s)]
+    head = mk.prism(outline, 0.026, bevel=0.002)             # (y, z) = (along the handle, towards the edge), extruded along x
+    bmesh.ops.rotate(head, verts=head.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(-90.0), 3, "Z"))
+    kit.paint("Prop_Axe", head, place((a["head_at"], 0.0, 0.0)), (0.40, 0.41, 0.44), "M_Gloss")
+    # Edge down into the block, the handle rising by `lift_deg`, turned by `turn_deg` from the wall into the room.
+    block = L.CHOPPING_BLOCK
+    turn = Matrix.Rotation(math.radians(180.0 - a["turn_deg"]), 4, "Z") @ Matrix.Rotation(math.radians(180.0 - a["lift_deg"]), 4, "Y")
+    tip = turn @ Vector((a["head_at"], 0.0, a["edge"]))
+    origin = Vector((block["position"][0], block["position"][1], block["height"] - a["bite"])) - tip
+    return {"id": "axe", "kind": "axe", "mesh": "Room_Prop_Axe", "matrix": Matrix.Translation(origin) @ turn,
+            "shape": {"type": "box", "size": [a["length"] + 0.04, 0.17, 0.034], "rest_axis": "z"}}
 
 
 def _card_box(kit: Kit) -> None:
@@ -154,6 +255,19 @@ def _curtain(kit: Kit) -> None:
     kit.add("Prop_Curtain", bm, IDENTITY, "M_Fabric", L.CURTAIN)
 
 
+def _front_curtain(kit: Kit) -> None:
+    """One curtain of the front window, as `_curtain` but of that window's size and with two faces back to back
+    (3 mm apart), so it also shows from the yard."""
+    fw = L.FRONT_WINDOW
+    width = fw["curtain_open"]
+    steps = 36
+    folds = [(width * i / steps, 0.028 * math.sin(i / steps * math.pi * 9.0) + 0.006 * math.sin(i / steps * 23.0)) for i in range(steps + 1)]
+    low, high = fw["sill_z"] - 0.24, fw["top_z"] + fw["rod_rise"] - 0.012
+    kit.add("Prop_CurtainFront", mk.ribbon(folds, low, high, L.FABRIC_TILE), IDENTITY, "M_Fabric", L.CURTAIN)
+    kit.add("Prop_CurtainFront", mk.ribbon([(x, fy + 0.003) for x, fy in reversed(folds)], low, high, L.FABRIC_TILE), IDENTITY, "M_Fabric",
+            L.CURTAIN)
+
+
 DOOR_TINT: Color = (0.92, 0.84, 0.78)
 DOOR_LEDGE_TINT: Color = (0.78, 0.70, 0.64)
 DOOR_LEDGES = (0.22, 0.80, 1.78)            # heights of the ledges on the room side
@@ -197,10 +311,8 @@ def build_props(kit: Kit) -> Dict[str, Any]:
     its world matrix."""
     props: List[Dict[str, Any]] = []
 
-    _log(kit)
-    for index, matrix in enumerate(_log_placements(kit)):
-        props.append({"id": "log_%d" % (index + 1), "kind": "log", "mesh": "Room_Prop_Log", "matrix": matrix,
-                      "shape": {"type": "convex", "rest_offset": LOG_FLAT_RADIUS}})
+    props.extend(_split_wood(kit))
+    props.append(_axe(kit))
 
     _card_box(kit)
     shelf = L.SHELF
@@ -224,10 +336,19 @@ def build_props(kit: Kit) -> Dict[str, Any]:
         {"id": "curtain_left", "mesh": "Room_Prop_Curtain", "matrix": base @ place((-outer, -win["rod_out"], 0.0))},
         {"id": "curtain_right", "mesh": "Room_Prop_Curtain", "matrix": base @ place((outer, -win["rod_out"], 0.0), rot_z_deg=180.0)},
     ]
+    _front_curtain(kit)
+    fw = L.FRONT_WINDOW
+    front_base = wall_matrix("south", fw["center_x"])
+    front_outer = fw["width"] * 0.5 + fw["curtain_side"]
+    front_curtains = [
+        {"id": "front_curtain_left", "mesh": "Room_Prop_CurtainFront", "matrix": front_base @ place((-front_outer, -fw["rod_out"], 0.0))},
+        {"id": "front_curtain_right", "mesh": "Room_Prop_CurtainFront",
+         "matrix": front_base @ place((front_outer, -fw["rod_out"], 0.0), rot_z_deg=180.0)},
+    ]
     _door(kit)
     d = L.DOOR
     hinge = wall_matrix("south", d["center_x"]) @ place((d["width"] * 0.5 - d["gap"], d["inset"], 0.0))
-    return {"props": props, "curtains": curtains, "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
+    return {"props": props, "curtains": curtains, "front_curtains": front_curtains, "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -368,6 +489,243 @@ def _lid(kit: Kit, group: str) -> None:
         kit.paint(group, mk.box(0.03, 0.012, 0.018, 0.002), place((sx * 0.15, 0.002, 0.012)), (0.08, 0.08, 0.09), "M_Gloss")
 
 
+ASH_DEPTH = 0.003           # the dust on the grate; everything in the fire lies on it
+
+
+def _segment_gap(p1: Vector, q1: Vector, p2: Vector, q2: Vector) -> float:
+    """The shortest distance between two segments."""
+    d1, d2, r = q1 - p1, q2 - p2, p1 - p2
+    a, e, f, c, b = d1.dot(d1), d2.dot(d2), d2.dot(r), d1.dot(r), d1.dot(d2)
+    denom = a * e - b * b
+    s = min(max((b * f - c * e) / denom, 0.0), 1.0) if denom > 1e-12 else 0.0
+    t = (b * s + f) / e
+    if t < 0.0:
+        t, s = 0.0, min(max(-c / a, 0.0), 1.0)
+    elif t > 1.0:
+        t, s = 1.0, min(max((b - c) / a, 0.0), 1.0)
+    return ((p1 + d1 * s) - (p2 + d2 * t)).length
+
+
+def _leaning(low: Vector, high: Vector, outward: Vector, length: float) -> Matrix:
+    """A split piece (lying along its X, flat side on z = 0, bark towards +Z) leaning from `low` up towards
+    `high` with the middle line of its flat side, the bark looking `outward`."""
+    along = (high - low).normalized()
+    out = (outward - along * outward.dot(along)).normalized()
+    side = out.cross(along)
+    turn = Matrix((along, side, out)).transposed().to_4x4()
+    return Matrix.Translation(low + along * (length * 0.5)) @ turn
+
+
+def _lump(radius: float, rng: random.Random, rough: float, rings: int = 4, segments: int = 7) -> bmesh.types.BMesh:
+    """An uneven ball: a coal, or a crumpled sheet of paper."""
+    bm = _sphere(radius, rings, segments)
+    for vert in bm.verts:
+        vert.co *= rng.uniform(1.0 - rough, 1.0 + rough * 0.4)
+    return bm
+
+
+def _stove_parts(kit: Kit) -> List[Dict[str, Any]]:
+    """The stove's door and what lies in the firebox, as devices. The door hangs on its hinge (origin, the slab
+    reaching towards +X, its front towards -Y) and swings open into the room. The fire's parts are all built in
+    the firebox's frame (`firebox_frame`: origin on the grate, x across, -y = front): ash, a bed of coals, crumpled
+    paper, kindling, and three pieces of wood (A at the back, B in front of it, C across the two). The game shows,
+    hides and chars them (`StoveView`). The matchbox lies on the hearth; one match is a part of its own."""
+    st = L.STOVE
+    rng = random.Random(7717)
+    out: List[Dict[str, Any]] = []
+    iron = shade(L.IRON, 3.0)
+
+    door = st["door"]
+    dw, dh, dt = door["width"], door["height"], door["thickness"]
+    ww, wh = door["window"]
+    group = "Prop_StoveDoor"
+    side = (dw - ww) * 0.5
+    for x in (side * 0.5, dw - side * 0.5):
+        kit.paint(group, mk.box(side, dt, dh, 0.005, 2), place((x, -dt * 0.5, 0.0)), iron, "M_Iron")
+    rail = (dh - wh) * 0.5
+    for z in (-(dh - rail) * 0.5, (dh - rail) * 0.5):
+        kit.paint(group, mk.box(ww + 0.004, dt, rail, 0.005, 2), place((dw * 0.5, -dt * 0.5, z)), iron, "M_Iron")
+    kit.add(group, mk.box(ww + 0.01, 0.004, wh + 0.01, 0.0), place((dw * 0.5, -dt * 0.5, 0.0)), "M_Glass", (0.62, 0.55, 0.48))
+    for z in (-0.13, 0.13):
+        kit.paint(group, mk.cylinder(0.009, 0.05, 8, 0.002), place((0.0, -dt * 0.5, z)), L.IRON, "M_Iron")
+    # The latch: a brass lever on the free edge, standing off the door on a short stem.
+    brass = (0.62, 0.50, 0.24)
+    kit.paint(group, mk.cylinder(0.008, 0.03, 8), place((dw - 0.022, -dt - 0.013, 0.0), rot_x_deg=90.0), brass, "M_Gloss")
+    kit.paint(group, mk.box(0.022, 0.014, 0.12, 0.005, 2), place((dw - 0.022, -dt - 0.030, -0.02)), brass, "M_Gloss")
+    half_open, open_low, open_high = st["opening"]
+    hinge = stove_frame() @ place((-dw * 0.5, -st["depth"] * 0.5 - 0.003, (open_low + open_high) * 0.5))
+    out.append({"id": "stove_door", "mesh": "Room_" + group,
+                "states": {"closed": hinge, "open": hinge @ Matrix.Rotation(math.radians(-door["open_deg"]), 4, "Z")}})
+
+    fire = firebox_frame()
+    in_w, in_d = st["width"] - 2.0 * st["wall"], st["depth"] - 2.0 * st["wall"]
+
+    def part(name: str, states: Dict[str, Matrix] = None) -> None:
+        out.append({"id": "stove_" + name.lower(), "mesh": "Room_Prop_Stove" + name, "states": states or {"rest": fire}})
+
+    # Ash: uneven banks along the sides and the back of the firebox's floor, thinning out towards the grate in the
+    # middle, which stays bare (`STOVE["grate"]`: its slots let the ash fall and the air in).
+    gx, gy0, gy1 = st["grate"]
+    ash = mk.box(in_w - 0.006, in_d - 0.006, 0.002, 0.0)
+    bmesh.ops.subdivide_edges(ash, edges=ash.edges[:], cuts=11, use_grid_fill=True)
+
+    def off_grate(x: float, y: float) -> float:
+        return max(abs(x) - gx, gy0 - y, y - gy1)
+
+    bare = [face for face in ash.faces if all(off_grate(v.co.x, v.co.y) < 0.004 for v in face.verts)]
+    bmesh.ops.delete(ash, geom=bare, context="FACES")
+    for vert in ash.verts:
+        if vert.co.z > 0.0:
+            rise = min(max(off_grate(vert.co.x, vert.co.y) / 0.06, 0.0), 1.0)
+            vert.co.z = 0.001 + 0.024 * rise * rng.uniform(0.55, 1.0)
+    kit.paint("Prop_StoveAsh", ash, place((0.0, 0.0, 0.001)), (0.23, 0.215, 0.20))
+    part("Ash")
+    # Coals: lumps scattered over the ash, denser in the middle.
+    for _ in range(30):
+        r = rng.uniform(0.016, 0.032)
+        x = rng.gauss(0.0, 0.11)
+        y = rng.gauss(0.0, 0.075)
+        if abs(x) > in_w * 0.5 - 0.05 or abs(y) > in_d * 0.5 - 0.05:
+            continue
+        lump = _lump(r, rng, 0.35)
+        bmesh.ops.scale(lump, vec=(1.0, 1.0, 0.62), verts=lump.verts)
+        kit.add("Prop_StoveEmbers", lump, place((x, y, ASH_DEPTH + r * 0.45), rot_z_deg=rng.uniform(0.0, 360.0)), "M_Paint", (0.10, 0.085, 0.08),
+                smooth=False)
+    part("Embers")
+    # The laid fire, as the user lays their own stove (second photo, 2026-12-10). Laid by hand, piece by piece, so
+    # that everything rests on something (1 mm apart) and nothing runs through anything:
+    #  - pieces A (left) and B (right), halves, lean towards each other and meet with the top edges of their flat
+    #    sides, bark outside ("laid"); when the kindling has burnt they lie on the coals ("rest");
+    #  - a ball of crumpled newspaper on the grate under them, in front of the middle;
+    #  - kindling: each stick stands on the grate and lies with its top on the flat side of A or of B.
+    # The build checks the numbers below and stops when anything clashes.
+    quarter = SPLIT_QUARTER["radius"]
+    half_r = SPLIT_HALF["radius"]
+    gap = 0.008                                       # half the channel between A and B at rest
+    floor_z = ASH_DEPTH
+    paper = (0.80, 0.78, 0.71)
+    # Paper: three crumpled sheets pushed together into one loose mass under the kindling (they may run into each
+    # other: paper on paper). Each is given by its centre and by how far it reaches along x, y, z.
+    papers = [(Vector((0.0, -0.075, floor_z + 0.045)), (0.095, 0.066, 0.050), 0.040),
+              (Vector((0.062, -0.050, floor_z + 0.032)), (0.040, 0.040, 0.036), 0.030),
+              (Vector((-0.080, -0.100, floor_z + 0.030)), (0.042, 0.042, 0.036), 0.030)]
+    for centre, reach, radius in papers:
+        sheet = _lump(radius, rng, 0.5, 7, 12)        # reaches 1.2 x its radius
+        bmesh.ops.scale(sheet, vec=tuple(axis / (1.2 * radius) for axis in reach), verts=sheet.verts)
+        kit.add("Prop_StovePaper", sheet, place(tuple(centre)), "M_Paint", paper, smooth=False)
+    part("Paper")
+
+    # The pieces: each leans on the middle line of its flat side, from its foot on the grate to the top edge.
+    # A and B meet at the top (2 mm apart), A a little further back than B; C, when the player adds it to the
+    # laid fire, leans on the pair from behind.
+    len_a, len_b, len_c = 0.31, 0.30, 0.28
+    # Not a neat A: piece A lies flatter, B stands steeper and reaches a little over A's top edge.
+    feet = {"a": (Vector((-0.215, 0.018, floor_z)), Vector((-0.021, 0.018, floor_z + 0.2418)), Vector((-1.0, 0.0, 0.3)), len_a),
+            "b": (Vector((0.150, -0.014, floor_z)), Vector((-0.019, -0.014, floor_z + 0.2479)), Vector((1.0, 0.0, 0.3)), len_b),
+            "c": (Vector((-0.020, 0.170, floor_z)), Vector((-0.020, 0.078, floor_z + 0.2645)), Vector((0.0, 1.0, 0.3)), len_c)}
+    leans = {name: _leaning(*spec) for name, spec in feet.items()}
+    lean_a, lean_b, lean_c = leans["a"], leans["b"], leans["c"]
+
+    def on_face(name: str, along: float, across: float, radius: float) -> Vector:
+        """The point where a stick's axis ends when it lies on a piece's flat side: `along` from the piece's
+        foot, `across` from the middle line (in the piece's own side direction)."""
+        return leans[name] @ Vector((along - feet[name][3] * 0.5, across, -(radius + 0.001)))
+
+    foot_z = floor_z + 0.010
+    # Kindling of mixed thickness (`radius`: the tube a stick fits in): its foot on the grate, its top.
+    sticks: List[Tuple[float, Vector, Vector]] = [
+        # On A's flat side: two from the left, and a long one from the front right, across the paper.
+        (0.008, Vector((-0.135, -0.175, foot_z)), on_face("a", 0.200, -0.020, 0.008)),
+        (0.007, Vector((-0.180, -0.100, foot_z)), on_face("a", 0.135, 0.010, 0.007)),
+        (0.009, Vector((0.105, -0.205, foot_z)), on_face("a", 0.262, -0.036, 0.009)),
+        # On B's flat side: two from the right, and a long one from the front left, crossing the one above.
+        (0.008, Vector((0.130, -0.150, foot_z)), on_face("b", 0.190, 0.010, 0.008)),
+        (0.006, Vector((0.128, -0.105, foot_z)), on_face("b", 0.115, 0.000, 0.006)),
+        (0.009, Vector((-0.090, -0.208, foot_z)), on_face("b", 0.255, 0.040, 0.009)),
+        # Two long ones leaning on the front edges of the pieces, their tops sticking out above them.
+        (0.010, Vector((-0.030, -0.212, foot_z)), Vector((0.012, -0.081, floor_z + 0.288))),
+        (0.008, Vector((0.050, -0.214, foot_z)), Vector((-0.048, -0.049, floor_z + 0.262))),
+        # Two from behind.
+        (0.008, Vector((-0.065, 0.130, foot_z)), on_face("a", 0.190, 0.040, 0.008)),
+        (0.007, Vector((0.070, 0.125, foot_z)), on_face("b", 0.180, -0.040, 0.007)),
+        # Filling the gaps (the user, 2026-12-10: the ten above stood too far apart). Places found by the scratch
+        # search `lay_dense.py`: each within 12 mm of a stick already standing; eleven in front, three behind.
+        (0.010, Vector((-0.104, -0.058, foot_z)), on_face("a", 0.181, -0.007, 0.010)),
+        (0.008, Vector((-0.134, -0.099, foot_z)), on_face("a", 0.129, 0.041, 0.008)),
+        (0.008, Vector((-0.114, -0.148, foot_z)), Vector((-0.021, -0.102, floor_z + 0.293))),
+        (0.008, Vector((0.102, -0.170, foot_z)), on_face("b", 0.279, -0.020, 0.008)),
+        (0.009, Vector((0.020, -0.172, foot_z)), Vector((0.025, -0.080, floor_z + 0.234))),
+        (0.007, Vector((-0.143, -0.071, foot_z)), on_face("a", 0.112, 0.043, 0.007)),
+        (0.007, Vector((-0.034, -0.190, foot_z)), Vector((-0.012, -0.076, floor_z + 0.293))),
+        (0.008, Vector((0.132, -0.066, foot_z)), on_face("b", 0.142, -0.046, 0.008)),
+        (0.007, Vector((0.001, -0.207, foot_z)), on_face("a", 0.239, -0.046, 0.007)),
+        (0.008, Vector((-0.133, -0.127, foot_z)), on_face("a", 0.121, -0.045, 0.008)),
+        (0.007, Vector((0.133, -0.127, foot_z)), on_face("b", 0.168, -0.029, 0.007)),
+        (0.010, Vector((-0.076, 0.085, foot_z)), on_face("a", 0.214, 0.017, 0.010)),
+        (0.007, Vector((-0.051, 0.102, foot_z)), on_face("a", 0.217, 0.047, 0.007)),
+        (0.011, Vector((0.053, 0.059, foot_z)), on_face("a", 0.274, -0.013, 0.011)),
+    ]
+    # The check: sticks against each other, the paper and the three pieces (sampled along each stick).
+    clashes: List[str] = []
+    for index, (radius, low, high) in enumerate(sticks):
+        for other_index, (other_radius, other_low, other_high) in enumerate(sticks[index + 1:]):
+            if _segment_gap(low, high, other_low, other_high) < radius + other_radius:
+                clashes.append("sticks %d and %d" % (index, index + 1 + other_index))
+        for step in range(61):
+            p = low.lerp(high, step / 60.0)
+            for paper_index, (centre, reach, _radius) in enumerate(papers):
+                if sum(((p[axis] - centre[axis]) / (reach[axis] + radius)) ** 2 for axis in range(3)) < 1.0:
+                    clashes.append("stick %d in paper %d" % (index, paper_index))
+            for name, lean in leans.items():
+                q = lean.inverted() @ p
+                if abs(q.x) < feet[name][3] * 0.5 + radius and abs(q.y) < half_r + radius and -radius < q.z < half_r + radius:
+                    clashes.append("stick %d in piece %s" % (index, name))
+    if clashes:
+        raise RuntimeError("The laid fire runs through itself: %s." % ", ".join(sorted(set(clashes))))
+    for radius, low, high in sticks:
+        # A split stick: flat sides, the top narrower and off to one side; it fits in the tube of `radius`.
+        width = radius * 1.55
+        thick = radius * 1.15
+        lean = rng.uniform(0.001, 0.003)
+        top = width * rng.uniform(0.5, 0.8)
+        bm = mk.prism([(width * 0.5, -thick * 0.5), (width * 0.5 - lean, thick * 0.5), (width * 0.5 - lean - top, thick * 0.5),
+                       (-width * 0.5, -thick * 0.5)], (high - low).length)
+        mk.uv_grain(bm, L.WOOD_TILE, 0, (rng.random(), rng.random()))
+        tone = rng.uniform(0.84, 1.0)
+        turn = (high - low).to_track_quat("X", "Z").to_matrix().to_4x4() @ Matrix.Rotation(rng.uniform(-0.6, 0.6), 4, "X")
+        kit.add("Prop_StoveKindling", bm, Matrix.Translation((low + high) * 0.5) @ turn, "M_Wood",
+                (SPLIT_FACE[0] * tone, SPLIT_FACE[1] * tone * 0.97, SPLIT_FACE[2] * tone * 0.92), smooth=False)
+    part("Kindling")
+    # The three pieces, all halves. At rest A lies at the back and B in front, flat sides down; C leans on the
+    # leaning pair from behind ("high"), on the two at rest ("top"), in the place of one that has burnt away ("back" for A,
+    # "front" for B), or alone ("low").
+    _split_piece(kit, "Prop_StovePieceA", _half_outline(half_r, rng), len_a)
+    _split_piece(kit, "Prop_StovePieceB", _half_outline(half_r, rng), len_b)
+    _split_piece(kit, "Prop_StovePieceC", _half_outline(half_r, rng), len_c)
+    part("PieceA", {"laid": fire @ lean_a, "rest": fire @ place((-0.008, gap + half_r, floor_z), rot_z_deg=-2.0)})
+    part("PieceB", {"laid": fire @ lean_b, "rest": fire @ place((0.010, -gap - half_r, floor_z), rot_z_deg=182.0)})
+    on_pair = floor_z + half_r + 0.002
+    part("PieceC", {"top": fire @ place((0.0, 0.0, on_pair), rot_z_deg=3.0),
+                    "high": fire @ lean_c,
+                    "back": fire @ place((0.0, gap + half_r, floor_z), rot_z_deg=-4.0),
+                    "front": fire @ place((0.0, -gap - half_r, floor_z), rot_z_deg=5.0),
+                    "low": fire @ place((0.0, 0.0, floor_z), rot_z_deg=8.0)})
+
+    # The matchbox on the side table next to the vase, and one match (origin at its bare end, the
+    # head at +X); the game takes both into the hand.
+    kit.paint("Prop_Matchbox", mk.box(0.053, 0.036, 0.015, 0.0015), IDENTITY, (0.80, 0.20, 0.12))
+    for sy in (-1.0, 1.0):
+        kit.paint("Prop_Matchbox", mk.box(0.050, 0.0006, 0.011, 0.0), place((0.0, sy * 0.0183, 0.0)), (0.30, 0.20, 0.16))
+    kit.paint("Prop_Matchbox", mk.box(0.034, 0.020, 0.0006, 0.0), place((0.0, 0.0, 0.0078)), (0.95, 0.82, 0.34))
+    table = L.SIDE_TABLE
+    box_at = place((table["position"][0] - 0.13, table["position"][1] - 0.07, table["height"] + 0.0085), rot_z_deg=28.0)
+    out.append({"id": "matchbox", "mesh": "Room_Prop_Matchbox", "states": {"rest": box_at}})
+    kit.paint("Prop_Match", mk.box(0.044, 0.0022, 0.0022, 0.0), place((0.022, 0.0, 0.0)), (0.90, 0.80, 0.58))
+    kit.paint("Prop_Match", _lump(0.0026, rng, 0.1, 3, 6), place((0.045, 0.0, 0.0)), (0.45, 0.14, 0.10))
+    out.append({"id": "match", "mesh": "Room_Prop_Match", "states": {"rest": box_at @ place((0.0, 0.0, 0.012))}})
+    return out
+
+
 def build_devices(kit: Kit) -> Dict[str, Any]:
     """Drawers, turntable parts, switch rockers, plugs and the lamp's pull cord. Each part is a prop mesh with named
     poses (world matrices) the game moves between; `anchors` are frames the game builds its own things in."""
@@ -443,8 +801,9 @@ def build_devices(kit: Kit) -> Dict[str, Any]:
     kit.paint("Prop_PullCord", _sphere(0.008, 4, 8), place((0.0, 0.0, -cord["length"] - 0.006)), BRASS, "M_Gloss")
     hang = place((lamp["position"][0] - 0.12, lamp["position"][1], lamp["height"] - 0.25))
     devices.append({"id": "pull_cord", "mesh": "Room_Prop_PullCord", "states": {"rest": hang, "pulled": place((0.0, 0.0, -cord["pull"])) @ hang}})
+    devices.extend(_stove_parts(kit))
     # Where the dusty record lies in the bottom drawer (with the drawer shut), and the frames of the turntable and the tray.
     bottom_closed = devices[2]["states"]["closed"]
-    anchors = {"turntable": tf, "tray": tray_frame(), "komoda": kf,
+    anchors = {"turntable": tf, "tray": tray_frame(), "komoda": kf, "stove": stove_frame(), "stove_firebox": firebox_frame(),
                "dusty_record": bottom_closed @ place((0.36, 0.21, DRAWER_FLOOR + 0.003), rot_z_deg=-7.0)}
     return {"devices": devices, "sockets": sockets, "anchors": anchors}

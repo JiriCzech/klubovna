@@ -14,6 +14,12 @@ const VIEWS: Array[Array] = [
 	["w2_rod_and_lights", Vector3(0.45, -2.5, 1.85), Vector3(0.45, -3.7, 2.2), 52.0],
 	["w3_view_out", Vector3(0.45, -2.9, 1.5), Vector3(-0.3, -12.0, 1.0), 55.0],
 	["w4_door_and_poster", Vector3(-0.9, -1.3, 1.5), Vector3(-2.5, -3.7, 1.45), 62.0],
+	# Close-ups of the sill and the reveal (block 2, step 2d).
+	["w5_sill_from_left", Vector3(-0.25, -3.15, 1.38), Vector3(0.45, -3.76, 1.04), 50.0],
+	["w6_sill_from_right", Vector3(1.25, -3.2, 1.32), Vector3(0.65, -3.78, 1.03), 50.0],
+	["w7_sill_from_under", Vector3(0.45, -3.05, 0.78), Vector3(0.45, -3.72, 1.06), 50.0],
+	["w8_reveal_corner", Vector3(0.85, -3.3, 1.22), Vector3(1.32, -3.82, 1.06), 45.0],
+	["w9_sill_top_down", Vector3(0.45, -3.45, 1.55), Vector3(0.45, -3.80, 1.04), 60.0],
 ]
 
 var _out: String = ""

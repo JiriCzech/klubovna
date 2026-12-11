@@ -39,6 +39,11 @@ WALL_WHITE: Color = (0.72, 0.70, 0.66)
 STONE: Color = (0.40, 0.39, 0.38)
 WINDOW_LIGHT: Color = (1.0, 0.66, 0.32)
 LAMP_LIGHT: Color = (1.0, 0.78, 0.48)
+# Windows of the other houses (the cottage, the village): warmer than the clubhouse's and far dimmer, so nothing
+# outside the clubhouse pulls the eye. The share of the light by the window's state (the glow material's energy is 3.2).
+HOUSE_WINDOW: Color = (1.0, 0.58, 0.26)
+HOUSE_WINDOW_SHARE: Dict[str, float] = {"lit": 0.30, "curtain": 0.13}
+# "bright": a window of the old, full brightness (the burning house of the finale).
 
 # Light written into the vertex colours (linear): the sky from above, the moon from its direction.
 SKY_LIGHT: Color = (0.15, 0.18, 0.30)
@@ -435,8 +440,16 @@ def _meter_box(kit: Kit) -> None:
     _shadow_of(kit, _box_points(x, y, z, w + 0.05, d + 0.05, 1.33))
 
 
-def _light_pool(kit: Kit, x: float, y: float, radius: float, color: Color, strength: float, squash: float = 1.0, angle: float = 0.0) -> None:
-    """Soft light on the snow: a disc whose colour falls from `color * strength` in the middle to black (added)."""
+def _dim(color: Color, share: float) -> Color:
+    """`color` at `share` of its light (colours here are sRGB, the light is linear)."""
+    k = share ** (1.0 / 2.2)
+    return (color[0] * k, color[1] * k, color[2] * k)
+
+
+def _light_pool(kit: Kit, x: float, y: float, radius: float, color: Color, strength: float, squash: float = 1.0, angle: float = 0.0,
+                group: str = ADD) -> None:
+    """Soft light on the snow: a disc whose colour falls from `color * strength` in the middle to black (added).
+    `group` lets the arena keep the clubhouse's own pools apart, so the game can switch them with their lights."""
     bm = bmesh.new()
     bm.loops.layers.uv.new(mk.UV_NAME)
     segments, rings = 20, 5
@@ -458,7 +471,7 @@ def _light_pool(kit: Kit, x: float, y: float, radius: float, color: Color, stren
         for i in range(segments):
             j = (i + 1) % segments
             bm.faces.new((a[i], b[i], b[j], a[j]))
-    obj = kit.add(ADD, bm, IDENTITY, MAT_ADD, color, smooth=False)
+    obj = kit.add(group, bm, IDENTITY, MAT_ADD, color, smooth=False)
     mesh = obj.data
     data = mesh.color_attributes[mk.COLOR_NAME].data
     base = mk.linear_color(color)
@@ -563,9 +576,12 @@ def _forest(kit: Kit, rng: random.Random) -> None:
 # ----------------------------------------------------------------------------------------------
 
 def _house(kit: Kit, rng: random.Random, x: float, y: float, w: float, d: float, wall_h: float, facing: float, wall: Color,
-           windows: int, chimney: bool, lit_share: float = 0.8) -> Tuple[float, float, float]:
-    """A house with a gable roof under snow; `facing` turns its front (local -y) towards the viewer. Lit windows on
-    the front. Returns the chimney's top (or the roof's ridge middle)."""
+           windows: int, chimney: bool, lit_share: float = 0.8, states: Sequence[str] = ()) -> Tuple[float, float, float]:
+    """A house with a gable roof under snow; `facing` turns its front (local -y) towards the viewer. A few small lit
+    windows on the front, dim and warm so they do not pull the eye from the clubhouse: "lit" (a lamp behind the
+    glass), "curtain" (light through a drawn curtain, fainter) or "dark". `states` names each window; without it a
+    window is lit with the chance `lit_share` and every other lit one is curtained. One random number is drawn per
+    window either way, so the numbers that follow stay the same. Returns the chimney's top (or the ridge's middle)."""
     z = min(ground_height(x + dx, y + dy) for dx in (-w * 0.5, w * 0.5) for dy in (-d * 0.5, d * 0.5)) - 0.3
     frame = place((x, y, z), rot_z_deg=facing)
     kit.add(LIT, mk.box(w, d, wall_h + 0.3, 0.02), frame @ place((0.0, 0.0, (wall_h + 0.3) * 0.5)), MAT, wall, smooth=False)
@@ -586,29 +602,43 @@ def _house(kit: Kit, rng: random.Random, x: float, y: float, w: float, d: float,
         top = frame @ Vector((cx, d * 0.12, wall_h + 0.3 + roof_h + 1.0))
     for i in range(windows):
         wx = -w * 0.5 + w * (i + 0.5) / windows
-        lit = rng.random() < lit_share
-        color = WINDOW_LIGHT if lit else (0.05, 0.06, 0.09)
-        glass = mk.box(0.75, 0.04, 0.95, 0.0)
+        drawn = rng.random() < lit_share
+        if states:
+            state = states[i]
+        else:
+            state = ("curtain" if i % 2 else "lit") if drawn else "dark"
+        lit = state != "dark"
+        if state == "bright":
+            color = WINDOW_LIGHT
+        else:
+            color = _dim(HOUSE_WINDOW, HOUSE_WINDOW_SHARE[state]) if lit else (0.05, 0.06, 0.09)
+        glass = mk.box(0.60, 0.04, 0.78, 0.0)
         kit.add(GLOW if lit else LIT, glass, frame @ place((wx, -d * 0.5 - 0.01, wall_h * 0.55 + 0.3)), MAT_GLOW if lit else MAT, color, smooth=False)
         for sx in (-1.0, 1.0):
-            kit.add(LIT, mk.box(0.06, 0.05, 1.05, 0.0), frame @ place((wx + sx * 0.40, -d * 0.5 - 0.02, wall_h * 0.55 + 0.3)), MAT, WALL_WHITE, smooth=False)
-        kit.add(LIT, mk.box(0.85, 0.08, 0.06, 0.0), frame @ place((wx, -d * 0.5 - 0.04, wall_h * 0.55 + 0.3 - 0.50)), MAT, SNOW, smooth=False)
-        if lit:
-            # The window's light falls on the snow in front of the house.
+            kit.add(LIT, mk.box(0.06, 0.05, 0.88, 0.0), frame @ place((wx + sx * 0.325, -d * 0.5 - 0.02, wall_h * 0.55 + 0.3)), MAT, WALL_WHITE, smooth=False)
+        kit.add(LIT, mk.box(0.70, 0.08, 0.06, 0.0), frame @ place((wx, -d * 0.5 - 0.04, wall_h * 0.55 + 0.3 - 0.42)), MAT, SNOW, smooth=False)
+        if state == "lit":
+            # The window's light falls on the snow in front of the house, faintly.
+            spot = frame @ Vector((wx, -d * 0.5 - 1.6, 0.0))
+            _light_pool(kit, spot.x, spot.y, 1.5, HOUSE_WINDOW, 0.07, 0.55, math.radians(facing))
+        elif state == "bright":
             spot = frame @ Vector((wx, -d * 0.5 - 1.6, 0.0))
             _light_pool(kit, spot.x, spot.y, 1.7, WINDOW_LIGHT, 0.20, 0.55, math.radians(facing))
     return top[:]
 
 
 def _cottage(kit: Kit, rng: random.Random) -> Dict[str, Any]:
-    """The neighbours' cottage across the field, its front with three lit windows towards the clubhouse."""
+    """The neighbours' cottage across the field, its front towards the clubhouse: one window with a lamp behind it,
+    one behind a curtain, one dark, and a faint lamp over the door (the user, 2026-12-10: the windows were far too
+    bright)."""
     x, y = L.EXTERIOR["cottage"]
     facing = math.degrees(math.atan2(-x, y))                  # local -y (the front) towards the clubhouse
-    chimney = _house(kit, rng, x, y, 7.0, 5.5, 2.8, facing, WALL_RED, 3, True, 1.0)
-    # A lamp over the door: a small glow.
+    chimney = _house(kit, rng, x, y, 7.0, 5.5, 2.8, facing, WALL_RED, 3, True, 1.0, ("curtain", "dark", "lit"))
+    # A lamp over the door: a small, faint glow.
     front = place((x, y, 0.0), rot_z_deg=facing) @ Vector((2.6, -2.9, 0.0))
-    kit.add(GLOW, mk.cylinder(0.10, 0.18, 6), place((front.x, front.y, ground_height(front.x, front.y) + 2.25)), MAT_GLOW, LAMP_LIGHT, smooth=False)
-    _light_pool(kit, front.x, front.y, 2.6, LAMP_LIGHT, 0.30)
+    kit.add(GLOW, mk.cylinder(0.07, 0.13, 6), place((front.x, front.y, ground_height(front.x, front.y) + 2.25)), MAT_GLOW,
+            _dim(LAMP_LIGHT, 0.22), smooth=False)
+    _light_pool(kit, front.x, front.y, 2.2, LAMP_LIGHT, 0.09)
     return {"chimney": chimney}
 
 
@@ -621,7 +651,7 @@ def _village(kit: Kit, rng: random.Random) -> List[List[float]]:
     for (dx, dy), wall in zip(spots, walls):
         x, y = vx + dx, vy + dy
         facing = math.degrees(math.atan2(-x, y)) + rng.uniform(-14.0, 14.0)
-        top = _house(kit, rng, x, y, rng.uniform(5.0, 7.5), rng.uniform(4.5, 6.0), rng.uniform(2.6, 3.4), facing, wall, rng.choice((2, 3)), True, 0.7)
+        top = _house(kit, rng, x, y, rng.uniform(5.0, 7.5), rng.uniform(4.5, 6.0), rng.uniform(2.6, 3.4), facing, wall, rng.choice((2, 3)), True, 0.45)
         chimneys.append(list(top))
     # The church: a nave, a tower with a spire and a lit round window.
     cx, cy = vx + 3.0, vy - 6.0
@@ -632,10 +662,10 @@ def _village(kit: Kit, rng: random.Random) -> List[List[float]]:
     kit.add(LIT, mk.box(3.4, 3.4, 13.0, 0.02), place((cx, cy + 3.6, z + 6.5)), MAT, WALL_WHITE, smooth=False)
     kit.add(LIT, mk.cylinder(2.4, 6.5, 8, radius_top=0.05), place((cx, cy + 3.6, z + 16.25), rot_z_deg=22.5), MAT, (0.16, 0.22, 0.20), smooth=False)
     kit.add(LIT, mk.cylinder(2.3, 2.2, 8, radius_top=1.3), place((cx, cy + 3.6, z + 14.0), rot_z_deg=22.5), MAT, SNOW, smooth=False)
-    kit.add(GLOW, mk.cylinder(0.65, 0.05, 12), place((cx, cy + 5.32, z + 10.0), rot_x_deg=90.0), MAT_GLOW, (1.0, 0.86, 0.55), smooth=False)
-    # Two lit windows on the nave's north end, one each side of the tower.
+    kit.add(GLOW, mk.cylinder(0.65, 0.05, 12), place((cx, cy + 5.32, z + 10.0), rot_x_deg=90.0), MAT_GLOW, _dim((1.0, 0.86, 0.55), 0.40), smooth=False)
+    # Two faintly lit windows on the nave's north end, one each side of the tower.
     for sx in (-1.0, 1.0):
-        kit.add(GLOW, mk.box(0.6, 0.05, 1.6, 0.0), place((cx + sx * 2.35, cy + 2.52, z + 3.2)), MAT_GLOW, WINDOW_LIGHT, smooth=False)
+        kit.add(GLOW, mk.box(0.6, 0.05, 1.6, 0.0), place((cx + sx * 2.35, cy + 2.52, z + 3.2)), MAT_GLOW, _dim(HOUSE_WINDOW, 0.16), smooth=False)
     return chimneys
 
 

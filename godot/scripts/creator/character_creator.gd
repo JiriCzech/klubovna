@@ -13,7 +13,6 @@ extends Node3D
 signal finished(appearance: CharacterAppearance)
 
 const UI_SIZE: Vector2i = Vector2i(1280, 720)
-const CLUBHOUSE_SCENE: String = "res://scenes/game/clubhouse.tscn"
 const PANEL_WIDTH: float = 500.0
 const PANEL_MARGIN: float = 20.0
 const SWATCH_SIZE: Vector2 = Vector2(30.0, 30.0)
@@ -379,7 +378,7 @@ func _build_ui() -> void:
 	random_button.pressed.connect(func() -> void: randomize_look(randi()))
 	actions.add_child(random_button)
 	var done_button: Button = Button.new()
-	done_button.text = "Do klubovny"
+	done_button.text = "Hotovo"
 	done_button.focus_mode = Control.FOCUS_NONE
 	done_button.custom_minimum_size.y = 46.0
 	done_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -555,9 +554,10 @@ func confirm() -> void:
 	_show_toast("Uloženo" if err == OK else "Uložení se nepovedlo")
 	if err == OK:
 		finished.emit(_look.duplicate() as CharacterAppearance)
-		# Run on its own (not embedded and not under test), the creator leads into the clubhouse.
-		if _autotest_dir.is_empty() and get_tree().current_scene == self and ClubhouseRoom.assets_available():
-			App.go_to(CLUBHOUSE_SCENE)
+		# Run on its own (not embedded and not under test), the creator leads back to the menu, where "Nový večer"
+		# plays the arrival with this character (plan_flow_vecera, block 2).
+		if _autotest_dir.is_empty() and get_tree().current_scene == self:
+			App.go_to(App.TITLE_SCENE)
 
 
 func _show_toast(text: String) -> void:

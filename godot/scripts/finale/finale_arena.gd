@@ -20,6 +20,14 @@ const GLOW_SHADER: Shader = preload("res://shaders/exterior_glow.gdshader")
 const ROOM_EXTERIOR_MESHES: PackedStringArray = ["Room_Exterior", "Room_ExteriorAdd", "Room_ExteriorGlow", "Room_ExteriorShadow"]
 const GROUND_MESH: String = "Arena_GroundCollision"
 const GATE_MESH: String = "Arena_Gate"
+## The clubhouse's own lights: the porch lantern's glass, its pool on the snow, the pools under the windows.
+const PORCH_GLOW_MESH: String = "Arena_PorchGlow"
+const PORCH_ADD_MESH: String = "Arena_PorchAdd"
+const WINDOW_ADD_MESH: String = "Arena_WindowAdd"
+const HOUSE_LIGHT_MESHES: PackedStringArray = [PORCH_GLOW_MESH, PORCH_ADD_MESH, WINDOW_ADD_MESH]
+const AFTERMATH_MESHES: PackedStringArray = ["Arena_Wreck", "Arena_WreckGlow", "Arena_WreckAdd", "Arena_WreckShadow"]
+## What the lantern's glass keeps of its glow when it is off (dark glass in the moonlight, not a black hole).
+const PORCH_GLASS_DARK: float = 0.012
 ## The gate stands open towards the house (degrees about its hinge).
 const GATE_OPEN_DEG: float = 100.0
 ## Depth fog: clear near by, thick far off; the lamps on the road home fade into it.
@@ -69,6 +77,14 @@ var lamps: Dictionary[String, OmniLight3D] = {}
 var missing_materials: PackedStringArray = PackedStringArray()
 
 var _model: Node3D = null
+var _gate: MeshInstance3D = null
+var _gate_rest: Transform3D = Transform3D.IDENTITY
+var _gate_amount: float = 1.0
+var _house_light_materials: Dictionary[String, ShaderMaterial] = {}
+var _house_light_energy: Dictionary[String, float] = {}
+var _porch_level: float = 1.0
+var _snow_process: ParticleProcessMaterial = null
+var _embers_node: GPUParticles3D = null
 var _snow: GPUParticles3D = null
 var _weather: RoomExterior = null
 var _lamp_energy: Dictionary[String, float] = {}
@@ -221,11 +237,98 @@ func _build_model() -> void:
 				materials[mat_name] = _make_material(mat_name)
 			if materials[mat_name] != null:
 				mesh_instance.set_surface_override_material(surface, materials[mat_name])
-	var gate: MeshInstance3D = _model.find_child(GATE_MESH, true, false) as MeshInstance3D
-	if gate != null and gate_open:
-		var hinge: Vector3 = point("gate_hinge")
-		gate.transform = Transform3D(Basis.IDENTITY, hinge) * Transform3D(Basis(Vector3.UP, deg_to_rad(GATE_OPEN_DEG)), Vector3.ZERO) \
-				* Transform3D(Basis.IDENTITY, -hinge) * gate.transform
+	# The clubhouse's own lights get materials of their own, so they can be switched.
+	for mesh_name: String in HOUSE_LIGHT_MESHES:
+		var light_mesh: MeshInstance3D = _model.find_child(mesh_name, true, false) as MeshInstance3D
+		if light_mesh == null:
+			push_warning("FinaleArena: no mesh '%s' (an old arena build?)." % mesh_name)
+			continue
+		var shared: ShaderMaterial = light_mesh.get_surface_override_material(0) as ShaderMaterial
+		if shared == null:
+			continue
+		var own: ShaderMaterial = shared.duplicate() as ShaderMaterial
+		light_mesh.set_surface_override_material(0, own)
+		_house_light_materials[mesh_name] = own
+		_house_light_energy[mesh_name] = float(own.get_shader_parameter(&"energy"))
+	_gate = _model.find_child(GATE_MESH, true, false) as MeshInstance3D
+	if _gate != null:
+		_gate_rest = _gate.transform
+		set_gate_open(1.0 if gate_open else 0.0)
+
+
+## Swings the gate leaf on its hinge: 0 = shut, 1 = open towards the house.
+func set_gate_open(amount: float) -> void:
+	_gate_amount = clampf(amount, 0.0, 1.0)
+	if _gate == null:
+		return
+	var hinge: Vector3 = point("gate_hinge")
+	_gate.transform = Transform3D(Basis.IDENTITY, hinge) * Transform3D(Basis(Vector3.UP, deg_to_rad(GATE_OPEN_DEG * _gate_amount)), Vector3.ZERO) \
+			* Transform3D(Basis.IDENTITY, -hinge) * _gate_rest
+
+
+func get_gate_open() -> float:
+	return _gate_amount
+
+
+## The porch lantern: its glass, its pool of light on the snow and its light (0 = dark, 1 = on).
+func set_porch_light(level: float) -> void:
+	_porch_level = clampf(level, 0.0, 1.0)
+	_set_house_light(PORCH_GLOW_MESH, lerpf(PORCH_GLASS_DARK, 1.0, _porch_level))
+	_set_house_light(PORCH_ADD_MESH, _porch_level)
+	var lamp: OmniLight3D = lamps.get("porch", null)
+	if lamp != null:
+		lamp.light_energy = _lamp_energy.get("porch", 0.0) * _porch_level
+		lamp.visible = _porch_level > 0.001
+
+
+func get_porch_light() -> float:
+	return _porch_level
+
+
+## The room's light falling out of the windows onto the snow (0 = a dark room, 1 = every light on).
+func set_window_light(level: float) -> void:
+	_set_house_light(WINDOW_ADD_MESH, clampf(level, 0.0, 1.0))
+
+
+func _set_house_light(mesh_name: String, level: float) -> void:
+	if _house_light_materials.has(mesh_name):
+		_house_light_materials[mesh_name].set_shader_parameter(&"energy", _house_light_energy[mesh_name] * level)
+
+
+## What only the finale shows: the wrecks, the blockade, the friends' car and the burning house with its fire. The
+## title screen and the arrival turn it off for a quiet evening. (Their colliders stay; nobody walks there then.)
+func set_aftermath(shown: bool) -> void:
+	for mesh_name: String in AFTERMATH_MESHES:
+		var mesh: MeshInstance3D = _model.find_child(mesh_name, true, false) as MeshInstance3D
+		if mesh != null:
+			mesh.visible = shown
+	if fire_light != null:
+		fire_light.visible = shown
+	if _embers_node != null:
+		_embers_node.visible = shown
+		_embers_node.emitting = shown
+	if _weather != null and _weather.smoke_systems.size() > 1:
+		_weather.smoke_systems[1].visible = shown
+		_weather.smoke_systems[1].emitting = shown
+
+
+## Smoke from the clubhouse's own chimney (off while the stove is cold).
+func set_house_smoke(on: bool) -> void:
+	if _weather != null and not _weather.smoke_systems.is_empty():
+		_weather.smoke_systems[0].emitting = on
+		_weather.smoke_systems[0].visible = on
+
+
+## How much snow falls: 0 = none, 1 = the full snowfall. Changes come in and fade out with the flakes' fall.
+func set_snowfall(ratio: float) -> void:
+	if _snow != null:
+		_snow.amount_ratio = clampf(ratio, 0.0, 1.0)
+
+
+## A gust: the falling snow is pushed along the wind `strength` times harder (1 = the steady light wind).
+func set_wind(strength: float) -> void:
+	if _snow_process != null:
+		_snow_process.gravity = RoomExterior.WIND * 1.4 * strength
 
 
 func _make_material(mat_name: String) -> ShaderMaterial:
@@ -362,7 +465,8 @@ func _build_lights() -> void:
 		fire_light.shadow_enabled = false
 		fire_light.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
 		holder.add_child(fire_light)
-		add_child(_embers(ClubhouseRoom._vec(fire["position"]), float(fire.get("radius", 3.0))))
+		_embers_node = _embers(ClubhouseRoom._vec(fire["position"]), float(fire.get("radius", 3.0)))
+		add_child(_embers_node)
 
 
 func _build_weather() -> void:
@@ -393,6 +497,7 @@ func _build_weather() -> void:
 	process.scale_min = 0.6
 	process.scale_max = 1.5
 	process.collision_mode = ParticleProcessMaterial.COLLISION_HIDE_ON_CONTACT
+	_snow_process = process
 	_snow = GPUParticles3D.new()
 	_snow.name = "Snowfall"
 	var lifetime: float = SNOW_BOX.y / SNOW_FALL_SPEED

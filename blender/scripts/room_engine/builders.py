@@ -251,8 +251,7 @@ def build_window(kit: Kit) -> None:
 
 def build_front_window(kit: Kit) -> None:
     """The front window in the south wall, right of the porch: reveal, sash with glazing bars and sill as on the east
-    window, and curtains drawn back on a rod. The curtains are part of the room (the game does not draw them); each is two
-    faces back to back, so it shows from the yard too. Built last, with random numbers of its own."""
+    window, and the curtain rod. Built last, with random numbers of its own."""
     fw = L.FRONT_WINDOW
     w, sill, top, reveal = fw["width"], fw["sill_z"], fw["top_z"], fw["reveal"]
     height = top - sill
@@ -287,17 +286,7 @@ def build_front_window(kit: Kit) -> None:
         kit.paint("Detail", mk.tube([(sx * (w * 0.5 + 0.20), 0.0, rod_z), (sx * (w * 0.5 + 0.20), rod_y, rod_z)], 0.007, 6), base, brass, "M_Gloss")
         kit.paint("Detail", mk.lathe([(0.0, -0.022), (0.016, -0.016), (0.022, 0.0), (0.016, 0.016), (0.0, 0.022)], 10),
                   base @ place((sx * (w * 0.5 + 0.31), rod_y, rod_z)), brass, "M_Gloss")
-    # The curtains, drawn back: each reaches from the rod's outer end in over the window's edge, with the east curtains'
-    # folds. The second face lies 3 mm behind the first, facing the other way.
-    width = fw["curtain_open"]
-    outer = w * 0.5 + fw["curtain_side"]
-    steps = 36
-    folds = [(width * i / steps, 0.028 * math.sin(i / steps * math.pi * 9.0) + 0.006 * math.sin(i / steps * 23.0)) for i in range(steps + 1)]
-    low, high = sill - 0.24, rod_z - 0.012
-    for side in (-1.0, 1.0):
-        frame = base @ place((side * outer, rod_y, 0.0), rot_z_deg=0.0 if side < 0.0 else 180.0)
-        kit.add("Furniture", mk.ribbon(folds, low, high, L.FABRIC_TILE), frame, "M_Fabric", L.CURTAIN)
-        kit.add("Furniture", mk.ribbon([(x, fy + 0.003) for x, fy in reversed(folds)], low, high, L.FABRIC_TILE), frame, "M_Fabric", L.CURTAIN)
+    # The curtains themselves are loose props (`props._front_curtain`): the game draws them, as at the east window.
 
 
 def build_rugs(kit: Kit) -> None:
@@ -1076,8 +1065,20 @@ def build_plant(kit: Kit) -> None:
 # Stove corner and floor lamp
 # ----------------------------------------------------------------------------------------------
 
+def stove_frame() -> Matrix:
+    """The stove's frame: origin on the hearth under the middle of the stove, x across, -y = its front, z up."""
+    st = L.STOVE
+    return place((st["position"][0], st["position"][1], L.HEARTH_TOP_Z), rot_z_deg=st["rot_z_deg"])
+
+
+def firebox_frame() -> Matrix:
+    """The fire's frame: the stove's axes, origin on top of the grate in the middle of the firebox."""
+    return stove_frame() @ place((0.0, 0.0, L.STOVE["grate_z"]))
+
+
 def build_stove(kit: Kit) -> None:
-    """Cast-iron wood stove on a stone hearth in the south-east corner, flue into the south wall, logs."""
+    """Cast-iron wood stove with a hollow firebox on a stone hearth in the south-east corner, flue into the south
+    wall, a chopping block and a wood basket. Its door, the fire's parts and the split wood are props."""
     st = L.STOVE
     hx, hy = L.HALF_X, L.HALF_Y
     # Hearth: 3 x 3 stone tiles in the corner.
@@ -1090,29 +1091,80 @@ def build_stove(kit: Kit) -> None:
     kit.paint("Shell", mk.box(st["hearth"], st["hearth"], 0.016, 0.0), place((hx - st["hearth"] * 0.5, -hy + st["hearth"] * 0.5, 0.008)), (0.16, 0.15, 0.14))
 
     floor_z = L.HEARTH_TOP_Z
-    base = place((st["position"][0], st["position"][1], floor_z), rot_z_deg=st["rot_z_deg"])      # local -Y = stove front
-    iron = L.IRON
+    base = stove_frame()                                                                          # local -Y = stove front
+    iron = shade(L.IRON, 2.3)                         # graphite grey cast iron: its panels and edges read under the lamps
+    soot = (0.34, 0.30, 0.26)                         # fireclay lining, greyed by smoke
+    w, d, wall = st["width"], st["depth"], st["wall"]
+    legs, floor_top, body_top, plate = st["legs"], st["floor_top"], st["body_top"], st["top_plate"]
+    half_open, open_low, open_high = st["opening"]
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            kit.paint("Furniture", mk.cylinder(0.028, 0.12, 10, radius_top=0.036), base @ place((sx * 0.17, sy * 0.135, 0.06)), iron, "M_Iron")
-    kit.paint("Furniture", mk.box(0.50, 0.44, 0.03, 0.008, 2), base @ place((0.0, 0.0, 0.135)), iron, "M_Iron")
-    kit.paint("Furniture", mk.box(0.46, 0.40, 0.48, 0.03, 3), base @ place((0.0, 0.0, 0.39)), iron, "M_Iron")
-    kit.paint("Furniture", mk.box(0.53, 0.47, 0.035, 0.012, 2), base @ place((0.0, 0.0, 0.6475)), iron, "M_Iron")
-    # Door with a fire window, ash drawer, handle.
-    front = -0.20
-    kit.paint("Detail", mk.box(0.32, 0.022, 0.28, 0.008, 2), base @ place((0.0, front - 0.008, 0.43)), shade(iron, 1.5), "M_Iron")
-    kit.paint("Detail", mk.box(0.30, 0.02, 0.07, 0.006, 2), base @ place((0.0, front - 0.007, 0.215)), shade(iron, 1.5), "M_Iron")
-    kit.paint("Detail", mk.cylinder(0.014, 0.03, 10, 0.004), base @ place((0.0, front - 0.03, 0.215), rot_x_deg=90.0), (0.62, 0.50, 0.24), "M_Gloss")
-    kit.paint("Detail", mk.box(0.022, 0.03, 0.11, 0.006, 2), base @ place((0.185, front - 0.03, 0.43)), (0.62, 0.50, 0.24), "M_Gloss")
-    win_w, win_h, win_z, win_y = 0.23, 0.17, 0.435, front - 0.0195
-    glow = [(-win_w * 0.5, win_y, win_z - win_h * 0.5), (win_w * 0.5, win_y, win_z - win_h * 0.5),
-            (win_w * 0.5, win_y, win_z + win_h * 0.5), (-win_w * 0.5, win_y, win_z + win_h * 0.5)]
-    # The fire is drawn by a shader in Godot (`room_fire.gdshader`): one quad, u across, v up.
-    kit.add("Emissive", mk.quad(glow, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]), base, "M_EmitFire", smooth=False)
-    for sx in (-0.04, 0.04):
-        kit.paint("Detail", mk.box(0.008, 0.008, win_h, 0.0), base @ place((sx, win_y - 0.006, win_z)), iron, "M_Iron")
+            kit.paint("Furniture", mk.cylinder(0.030, legs, 10, radius_top=0.040), base @ place((sx * (w * 0.5 - 0.07), sy * (d * 0.5 - 0.07), legs * 0.5)),
+                      iron, "M_Iron")
+    kit.paint("Furniture", mk.box(w + 0.04, d + 0.04, 0.03, 0.008, 2), base @ place((0.0, 0.0, legs + 0.015)), iron, "M_Iron")
+    # The body is hollow: a block under the fire (the ash box), two sides, the back, the front round the door
+    # opening, and the top plate as its lid. The fire itself, the grate's load and the door are props (`props.py`).
+    block_low = legs + 0.03
+    pit_top = floor_top - 0.05
+    kit.paint("Furniture", mk.box(w, d, pit_top - block_low, 0.006, 2), base @ place((0.0, 0.0, (block_low + pit_top) * 0.5)), iron, "M_Iron")
+    # The ash box's walls up to the firebox's floor (the fire's floor plate and grate lie on them).
+    for sx in (-1.0, 1.0):
+        kit.paint("Furniture", mk.box(wall, d, floor_top - pit_top, 0.0), base @ place((sx * (w - wall) * 0.5, 0.0, (pit_top + floor_top) * 0.5)), iron, "M_Iron")
+    for sy in (-1.0, 1.0):
+        kit.paint("Furniture", mk.box(w - 2.0 * wall, wall, floor_top - pit_top, 0.0), base @ place((0.0, sy * (d - wall) * 0.5, (pit_top + floor_top) * 0.5)),
+                  iron, "M_Iron")
+    wall_h = body_top - floor_top
+    wall_z = (floor_top + body_top) * 0.5
+    for sx in (-1.0, 1.0):
+        kit.paint("Furniture", mk.box(wall, d, wall_h, 0.004), base @ place((sx * (w - wall) * 0.5, 0.0, wall_z)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(w - 2.0 * wall, wall, wall_h, 0.004), base @ place((0.0, (d - wall) * 0.5, wall_z)), iron, "M_Iron")
+    stile = w * 0.5 - half_open
+    for sx in (-1.0, 1.0):
+        kit.paint("Furniture", mk.box(stile, wall, wall_h, 0.004), base @ place((sx * (half_open + stile * 0.5), -(d - wall) * 0.5, wall_z)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(2.0 * half_open, wall, body_top - open_high, 0.004),
+              base @ place((0.0, -(d - wall) * 0.5, (open_high + body_top) * 0.5)), iron, "M_Iron")
+    kit.paint("Furniture", mk.box(w + 0.06, d + 0.06, plate, 0.012, 2), base @ place((0.0, 0.0, body_top + plate * 0.5)), iron, "M_Iron")
+    # Sooty lining inside (thin plates just proud of the walls), so the firebox reads darker than the outside.
+    in_w, in_d = w - 2.0 * wall, d - 2.0 * wall
+    kit.paint("Detail", mk.box(in_w - 0.004, 0.004, wall_h - 0.004, 0.0), base @ place((0.0, in_d * 0.5 - 0.002, wall_z)), soot)
+    for sx in (-1.0, 1.0):
+        kit.paint("Detail", mk.box(0.004, in_d - 0.004, wall_h - 0.004, 0.0), base @ place((sx * (in_w * 0.5 - 0.002), 0.0, wall_z)), soot)
+    # The firebox's floor: a cast plate round a slotted grate. Flat bars from front to back with slots between
+    # them; under the slots the ash box is a dark pit (the block under the fire stops 5 cm lower there).
+    gx, gy0, gy1 = st["grate"]
+    grate_z = st["grate_z"]
+    cast = shade(iron, 1.25)
+    plate_h = 0.014
+    plate_z = grate_z - plate_h * 0.5
+    for sx in (-1.0, 1.0):
+        side = in_w * 0.5 - gx
+        kit.paint("Detail", mk.box(side, in_d, plate_h, 0.0), base @ place((sx * (gx + side * 0.5), 0.0, plate_z)), cast, "M_Iron")
+    kit.paint("Detail", mk.box(2.0 * gx, in_d * 0.5 + gy0, plate_h, 0.0), base @ place((0.0, (gy0 - in_d * 0.5) * 0.5, plate_z)), cast, "M_Iron")
+    kit.paint("Detail", mk.box(2.0 * gx, in_d * 0.5 - gy1, plate_h, 0.0), base @ place((0.0, (gy1 + in_d * 0.5) * 0.5, plate_z)), cast, "M_Iron")
+    bars = 10
+    pitch = 2.0 * gx / bars
+    for i in range(bars):
+        kit.paint("Detail", mk.box(pitch * 0.58, gy1 - gy0, plate_h, 0.002), base @ place((-gx + pitch * (i + 0.5), (gy0 + gy1) * 0.5, plate_z)),
+                  cast, "M_Iron")
+    # The pit under the grate: black, so the slots read as holes.
+    kit.paint("Detail", mk.box(2.0 * gx, gy1 - gy0, 0.002, 0.0), base @ place((0.0, (gy0 + gy1) * 0.5, grate_z - 0.045)), (0.004, 0.004, 0.004))
+    # Ash drawer under the door, with its knob.
+    front = -d * 0.5
+    kit.paint("Detail", mk.box(0.40, 0.016, 0.075, 0.005, 2), base @ place((0.0, front - 0.006, (block_low + floor_top) * 0.5)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Detail", mk.cylinder(0.014, 0.03, 10, 0.004), base @ place((0.0, front - 0.028, (block_low + floor_top) * 0.5), rot_x_deg=90.0),
+              (0.62, 0.50, 0.24), "M_Gloss")
+    # Air slots in the ash drawer's front, and a raised panel on the front above the door.
+    for i in range(5):
+        kit.paint("Detail", mk.box(0.012, 0.004, 0.040, 0.0), base @ place((-0.15 + 0.028 * i, front - 0.0145, (block_low + floor_top) * 0.5)),
+                  (0.004, 0.004, 0.004))
+        kit.paint("Detail", mk.box(0.012, 0.004, 0.040, 0.0), base @ place((0.15 - 0.028 * i, front - 0.0145, (block_low + floor_top) * 0.5)),
+                  (0.004, 0.004, 0.004))
+    panel_h = body_top - open_high - 0.045
+    panel_z = (open_high + body_top) * 0.5 + 0.008
+    kit.paint("Detail", mk.box(2.0 * half_open + 0.10, 0.008, panel_h, 0.003, 2), base @ place((0.0, front - 0.004, panel_z)), shade(iron, 1.25), "M_Iron")
+    kit.paint("Detail", mk.box(2.0 * half_open + 0.06, 0.008, panel_h - 0.03, 0.003, 2), base @ place((0.0, front - 0.006, panel_z)), shade(iron, 0.8), "M_Iron")
     # Kettle on the top plate.
-    kettle = base @ place((-0.10, 0.02, 0.665))
+    kettle = base @ place((-0.17, 0.02, body_top + plate))
     red = (0.66, 0.15, 0.13)
     kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.075, 0.0), (0.092, 0.03), (0.09, 0.085), (0.06, 0.125), (0.03, 0.135), (0.0, 0.135)], 18), kettle, red, "M_Gloss")
     kit.paint("Detail", mk.lathe([(0.0, 0.135), (0.014, 0.137), (0.016, 0.155), (0.0, 0.16)], 10), kettle, (0.10, 0.10, 0.10), "M_Gloss")
@@ -1121,20 +1173,33 @@ def build_stove(kit: Kit) -> None:
     kit.paint("Detail", mk.tube(arc, 0.006, 6), kettle, (0.10, 0.10, 0.10), "M_Gloss")
 
     # Flue: up from the back of the stove, then into the south wall.
-    back = base @ Vector((0.0, 0.10, 0.0))
+    back = base @ Vector((0.0, 0.13, 0.0))
     px, py = back.x, back.y
     run_z = 2.06
-    flue = [(px, py, floor_z + 0.66), (px, py, run_z - 0.10), (px, py - 0.03, run_z - 0.035), (px, py - 0.10, run_z), (px, -hy + 0.005, run_z)]
+    top_z = floor_z + body_top + plate
+    flue = [(px, py, top_z - 0.005), (px, py, run_z - 0.10), (px, py - 0.03, run_z - 0.035), (px, py - 0.10, run_z), (px, -hy + 0.005, run_z)]
     kit.paint("Furniture", mk.tube(flue, 0.06, 14), IDENTITY, iron, "M_Iron")
-    kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), place((px, py, floor_z + 0.675)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), place((px, py, top_z + 0.015)), shade(iron, 1.5), "M_Iron")
     kit.paint("Furniture", mk.cylinder(0.095, 0.02, 16, 0.004), place((px, -hy + 0.012, run_z), rot_x_deg=90.0), shade(iron, 1.5), "M_Iron")
 
-    # Log basket beside the hearth. The logs in it and on the hearth are loose props (`props.py`).
+    # The chopping block: a short thick log standing on the floor (the axe stuck in it is a loose prop).
+    block = L.CHOPPING_BLOCK
+    stump = mk.cylinder(block["radius"], block["height"], 14, bevel=0.012)
+    mk.uv_grain(stump, L.WOOD_TILE, 2, kit.rand_offset())
+    kit.add("Furniture", stump, place((block["position"][0], block["position"][1], block["height"] * 0.5)), "M_Wood", (0.50, 0.40, 0.33))
+    rings = mk.cylinder(block["radius"] - 0.02, 0.004, 14)
+    mk.uv_grain(rings, 0.25, 0, kit.rand_offset())
+    kit.add("Furniture", rings, place((block["position"][0], block["position"][1], block["height"] + 0.001)), "M_Wood", (1.0, 0.90, 0.74))
+
+    # Wood basket beside the hearth. The split wood in it and on the hearth is loose props (`props.py`).
     basket = place((L.LOG_BASKET["position"][0], L.LOG_BASKET["position"][1], 0.0))
     wicker = (0.56, 0.40, 0.22)
-    kit.paint("Furniture", mk.lathe([(0.0, 0.0), (0.20, 0.0), (0.245, 0.30), (0.25, 0.32), (0.225, 0.32), (0.185, 0.025), (0.0, 0.025)], 20), basket, wicker)
-    for band in (0.07, 0.15, 0.23):
-        radius = 0.20 + 0.045 * band / 0.30 + 0.004
+    b_r, b_in, b_h = L.LOG_BASKET["radius"], L.LOG_BASKET["inner"], L.LOG_BASKET["height"]
+    flare = 0.045
+    kit.paint("Furniture", mk.lathe([(0.0, 0.0), (b_r, 0.0), (b_r + flare, b_h - 0.02), (b_r + flare + 0.005, b_h), (b_in + flare, b_h),
+                                     (b_in, 0.025), (0.0, 0.025)], 20), basket, wicker)
+    for band in (0.05, 0.11, 0.17):
+        radius = b_r + flare * band / (b_h - 0.02) + 0.004
         kit.paint("Detail", mk.tube([(radius * math.cos(2.0 * math.pi * k / 20.0), radius * math.sin(2.0 * math.pi * k / 20.0), band) for k in range(20)],
                                     0.007, 5, closed=True), basket, shade(wicker, 0.8))
 

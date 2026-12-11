@@ -37,8 +37,10 @@ SEAT_RADIUS = 1.03          # chair centre distance from the table centre
 SEAT_ANGLES = {"south": 270.0, "east": 0.0, "north": 90.0, "west": 180.0}
 
 # --- Pendant lamp (the only real-time shadowed light) -------------------------------------------
-LAMP_SHADE_BOTTOM_Z = 1.72
-LAMP_SHADE_TOP_Z = 1.93
+# Hung high enough that the neon sign is clear of the shade from the door (the first picture of the game; the user,
+# 2026-12-10): from eyes at 1.4 m by the door the sight line to the sign's top passes the lamp at about 1.78 m.
+LAMP_SHADE_BOTTOM_Z = 1.97
+LAMP_SHADE_TOP_Z = 2.18
 LAMP_SHADE_RADIUS = 0.27
 KEY_LIGHT = {
     "position": (0.0, 0.0, LAMP_SHADE_BOTTOM_Z + 0.05),
@@ -159,7 +161,7 @@ DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02, "reveal": 0.16, "leaf":
 WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16,
           "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.14, "curtain_side": 0.26, "curtain_open": 0.38}
 # South wall, right of the porch: the front window, wider than the east one, so the view from the yard (the title
-# screen) sees into the room. Its curtains stay drawn back (part of the room, not props the game draws). The rod hangs
+# screen) sees into the room. Its curtains are loose props the game draws, as the east window's. The rod hangs
 # low enough to stay clear of the fairy lights, whose lowest bulbs hang at about 2.28 m.
 FRONT_WINDOW = {"center_x": 0.45, "width": 1.70, "sill_z": 1.05, "top_z": 2.14, "reveal": 0.16,
                 "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.10, "curtain_side": 0.24, "curtain_open": 0.34}
@@ -233,14 +235,31 @@ EXTERIOR = {
 SNOWFALL = [(4.2, -4.0, 16.0, 9.0), (-8.0, -15.0, 4.0, -5.4)]
 
 # Wood stove in the south-east corner, turned to face the middle of the room.
-STOVE = {"position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14}
+STOVE = {
+    "position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14,
+    # The body in the stove's own frame (x across, -y = front, z up from the hearth): outer size, the heights of
+    # its parts, the wall thickness, and the door opening (half width, bottom, top).
+    # 0.82 m to the top plate: a stove you bend to, not kneel at (the user, 2026-12-10: the 0.64 m one was too low).
+    "width": 0.68, "depth": 0.50, "legs": 0.14, "floor_top": 0.30, "body_top": 0.78, "top_plate": 0.035, "wall": 0.025,
+    "opening": (0.21, 0.30, 0.66),
+    # The door: a slab hinged on its left edge (seen from the front), with a window; how far it swings open.
+    "door": {"width": 0.46, "height": 0.40, "thickness": 0.022, "window": (0.33, 0.27), "open_deg": 112.0},
+    "grate_z": 0.317,           # top of the grate's bars: the floor of the fire
+    # The slotted grate in the firebox's floor, in the fire's frame: half width, front edge, back edge. The ash
+    # falls through it into the drawer and the air comes up through it.
+    "grate": (0.175, -0.19, 0.13),
+}
 _STOVE_FRONT = (-math.sqrt(0.5), math.sqrt(0.5))
 HEARTH_TOP_Z = 0.03
-# Firewood: a stack on the hearth beside the stove and a basket next to the hearth.
-LOG_STACK = {"position": (HALF_X - 0.20, -HALF_Y + STOVE["hearth"] - 0.22, HEARTH_TOP_Z)}
-LOG_BASKET = {"position": (HALF_X - STOVE["hearth"] - 0.30, -HALF_Y + 0.36), "floor_z": 0.025}
+# Firewood: split pieces standing in a basket next to the hearth; the
+# chopping block with the axe stands by the south wall beyond the basket.
+# All the split wood stands in the basket (the user, 2026-12-10); the basket is low so the pieces stick out of it.
+LOG_BASKET = {"position": (HALF_X - STOVE["hearth"] - 0.335, -HALF_Y + 0.41), "floor_z": 0.025, "radius": 0.265, "inner": 0.25,
+              "height": 0.22}
+CHOPPING_BLOCK = {"position": (HALF_X - STOVE["hearth"] - 0.86, -HALF_Y + 0.30), "radius": 0.17, "height": 0.36}
 FIRE_LIGHT = {
-    "position": (STOVE["position"][0] + 0.36 * _STOVE_FRONT[0], STOVE["position"][1] + 0.36 * _STOVE_FRONT[1], 0.36),
+    # Well in front of the stove: a light close to its front would light the stove itself brighter than the room.
+    "position": (STOVE["position"][0] + 0.85 * _STOVE_FRONT[0], STOVE["position"][1] + 0.85 * _STOVE_FRONT[1], 0.32),
     "color": FIRE,
     "energy": 0.9,              # Godot light energy at full fire
     "range": 5.5,
@@ -411,6 +430,10 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
             "closed_scale": (WINDOW["width"] * 0.5 + WINDOW["curtain_side"] + 0.02) / WINDOW["curtain_open"],
             "panels": [{"id": c["id"], "mesh": c["mesh"], "transform": matrix_to_godot(c["matrix"])} for c in loose["curtains"]],
         },
+        "front_curtains": {
+            "closed_scale": (FRONT_WINDOW["width"] * 0.5 + FRONT_WINDOW["curtain_side"] + 0.02) / FRONT_WINDOW["curtain_open"],
+            "panels": [{"id": c["id"], "mesh": c["mesh"], "transform": matrix_to_godot(c["matrix"])} for c in loose.get("front_curtains", [])],
+        },
         "door": {
             "center": to_godot(wall_point("south", DOOR["center_x"], 0.0, 0.0)),
             "inward": to_godot(wall_normal("south")), "width": DOOR["width"], "height": DOOR["height"],
@@ -427,8 +450,13 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
             "height": FRONT_WINDOW["top_z"] - FRONT_WINDOW["sill_z"],
         },
         "stove": {
-            "position": to_godot((STOVE["position"][0], STOVE["position"][1], HEARTH_TOP_Z + 0.39)),
-            "front": to_godot((_STOVE_FRONT[0], _STOVE_FRONT[1], 0.0)), "size": [0.56, 0.74, 0.50],
+            "position": to_godot((STOVE["position"][0], STOVE["position"][1], HEARTH_TOP_Z + 0.42)),
+            "front": to_godot((_STOVE_FRONT[0], _STOVE_FRONT[1], 0.0)), "size": [0.78, 0.90, 0.60],
+            # The door opening, in the firebox's frame (anchor "stove_firebox": x across, -y = front, z up from
+            # the grate): half width, bottom, top, and how far in front of the frame's origin it lies.
+            "opening": [STOVE["opening"][0], STOVE["opening"][1] - STOVE["grate_z"], STOVE["opening"][2] - STOVE["grate_z"],
+                        STOVE["depth"] * 0.5],
+            "inside": [STOVE["width"] * 0.5 - STOVE["wall"], STOVE["depth"] * 0.5 - STOVE["wall"], STOVE["body_top"] - STOVE["grate_z"]],
         },
         "shelf": {"center": to_godot(wall_point("north", SHELF["center_x"], SHELF["height"] * 0.5, SHELF["depth"] * 0.5))},
         "atlas_rects": {k: [v[0] / ATLAS_SIZE, v[1] / ATLAS_SIZE, v[2] / ATLAS_SIZE, v[3] / ATLAS_SIZE] for k, v in ATLAS_RECTS.items()},

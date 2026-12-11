@@ -51,6 +51,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "arcade_logic": (170, ["--headless", "--script", "res://tests/arcade_logic_test.gd"]),
     "gramophone_logic": (170, ["--headless", "--script", "res://tests/gramophone_logic_test.gd"]),
     "finale_logic": (170, ["--headless", "--script", "res://tests/finale_logic_test.gd"]),
+    "intro_logic": (170, ["--headless", "--script", "res://tests/intro_logic_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (850, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -65,7 +66,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "finale_logic", "characters"],
+                 "finale_logic", "intro_logic", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
@@ -76,13 +77,13 @@ MODES: dict[str, list[str]] = {
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-            "finale_logic", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
+            "finale_logic", "intro_logic", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
 }
 WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
-    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK"
+    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 

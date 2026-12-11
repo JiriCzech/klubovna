@@ -39,6 +39,7 @@ var _drawer_heights: Array[float] = []
 var _dusty_zone: InteractZone = null
 var _zone_points: Dictionary[String, Array] = {}      # "kind:id" -> [aim point, direction to stand]
 var _enter_gramophone: Callable = Callable()
+var _neon_target: bool = true        # whether the neon is meant to be lit (what its last flicker or fade went to)
 
 
 ## `enter_gramophone` steps the local player up to the gramophone (the game's station focus).
@@ -47,6 +48,7 @@ func setup(room: ClubhouseRoom, state: ClubhouseState, zones: Node3D, enter_gram
 	_state = state
 	_devices = room.devices
 	_enter_gramophone = enter_gramophone
+	_neon_target = state.light_on("neon")
 	if _devices == null:
 		return
 	_build_switch_zones(zones)
@@ -208,6 +210,8 @@ func _on_switch_changed(switch_id: String, on: bool) -> void:
 		_devices.set_state("switch_" + switch_id, "on" if on else "off", 0.06)
 		_play(&"light_switch", _devices.part_center("switch_" + switch_id))
 	_room.switch_light(switch_id, _state.light_on(switch_id))
+	if switch_id == ClubhouseState.NEON_SWITCH:
+		_follow_neon()
 
 
 func _on_plug_changed(socket_id: String, plugged: bool) -> void:
@@ -215,12 +219,23 @@ func _on_plug_changed(socket_id: String, plugged: bool) -> void:
 	var aim: Array = _zone_points.get("socket:" + socket_id, [])
 	if not aim.is_empty():
 		_play(&"plug_in" if plugged else &"plug_out", aim[0])
-	if socket_id == "floor_lamp" or socket_id == "neon" or socket_id == "arcade":
-		var on: bool = _state.light_on(socket_id)
-		_room.switch_light(socket_id, on)
-		if socket_id == "neon" and on:
-			var neon: Dictionary = _room.data.get("neon", {})
-			_play(&"neon_on", ClubhouseRoom._vec(neon.get("center", aim[0] if not aim.is_empty() else [0.0, 2.0, 0.0])))
+	if socket_id == "neon":
+		_follow_neon()
+	elif socket_id == "floor_lamp" or socket_id == "arcade":
+		_room.switch_light(socket_id, _state.light_on(socket_id))
+
+
+## The neon follows its plug and its wall-switch rocker: it flickers on (with its sound) or goes out, once per change.
+func _follow_neon() -> void:
+	var on: bool = _state.light_on("neon")
+	if on == _neon_target:
+		return
+	_neon_target = on
+	_room.switch_light("neon", on)
+	if on:
+		var aim: Array = _zone_points.get("socket:neon", [])
+		var neon: Dictionary = _room.data.get("neon", {})
+		_play(&"neon_on", ClubhouseRoom._vec(neon.get("center", aim[0] if not aim.is_empty() else [0.0, 2.0, 0.0])))
 
 
 func _on_drawer_changed(index: int, open: bool) -> void:

@@ -11,7 +11,10 @@ extends RefCounted
 ## (`report_broken`).
 
 signal stove_changed
+## What happened in the stove (`StoveFire.event`): &"lit", &"caught", &"piece_added", &"piece_caught", &"embers", ...
+signal stove_event(id: StringName)
 signal curtains_changed
+signal front_curtains_changed
 signal seat_taken(seat_id: String, participant: int)
 signal seat_left(seat_id: String, participant: int)
 signal prop_picked(prop_id: String, participant: int)
@@ -28,21 +31,20 @@ const RELEASE_BURN: StringName = &"burn"
 
 const KIND_LOG: String = "log"
 const KIND_CARD_BOX: String = "card_box"
-## One log burns this long.
-const LOG_BURN_SEC: float = 240.0
-## Logs that fit into the stove at once.
-const STOVE_CAPACITY: int = 3
-## A fresh fire needs this long to catch; the last embers fade over FIRE_FADE_SEC.
-const FIRE_KINDLE_SEC: float = 4.0
-const FIRE_FADE_SEC: float = 45.0
 
-var stove_fuel_sec: float = 0.0
-var stove_lit: bool = false
+## The fire in the stove and its rules (`StoveFire`): laid ready at the start of an evening. `stove_changed` passes
+## on its changes, `stove_event` what happened (for the view and the sound).
+var stove: StoveFire = StoveFire.new()
+## The fire burns (flames, not only coals).
+var stove_lit: bool:
+	get:
+		return stove.is_lit()
 var curtains_closed: bool = false
+## The front window's curtains: a state of their own, independent of the east window's.
+var front_curtains_closed: bool = false
 ## Prop id of the game box whose game lies on the table, or "". The box cannot be carried meanwhile.
 var table_game_prop: String = ""
 
-var _stove_burning_sec: float = 0.0
 var _props: Dictionary[String, Dictionary] = {}     # prop id -> {kind, holder, gone}
 var _seats: Dictionary[String, int] = {}            # seat id -> participant (0 = free)
 
@@ -55,28 +57,25 @@ func register_seat(seat_id: String) -> void:
 	_seats[seat_id] = 0
 
 
-## Advances time: the fire eats its fuel and goes out when nothing is left.
+## Advances time: the fire eats its wood, sinks to coals and goes cold.
 func tick(delta: float) -> void:
 	turntable.tick(delta)
-	if not stove_lit:
-		return
-	_stove_burning_sec += delta
-	stove_fuel_sec = maxf(stove_fuel_sec - delta, 0.0)
-	if stove_fuel_sec <= 0.0:
-		stove_lit = false
-		stove_changed.emit()
+	stove.tick(delta)
 
 
-## 0 = cold stove, 1 = full fire.
+## 0 = no flames, 1 = full fire.
 func fire_level() -> float:
-	if not stove_lit:
-		return 0.0
-	return smoothstep(0.0, 1.0, _stove_burning_sec / FIRE_KINDLE_SEC) * smoothstep(0.0, 1.0, stove_fuel_sec / FIRE_FADE_SEC)
+	return stove.fire_level()
 
 
-## Logs in the stove, counting the one that is burning down.
+## Warmth of the stove for the room and the friends: a full fire 1, glowing coals less, a cold stove 0.
+func stove_heat() -> float:
+	return stove.heat()
+
+
+## Pieces of wood in the stove.
 func stove_logs() -> int:
-	return ceili(stove_fuel_sec / LOG_BURN_SEC - 0.0001)
+	return stove.piece_count()
 
 
 func prop_kind(prop_id: String) -> String:
@@ -132,39 +131,61 @@ func request_release(participant: int, how: StringName) -> bool:
 
 func can_add_log(participant: int) -> bool:
 	var prop_id: String = held_prop(participant)
-	return (not prop_id.is_empty() and prop_kind(prop_id) == KIND_LOG
-			and stove_fuel_sec + LOG_BURN_SEC <= STOVE_CAPACITY * LOG_BURN_SEC + 0.001)
+	return not prop_id.is_empty() and prop_kind(prop_id) == KIND_LOG and stove.can_add_piece()
 
 
-## Put the carried log into the stove. The log is gone for good.
+## Lay the carried piece of wood into the stove. The piece is gone for good. On a fire or on glowing coals it
+## catches by itself; in a cold stove it waits for a new fire.
 func request_add_log(participant: int) -> bool:
 	if not can_add_log(participant):
 		return false
 	var prop_id: String = held_prop(participant)
 	_props[prop_id]["holder"] = 0
 	_props[prop_id]["gone"] = true
-	stove_fuel_sec += LOG_BURN_SEC
+	stove.add_piece()
 	prop_released.emit(prop_id, participant, RELEASE_BURN)
-	stove_changed.emit()
 	return true
 
 
 func can_light_stove() -> bool:
-	return not stove_lit and stove_fuel_sec > 0.0
+	return stove.can_light()
 
 
+## The paper of the laid fire burns (lit at once: a friend, a test; the player's match goes through
+## `request_hold_match`).
 func request_light_stove(_participant: int) -> bool:
-	if not can_light_stove():
-		return false
-	stove_lit = true
-	_stove_burning_sec = 0.0
-	stove_changed.emit()
+	return stove.light()
+
+
+## A burning match is held at the paper of the laid fire for `delta` seconds. True at the moment the fire is lit.
+func request_hold_match(_participant: int, delta: float) -> bool:
+	return stove.hold_match(delta)
+
+
+func can_prepare_stove() -> bool:
+	return stove.can_prepare()
+
+
+## Lay a new fire in the cold stove (paper and kindling); it is lit with a match again.
+func request_prepare_stove(_participant: int) -> bool:
+	return stove.prepare()
+
+
+## Open or shut the stove's door.
+func request_stove_door(_participant: int, open: bool) -> bool:
+	stove.set_door(open)
 	return true
 
 
 func request_toggle_curtains(_participant: int) -> bool:
 	curtains_closed = not curtains_closed
 	curtains_changed.emit()
+	return true
+
+
+func request_toggle_front_curtains(_participant: int) -> bool:
+	front_curtains_closed = not front_curtains_closed
+	front_curtains_changed.emit()
 	return true
 
 
@@ -244,6 +265,10 @@ signal drawer_changed(index: int, open: bool)
 signal dusty_record_taken(participant: int)
 
 const SWITCHES: PackedStringArray = ["pendant", "fairy", "floor_lamp"]
+## The two rockers of the wall switch by the door (the floor lamp has its own pull cord).
+const WALL_SWITCHES: PackedStringArray = ["pendant", "fairy"]
+## The neon's socket hangs on this rocker of the wall switch: with it off the neon is dark even when plugged in.
+const NEON_SWITCH: String = "fairy"
 const SOCKETS: PackedStringArray = ["gramophone", "floor_lamp", "neon", "arcade"]
 const DRAWERS: int = 3
 ## The drawer that holds the dusty record.
@@ -257,20 +282,38 @@ var dusty_record_found: bool = false
 var turntable: TurntableState = TurntableState.new()
 
 
-func _init() -> void:
+## `dark_start`: the evening starts with every switch off (the arrival, `EveningStart.Mode.ARRIVAL`); the plugs stay in.
+func _init(dark_start: bool = false) -> void:
 	turntable.add_record(VinylRecords.EVENING)
 	turntable.add_record(VinylRecords.ROCK)
+	# Method callables, not lambdas: a lambda holds this state, and the stove would then keep its owner alive
+	# for ever (Godot: "resources still in use at exit").
+	stove.changed.connect(_on_stove_changed)
+	stove.event.connect(_on_stove_event)
+	if dark_start:
+		for switch_id: String in switches:
+			switches[switch_id] = false
 
 
-## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" and
-## "arcade" (the arcade's screen and neon edge: plugged in).
+func _on_stove_changed() -> void:
+	stove_changed.emit()
+
+
+func _on_stove_event(id: StringName) -> void:
+	stove_event.emit(id)
+
+
+## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" (plugged in
+## and the wall switch's `NEON_SWITCH` rocker on) and "arcade" (the arcade's screen and neon edge: plugged in).
 func light_on(light_id: String) -> bool:
 	match light_id:
 		"pendant", "fairy":
 			return switches[light_id]
 		"floor_lamp":
 			return switches["floor_lamp"] and plugs["floor_lamp"]
-		"neon", "arcade":
+		"neon":
+			return switches[NEON_SWITCH] and plugs["neon"]
+		"arcade":
 			return plugs[light_id]
 	return false
 
@@ -281,6 +324,16 @@ func request_toggle_switch(_participant: int, switch_id: String) -> bool:
 	switches[switch_id] = not switches[switch_id]
 	switch_changed.emit(switch_id, switches[switch_id])
 	return true
+
+
+## Both rockers of the wall switch by the door (the pendant lamp and the fairy lights, which also feed the neon) to
+## `on`. Returns whether anything changed; pressing it again to the same state does nothing.
+func request_wall_switch(participant: int, on: bool) -> bool:
+	var changed: bool = false
+	for switch_id: String in WALL_SWITCHES:
+		if switches[switch_id] != on:
+			changed = request_toggle_switch(participant, switch_id) or changed
+	return changed
 
 
 func request_toggle_plug(_participant: int, socket_id: String) -> bool:

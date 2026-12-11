@@ -23,6 +23,7 @@ uniform sampler2D lightmap_arcade : hint_default_black, filter_linear, repeat_di
 uniform float base_energy = 1.0;    // moonlight
 uniform float key_energy = 1.0;     // bounced light of the pendant lamp (follows the lamp level)
 uniform float fire_energy = 1.0;    // the stove (follows the fire and its flicker)
+uniform vec3 fire_tint = vec3(1.0);  // the fire's colour against the baked full fire (young flames paler, coals redder)
 uniform float fairy_energy = 1.0;   // the fairy lights
 uniform float floor_energy = 1.0;   // the floor lamp
 uniform float neon_energy = 1.0;    // the neon sign
@@ -39,7 +40,7 @@ void fragment() {
 	AO = orm.r;
 	AO_LIGHT_AFFECT = 0.5;
 	vec3 baked = texture(lightmap_base, UV2).rgb * base_energy + texture(lightmap_key, UV2).rgb * key_energy
-			+ texture(lightmap_fire, UV2).rgb * fire_energy + texture(lightmap_fairy, UV2).rgb * fairy_energy
+			+ texture(lightmap_fire, UV2).rgb * fire_tint * fire_energy + texture(lightmap_fairy, UV2).rgb * fairy_energy
 			+ texture(lightmap_floor, UV2).rgb * floor_energy + texture(lightmap_neon, UV2).rgb * neon_energy
 			+ texture(lightmap_arcade, UV2).rgb * arcade_energy;
 	EMISSION = albedo * baked * orm.r;

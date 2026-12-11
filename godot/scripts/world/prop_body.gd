@@ -27,8 +27,11 @@ const FRICTION: float = 0.9
 const CARRY_FRICTION: float = 0.0
 
 ## Labels for the prompt: "Vzít <label>".
-const LABELS: Dictionary[String, String] = {"log": "poleno", "vase": "vázu", "card_box": "karty"}
-const MASSES: Dictionary[String, float] = {"log": 1.2, "vase": 0.8, "card_box": 0.25}
+const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru"}
+## Props that start stuck in something (the axe with its edge in the chopping block): they do not move, whatever
+## bumps into them, until somebody takes them in the hands.
+const STUCK_KINDS: PackedStringArray = ["axe"]
+const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4}
 
 var prop_id: String = ""
 var kind: String = ""
@@ -108,6 +111,9 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	body.transform = ClubhouseRoom.transform_from(definition["transform"])
 	# Props start exactly where they rest, asleep, so nothing settles or rolls before somebody touches it.
 	body.sleeping = true
+	if body.kind in STUCK_KINDS:
+		body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		body.freeze = true
 	return body
 
 
@@ -125,6 +131,7 @@ func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 	_carrier = carrier
 	_carry_time = 0.0
 	physics_material_override.friction = CARRY_FRICTION
+	freeze = false
 	sleeping = false
 	gravity_scale = 0.0
 	if _carrier != null:
