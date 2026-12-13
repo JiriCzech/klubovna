@@ -76,6 +76,10 @@ var _health: Dictionary[int, int] = {}
 ## When each body was shot down (ticks, ms), and how many were in all.
 var _fell_at: Dictionary[int, int] = {}
 var kills: int = 0
+## Entries: places dropped because they lie off the walkable ground, and times a place in plain view had to be used.
+var entries_off: int = 0
+var entries_seen: int = 0
+var _entries: Array[Vector3] = []
 ## Where every figure is drawn to (the police car), INF while they keep to the house.
 var _drawn_to: Vector3 = Vector3.INF
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -83,6 +87,16 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 ## How long a body shot down lies before `send_body()` may take it again (ms).
 const CORPSE_MSEC: int = 9000
+## Entries (see `pick_entry`): more places than the arena's own (the lane's ends, the road, the yard's corners and
+## the lane's far sides), how far a place may lie from the walkable ground (m), how near to the goal it may be,
+## how near to it a way must end, and how much room a body needs on it.
+const EXTRA_ENTRIES: Array[Vector3] = [Vector3(-18.5, 0.0, 16.5), Vector3(11.5, 0.0, 16.5), Vector3(-2.0, 0.0, 34.0),
+		Vector3(-4.5, 0.0, 36.0), Vector3(-12.0, 0.0, 19.5), Vector3(6.0, 0.0, 19.5), Vector3(-10.0, 0.0, 12.5),
+		Vector3(8.0, 0.0, 12.5)]
+const ENTRY_SNAP: float = 1.0
+const ENTRY_MIN_DISTANCE: float = 9.0
+const ENTRY_REACH: float = 2.0
+const ENTRY_CLEAR: float = 1.6
 ## How far outside the wall the figure at a window stands.
 const WINDOW_STAND: float = 0.62
 
@@ -295,12 +309,84 @@ func send_body(from: Vector3, point: Vector3, running: bool) -> ZombieActor:
 	if pick == null or (pick.visible and Time.get_ticks_msec() - oldest < CORPSE_MSEC):
 		return null
 	var start: Vector3 = arena.on_navigation(_ground(from))
+	if pick.visible:
+		CharacterWounds.clear(pick.rig)          # it comes again as somebody new
 	_wake(pick, start, point - start)
 	pick.runner = running
 	pick.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05) if running \
 			else _rng.randf_range(_config.shamble_speed_min, _config.shamble_speed_max)
 	pick.hear(point)
 	return pick
+
+
+## The places the dead may set off from: the arena's spawn points and `EXTRA_ENTRIES` that lie on the walkable
+## ground (some of the arena's do not: faillog 2026-12-11 and 2026-12-13). Empty until the navigation map is ready.
+func entry_points() -> Array[Vector3]:
+	if not _entries.is_empty() or arena == null \
+			or NavigationServer3D.map_get_iteration_id(arena.get_world_3d().navigation_map) == 0:
+		return _entries
+	var wanted: Array[Vector3] = []
+	for group: String in arena.spawn_groups():
+		wanted.append_array(arena.spawn_points(group))
+	wanted.append_array(EXTRA_ENTRIES)
+	for point: Vector3 in wanted:
+		var ground: Vector3 = _ground(point)
+		var on_mesh: Vector3 = arena.on_navigation(ground)
+		if Vector2(on_mesh.x - ground.x, on_mesh.z - ground.z).length() <= ENTRY_SNAP and absf(on_mesh.y - ground.y) <= 0.6:
+			_entries.append(on_mesh)
+		else:
+			entries_off += 1
+	return _entries
+
+
+## Somebody standing at `point` would be seen by `camera`: a part of them is in the picture with nothing of the
+## world in the way. (Fog does not count: the arena is smaller than the fog is deep.)
+func entry_seen(camera: Camera3D, point: Vector3) -> bool:
+	var side: Vector3 = camera.global_basis.x * 0.5
+	for probe: Vector3 in [Vector3.UP * 0.2, Vector3.UP * 1.0, Vector3.UP * 1.7, Vector3.UP * 1.0 + side, Vector3.UP * 1.0 - side]:
+		var at: Vector3 = point + probe
+		if not camera.is_position_in_frustum(at):
+			continue
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(camera.global_position, at)
+		query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+		if get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+			return true
+	return false
+
+
+## Where the next one of the dead sets off from to reach `toward`: a place the camera does not see, at least
+## `ENTRY_MIN_DISTANCE` away, with a way to `toward` and nobody standing on it. When every such place is in view,
+## the farthest one (counted in `entries_seen`). `Vector3.INF` when there is none at all.
+func pick_entry(camera: Camera3D, toward: Vector3) -> Vector3:
+	var map: RID = arena.get_world_3d().navigation_map
+	var goal: Vector3 = arena.on_navigation(toward)
+	var unseen: Array[Vector3] = []
+	var farthest: Vector3 = Vector3.INF
+	var farthest_at: float = -1.0
+	for point: Vector3 in entry_points():
+		var distance: float = Vector2(point.x - toward.x, point.z - toward.z).length()
+		if distance < ENTRY_MIN_DISTANCE or _entry_taken(point):
+			continue
+		var path: PackedVector3Array = NavigationServer3D.map_get_path(map, point, goal, true)
+		if path.is_empty() or path[path.size() - 1].distance_to(goal) > ENTRY_REACH:
+			continue
+		if not entry_seen(camera, point):
+			unseen.append(point)
+		elif distance > farthest_at:
+			farthest_at = distance
+			farthest = point
+	if not unseen.is_empty():
+		return unseen[_rng.randi_range(0, unseen.size() - 1)]
+	if farthest != Vector3.INF:
+		entries_seen += 1
+	return farthest
+
+
+func _entry_taken(point: Vector3) -> bool:
+	for actor: ZombieActor in horde:
+		if actor.visible and actor.is_active() and actor.global_position.distance_to(point) < ENTRY_CLEAR:
+			return true
+	return false
 
 
 ## The bodies of the horde that are out and still stand.
@@ -353,7 +439,8 @@ func _process(delta: float) -> void:
 func _make_figure() -> void:
 	if _catalog == null:
 		return
-	var index: int = figures.size()
+	# The horde's bodies are taken out of `figures` once made: counted in, so that each gets its own looks.
+	var index: int = figures.size() + horde.size()
 	var actor: ZombieActor = ZombieActor.new()
 	actor.name = "Figure_%d" % index
 	actor.appearance = CharacterGenerator.random_appearance(FIGURE_SEEDS[index % FIGURE_SEEDS.size()] + floori(float(index) / float(FIGURE_SEEDS.size())) * 311,

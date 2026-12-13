@@ -22,6 +22,17 @@ static var _mist_mesh: QuadMesh = null
 static var _stains: Array[Decal] = []
 
 
+## Takes every wound off `rig` (a body that is used again for somebody new).
+static func clear(rig: CharacterRig) -> void:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return
+	for child: Node in skel.get_children():
+		if child is BoneAttachment3D and String(child.name).begins_with("Wounds_"):
+			for decal: Node in child.get_children():
+				decal.queue_free()
+
+
 ## A wound on `rig` where the hit landed (world point, the surface's outward normal there). `bone_name` empty: the bone
 ## nearest to the point. Returns the decal, or null when the rig has no skeleton.
 static func add(rig: CharacterRig, world_point: Vector3, world_normal: Vector3, kind: Kind, bone_name: String = "") -> Decal:

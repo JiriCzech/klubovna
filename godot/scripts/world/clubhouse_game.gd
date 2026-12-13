@@ -1585,6 +1585,20 @@ func _run_range_test() -> void:
 	await _shot("r05_stream", true)
 	if _gun.tracers < _gun.shots - 2:
 		problems.append("only %d tracers for %d shots" % [_gun.tracers, _gun.shots])
+	# Nobody pops in: the stream sets off only from places out of the player's sight. The rule itself first: a
+	# place 6 m ahead on the lane is seen, the same place behind the back is not.
+	var eye: Camera3D = _player.active_camera()
+	var ahead: Vector3 = Vector3(-eye.global_basis.z.x, 0.0, -eye.global_basis.z.z).normalized() * 6.0
+	var before: Vector3 = _player.global_position + ahead
+	var behind: Vector3 = _player.global_position - ahead
+	if not _yard.entry_seen(eye, before) or _yard.entry_seen(eye, behind):
+		problems.append("the sight rule: ahead seen %s, behind seen %s" % [_yard.entry_seen(eye, before), _yard.entry_seen(eye, behind)])
+	if _range.seen_starts > 0:
+		problems.append("%d of the stream set off in plain view" % _range.seen_starts)
+	if _yard.entry_points().size() < 8:
+		problems.append("only %d entry places lie on the walkable ground" % _yard.entry_points().size())
+	print("RANGE_ENTRIES %d places, %d off the ground, %d set off in view, %d times no hidden place" % [_yard.entry_points().size(),
+			_yard.entries_off, _range.seen_starts, _yard.entries_seen])
 	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d, tracers %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots, _gun.tracers])
 	if problems.is_empty():
 		print("RANGE_OK")

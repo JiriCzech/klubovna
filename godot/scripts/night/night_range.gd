@@ -5,10 +5,9 @@ extends Node
 ## run out, and the dead coming in a steady stream from both ends of the lane and down the road. They walk up and
 ## reach for the player but cannot grab: this is for judging the gun, not the fight.
 
-## Where the stream sets off: both ends of the lane and the road from the village. Not the arena's spawn points:
-## its `lane_east` ones (x 18) lie outside the walkable part of the lane (about x -20 to 12, faillog 2026-12-11), and
-## a body put there stands on the bank and stays.
-const STARTS: Array[Vector3] = [Vector3(-18.5, 0.0, 16.5), Vector3(11.5, 0.0, 16.5), Vector3(-2.0, 0.0, 34.0), Vector3(-4.5, 0.0, 36.0)]
+## Where the stream sets off is the yard's to say (`NightYard.pick_entry`): a place out of the player's sight with a
+## way to the player. The arena's `lane_east` spawn points (x 18) have no such way: they lie on a bank beside the
+## walkable part of the lane (faillog 2026-12-11, 2026-12-13).
 ## Bodies kept for the range and how many of them are up at once.
 const BODIES: int = 12
 const UP_AT_ONCE: int = 8
@@ -103,6 +102,10 @@ func up() -> Array[ZombieActor]:
 	return out
 
 
+## How many of the stream set off from a place the player could see at that moment (they must not: no popping in).
+var seen_starts: int = 0
+
+
 func _process(delta: float) -> void:
 	if not running or _player == null or _ring_due > 0:
 		return
@@ -125,6 +128,12 @@ func _process(delta: float) -> void:
 	if _send_left > 0.0 or standing.size() >= UP_AT_ONCE:
 		return
 	_send_left = SEND_GAP
-	var from: Vector3 = STARTS[_rng.randi_range(0, STARTS.size() - 1)]
+	# From a place the player does not see just now (the yard's rule), so nobody pops in before their eyes.
+	var from: Vector3 = _yard.pick_entry(_player.active_camera(), here)
+	if from == Vector3.INF:
+		return
+	var seen: bool = _yard.entry_seen(_player.active_camera(), _yard.arena.on_navigation(from))
 	if _yard.send_body(from, here, _rng.randf() < RUNNER_SHARE) != null:
 		sent += 1
+		if seen:
+			seen_starts += 1
