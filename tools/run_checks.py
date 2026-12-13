@@ -52,6 +52,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "gramophone_logic": (170, ["--headless", "--script", "res://tests/gramophone_logic_test.gd"]),
     "finale_logic": (170, ["--headless", "--script", "res://tests/finale_logic_test.gd"]),
     "intro_logic": (170, ["--headless", "--script", "res://tests/intro_logic_test.gd"]),
+    "fight_audio": (170, ["--headless", "--script", "res://tests/fight_audio_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (850, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -66,7 +67,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "finale_logic", "intro_logic", "characters"],
+                 "finale_logic", "intro_logic", "fight_audio", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],

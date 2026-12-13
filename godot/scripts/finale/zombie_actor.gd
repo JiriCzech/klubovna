@@ -18,6 +18,21 @@ const HOLD_DISTANCE: float = 0.5
 const FALL_SECONDS: float = 0.75
 const RISE_SECONDS: float = 2.6
 const REPATH_SECONDS: float = 0.35
+## The voices (recordings cut by `tools/build_fight_audio.py` into `assets/sounds/fight/`).
+const VOICE_IDLE: Array[StringName] = [
+	&"z_groan_01", &"z_groan_02", &"z_groan_03", &"z_groan_04", &"z_groan_05", &"z_groan_06", &"z_groan_07", &"z_groan_08",
+	&"z_groan_09", &"z_growl_01", &"z_growl_02", &"z_growl_03", &"z_growl_04", &"z_growl_05", &"z_growl_06", &"z_growl_07",
+	&"z_growl_08", &"z_gargle_1", &"z_gargle_2",
+]
+const VOICE_ATTACK: Array[StringName] = [&"z_attack_1", &"z_attack_2", &"z_attack_3", &"z_attack_4", &"z_attack_5"]
+const VOICE_HIT: Array[StringName] = [&"z_hit_1", &"z_hit_2", &"z_hit_3", &"z_hit_4", &"z_hit_5", &"z_hit_6", &"z_hit_7"]
+const VOICE_DEATH: Array[StringName] = [&"z_death_1", &"z_death_2"]
+## How often a hit that does not kill, and a death that is not a head shot, is answered with a cry.
+const HIT_CRY_CHANCE: float = 0.75
+const DEATH_CRY_CHANCE: float = 0.6
+## Each body has a voice of its own: its pitch, from its seed.
+const VOICE_PITCH_MIN: float = 0.86
+const VOICE_PITCH_MAX: float = 1.10
 ## Hit boxes: bone -> [part, shape radius, share of the bone's length (0 = a ball on the joint)].
 const HIT_BOXES: Dictionary[String, Array] = {
 	"Head": [FinaleState.PART_HEAD, 0.115, 0.0],
@@ -64,6 +79,8 @@ var _fall: float = 0.0
 var _hold_offset: Vector3 = Vector3.ZERO
 var _victim: Node3D = null
 var _groan_left: float = 0.0
+var _voice_pitch: float = 1.0
+var _last_voice: StringName = &""
 var _safe_velocity: Vector3 = Vector3.ZERO
 var _has_safe: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -71,6 +88,8 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 func _ready() -> void:
 	_rng.seed = look_seed + 17
+	# From the seed itself, not from `_rng`: the body's other random choices stay what they were.
+	_voice_pitch = lerpf(VOICE_PITCH_MIN, VOICE_PITCH_MAX, float(posmod(look_seed * 7919, 1000)) / 999.0)
 	collision_layer = FinaleArena.PHYSICS_ZOMBIE
 	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
 	floor_snap_length = 0.3
@@ -172,8 +191,14 @@ func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vect
 	if action != null:
 		action.impulse(direction, 1.6 if head else (1.0 if part != FinaleState.PART_LIMB else 0.5), head)
 	if killed:
+		# A head shot drops it without a sound of its own.
+		if not head and _rng.randf() < DEATH_CRY_CHANCE:
+			_voice(VOICE_DEATH, -2.0)
 		die(direction)
 		return
+	if _rng.randf() < HIT_CRY_CHANCE:
+		_voice(VOICE_HIT, -1.0)
+		_groan_left = maxf(_groan_left, 1.5)
 	if part == FinaleState.PART_LIMB:
 		_push = Vector3(direction.x, 0.0, direction.z).normalized() * 0.6
 		if mode != Mode.HOLD:
@@ -345,8 +370,8 @@ func _chase(delta: float) -> Vector3:
 	var flat: Vector3 = Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z)
 	if target != null and flat.length() < config.lunge_distance and absf(goal.y - global_position.y) < 1.0:
 		_set_mode(Mode.LUNGE, config.lunge_seconds)
-		if audio != null:
-			audio.play_at(&"zombie_attack", global_position + Vector3.UP * 1.5, 0.0, _rng.randf_range(0.9, 1.15))
+		_voice(VOICE_ATTACK, 0.0)
+		_groan_left = maxf(_groan_left, 1.5)
 		return flat.normalized() * config.lunge_speed
 	var next: Vector3 = _agent.get_next_path_position() if not _agent.is_navigation_finished() else goal
 	var step: Vector3 = Vector3(next.x - global_position.x, 0.0, next.z - global_position.z)
@@ -445,8 +470,18 @@ func _groan(delta: float) -> void:
 	if _groan_left > 0.0 or audio == null:
 		return
 	_groan_left = _rng.randf_range(3.0, 8.0) if mode != Mode.HOLD else _rng.randf_range(1.2, 2.2)
-	var sound: StringName = StringName("zombie_groan_%d" % _rng.randi_range(1, 3))
-	audio.play_at(sound, global_position + Vector3.UP * 1.5, -2.0, _rng.randf_range(0.82, 1.12))
+	_voice(VOICE_ATTACK if mode == Mode.HOLD else VOICE_IDLE, -2.0)
+
+
+## One of `sounds` from this body's mouth, in its own pitch; never the same one twice in a row.
+func _voice(sounds: Array[StringName], volume_db: float) -> void:
+	if audio == null or sounds.is_empty():
+		return
+	var index: int = _rng.randi_range(0, sounds.size() - 1)
+	if sounds[index] == _last_voice:
+		index = (index + 1) % sounds.size()
+	_last_voice = sounds[index]
+	audio.play_at(_last_voice, global_position + Vector3.UP * 1.5, volume_db, _voice_pitch * _rng.randf_range(0.96, 1.04))
 
 
 func _apply_fall() -> void:

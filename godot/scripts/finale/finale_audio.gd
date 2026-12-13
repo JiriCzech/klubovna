@@ -6,6 +6,10 @@ extends Node3D
 
 const FINALE_DIR: String = "res://assets/sounds/finale/"
 const ROOM_DIR: String = "res://assets/sounds/"
+## Recordings cut by `tools/build_fight_audio.py` (the voices of the dead, the pistol's layers, impacts).
+const FIGHT_DIR: String = "res://assets/sounds/fight/"
+## Where a sound is looked for, in this order: [folder, extension]. A name found in an earlier folder keeps that file.
+const SOURCES: Array[Array] = [[FINALE_DIR, ".wav"], [ROOM_DIR, ".wav"], [FIGHT_DIR, ".ogg"]]
 const LOOPED: Array[StringName] = [&"wind_loop", &"drone_loop"]
 const POOL_3D: int = 20
 const POOL_2D: int = 8
@@ -50,13 +54,13 @@ func _process(delta: float) -> void:
 		play(&"heartbeat", heart_volume_db)
 
 
-## The stream of a sound by its name (finale sounds first, then the room's), null when there is none.
+## The stream of a sound by its name (finale sounds first, then the room's, then the fight's), null when there is none.
 func stream(sound: StringName) -> AudioStream:
 	if _streams.has(sound):
 		return _streams[sound]
 	var res: AudioStream = null
-	for folder: String in [FINALE_DIR, ROOM_DIR]:
-		var path: String = folder + String(sound) + ".wav"
+	for source: Array in SOURCES:
+		var path: String = String(source[0]) + String(sound) + String(source[1])
 		if ResourceLoader.exists(path):
 			res = load(path) as AudioStream
 			break
