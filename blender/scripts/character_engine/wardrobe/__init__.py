@@ -11,7 +11,14 @@ from .hats import build_cap_classic
 from .beanie import build_beanie
 from .glasses import build_glasses_round
 from .catalog import SKIN_REGION_ONLY
-from .tops import PROP_WEIGHT_PROXY, build_hoodie_basic, build_sweater_crew, build_tee_long, build_tshirt_basic
+from .tops import (
+    PROP_WEIGHT_PROXY,
+    build_hoodie_basic,
+    build_jacket_police,
+    build_sweater_crew,
+    build_tee_long,
+    build_tshirt_basic,
+)
 from .bottoms import build_jeans_straight, build_shorts_relaxed, build_sweatpants_relaxed
 from .shoes import build_plimsolls, build_slippers, build_sneakers_chunky
 
@@ -45,6 +52,7 @@ GARMENT_BUILDERS: Dict[str, Dict[str, GarmentBuilder]] = {
         "sweater_crew": build_sweater_crew,
         "tshirt_basic": build_tshirt_basic,
         "tee_long": build_tee_long,
+        "jacket_police": build_jacket_police,
     },
     "bottoms": {
         "sweatpants_relaxed": build_sweatpants_relaxed,

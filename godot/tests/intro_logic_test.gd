@@ -488,3 +488,6 @@ func _test_game_scene() -> void:
 	_check(not bool(arrived.call("press_wall_switch", true)), "arrived: the wall switch was not pressed yet")
 	arrived.queue_free()
 	await process_frame
+	# The neon's hum was playing: the audio thread lets go of its stream only a few mixes after the player is freed.
+	# Quitting sooner leaves it "still in use at exit" now and then (4 runs of 20).
+	await _seconds(0.4)

@@ -12,6 +12,8 @@ signal sound_requested(sound: StringName, volume_db: float)
 signal notified(sender: String, words: String)
 ## Another app came on the screen (&"" = the home screen).
 signal app_changed(app_id: StringName)
+## The test app asks the game for something (&"turn": start the evening's turn now).
+signal test_requested(what: StringName)
 
 ## The apps on the home screen, in order.
 const APPS: Array[Dictionary] = [
@@ -20,6 +22,7 @@ const APPS: Array[Dictionary] = [
 	{"id": &"camera", "label": "Foťák"},
 	{"id": &"gallery", "label": "Galerie"},
 	{"id": &"brainrot", "label": "BrainRot TV"},
+	{"id": &"test", "label": "Test"},
 ]
 const START_MINUTES: float = 19.0 * 60.0 + 12.0     # the evening's clock starts at 19:12
 const BANNER_SEC: float = 3.5
@@ -182,6 +185,11 @@ func tick(delta: float) -> void:
 			_banner.visible = false
 
 
+## The test app's button: passes the wish on to the game.
+func ask_test(what: StringName) -> void:
+	test_requested.emit(what)
+
+
 func play(sound: StringName, volume_db: float = 0.0) -> void:
 	sound_requested.emit(sound, volume_db)
 
@@ -253,6 +261,8 @@ func _make_app(app_id: StringName) -> PhoneApp:
 			return CameraApp.new()
 		&"gallery":
 			return GalleryApp.new()
+		&"test":
+			return TestApp.new()
 		_:
 			return BrainrotApp.new()
 
@@ -464,6 +474,10 @@ func _draw_icon(canvas: Control, app_id: StringName) -> void:
 			canvas.draw_circle(Vector2(52.0, 24.0), 8.0, Color(1.0, 0.86, 0.35), true, -1.0, true)
 			canvas.draw_colored_polygon(PackedVector2Array([Vector2(8.0, 62.0), Vector2(30.0, 32.0), Vector2(46.0, 52.0), Vector2(54.0, 42.0),
 					Vector2(68.0, 62.0)]), Color(0.24, 0.52, 0.34))
+		&"test":
+			canvas.draw_style_box(PhoneUi.box(Color(0.30, 0.31, 0.36), 20.0), tile)
+			canvas.draw_arc(middle, 17.0, 0.0, TAU, 28, Color(0.92, 0.92, 0.94), 7.0, true)
+			canvas.draw_circle(middle, 5.0, Color(0.92, 0.92, 0.94), true, -1.0, true)
 		_:
 			canvas.draw_style_box(PhoneUi.box(Color(0.86, 0.22, 0.52), 20.0), tile)
 			canvas.draw_colored_polygon(PackedVector2Array([Vector2(ICON, 0.0), Vector2(ICON, ICON), Vector2(0.0, ICON)]), Color(0.98, 0.56, 0.18, 0.75))

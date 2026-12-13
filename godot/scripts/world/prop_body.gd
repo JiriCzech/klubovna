@@ -27,11 +27,11 @@ const FRICTION: float = 0.9
 const CARRY_FRICTION: float = 0.0
 
 ## Labels for the prompt: "Vzít <label>".
-const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru"}
+const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru", "crowbar": "páčidlo"}
 ## Props that start stuck in something (the axe with its edge in the chopping block): they do not move, whatever
 ## bumps into them, until somebody takes them in the hands.
 const STUCK_KINDS: PackedStringArray = ["axe"]
-const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4}
+const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4, "crowbar": 1.6}
 
 var prop_id: String = ""
 var kind: String = ""

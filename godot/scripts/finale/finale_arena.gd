@@ -88,6 +88,9 @@ var _embers_node: GPUParticles3D = null
 var _snow: GPUParticles3D = null
 var _weather: RoomExterior = null
 var _lamp_energy: Dictionary[String, float] = {}
+var _street_materials: Array[ShaderMaterial] = []     # the lit windows, lamp heads and light pools of the village and the lane
+var _street_energy: Array[float] = []
+var _street_power: float = 1.0
 var _time: float = 0.0
 var _flicker_next: float = 0.0
 var _flicker_off_left: float = 0.0
@@ -147,7 +150,7 @@ func _process(delta: float) -> void:
 		var wander: float = 0.5 * sin(_time * 7.3) + 0.3 * sin(_time * 17.9 + 1.1) + 0.2 * sin(_time * 31.0 + 0.3)
 		fire_light.light_energy = FIRE_ENERGY * (1.0 + 0.22 * wander)
 	var lamp: OmniLight3D = lamps.get(FLICKER_LAMP, null)
-	if lamp != null:
+	if lamp != null and _street_power > 0.0:
 		if _flicker_off_left > 0.0:
 			_flicker_off_left -= delta
 			lamp.visible = _flicker_off_left <= 0.0
@@ -237,6 +240,10 @@ func _build_model() -> void:
 				materials[mat_name] = _make_material(mat_name)
 			if materials[mat_name] != null:
 				mesh_instance.set_surface_override_material(surface, materials[mat_name])
+	for mat_name: String in ["M_ExteriorGlow", "M_ExteriorAdd"]:
+		if materials.get(mat_name, null) != null:
+			_street_materials.append(materials[mat_name])
+			_street_energy.append(float(materials[mat_name].get_shader_parameter(&"energy")))
 	# The clubhouse's own lights get materials of their own, so they can be switched.
 	for mesh_name: String in HOUSE_LIGHT_MESHES:
 		var light_mesh: MeshInstance3D = _model.find_child(mesh_name, true, false) as MeshInstance3D
@@ -293,6 +300,22 @@ func set_window_light(level: float) -> void:
 func _set_house_light(mesh_name: String, level: float) -> void:
 	if _house_light_materials.has(mesh_name):
 		_house_light_materials[mesh_name].set_shader_parameter(&"energy", _house_light_energy[mesh_name] * level)
+
+
+## The mains of the lane and the village: 1 = every lamp, lit window and pool of light as built, 0 = a blackout
+## (the lamp heads and the windows stay as dark shapes). The clubhouse's own porch lantern and window light have
+## their own switches above.
+func set_street_power(level: float) -> void:
+	_street_power = clampf(level, 0.0, 1.0)
+	for index: int in range(_street_materials.size()):
+		_street_materials[index].set_shader_parameter(&"energy", _street_energy[index] * _street_power)
+	for id: String in lamps:
+		if id != "porch":
+			lamps[id].light_energy = _lamp_energy[id] * _street_power
+
+
+func get_street_power() -> float:
+	return _street_power
 
 
 ## What only the finale shows: the wrecks, the blockade, the friends' car and the burning house with its fire. The

@@ -142,6 +142,10 @@ def build_wardrobe_materials(
         ("Mat_SlipperTrim", outfit.sneaker_sole_srgb),
     ):
         materials[name] = _make_pbr_mat(name, srgb, **cloth)
+    # The police jacket keeps its own colours (hi-vis yellow, navy, silver reflective tape).
+    materials["Mat_PoliceHiVis"] = _make_pbr_mat("Mat_PoliceHiVis", (0.80, 0.93, 0.16), **cloth)
+    materials["Mat_PoliceNavy"] = _make_pbr_mat("Mat_PoliceNavy", (0.09, 0.12, 0.22), **cloth)
+    materials["Mat_PoliceReflex"] = _make_pbr_mat("Mat_PoliceReflex", (0.80, 0.82, 0.84), roughness=0.35, spec_ior=0.5)
     for name, srgb in (
         ("Mat_PlimsollSole", outfit.sneaker_sole_srgb),
         ("Mat_PlimsollLace", outfit.sneaker_sole_srgb),

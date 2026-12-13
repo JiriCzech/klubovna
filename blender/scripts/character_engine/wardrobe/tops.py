@@ -51,6 +51,12 @@ class TopShape:
     hem_mat: int = 0
     sleeve_mat: int = 0
     cuff_mat: int = 0
+    # Material index of each ring of side faces of the torso, from the hem up (rows 0..9), and of the
+    # shoulders' top; empty = everything keeps index 0 (and the hem its `hem_mat`).
+    row_mats: Tuple[int, ...] = ()
+    top_mat: int = 0
+    # Bands round a long sleeve: (station index, material index).
+    sleeve_bands: Tuple[Tuple[int, int], ...] = ()
 
 
 HOODIE_SHAPE = TopShape()
@@ -84,6 +90,18 @@ _TEE_SHAPE = TopShape(
     cuff=((0.063, 0.059), (0.057, 0.049), (0.058, 0.050), (0.057, 0.049), (0.047, 0.038)),
 )
 TEE_LONG_SHAPE = replace(_TEE_SHAPE, sleeve_mat=1, cuff_mat=1)
+# The police patrol jacket: the sweater's roomy cut. Hi-vis yellow body and sleeves (0), navy waist, shoulders,
+# collar and cuffs (1), silver reflective bands round the waist seam, the chest and the upper arms (2).
+POLICE_JACKET_SHAPE = replace(
+    SWEATER_SHAPE,
+    name="Outfit_PoliceJacket_Body",
+    materials=("Mat_PoliceHiVis", "Mat_PoliceNavy", "Mat_PoliceReflex"),
+    hem_mat=1,
+    cuff_mat=1,
+    row_mats=(1, 1, 1, 2, 0, 0, 2, 1, 1, 1),
+    top_mat=1,
+    sleeve_bands=((3, 2), (4, 2)),
+)
 TSHIRT_SHAPE = replace(
     _TEE_SHAPE, name="Outfit_Tshirt_Body", materials=("Mat_Tshirt", "Mat_TshirtTrim"), short_sleeve=True, cuff_mat=1
 )
@@ -143,6 +161,12 @@ def _build_top_body(
         for (side, _i, row), face in faces_map.items():
             if side == "-Z" or (side in ("+X", "-X", "+Y", "-Y") and row <= 2):
                 face.material_index = shape.hem_mat
+    if shape.row_mats:
+        for (side, _i, row), face in faces_map.items():
+            if side in ("+X", "-X", "+Y", "-Y") and row < len(shape.row_mats):
+                face.material_index = shape.row_mats[row]
+            elif side == "+Z":
+                face.material_index = shape.top_mat
 
     # Recessed collar opening at top center 4x4 patch
     collar_patch = [faces_map[("+Z", ix, iy)] for ix in range(1, 5) for iy in range(1, 5)]
@@ -284,6 +308,8 @@ def _build_top_body(
                 ]
             )
             station_mats = [shape.sleeve_mat] * (len(sleeve_stations) - 4) + [shape.cuff_mat] * 4
+            for band_at, band_mat in shape.sleeve_bands:
+                station_mats[band_at] = band_mat
             cap_half = (0.025, 0.020)
         # The ring next to the armhole keeps the body's colour: it folds when the arm reaches forward,
         # and a fold in a second colour reads as a flap.
@@ -874,6 +900,16 @@ def build_sweater_crew(
     """Crew-neck sweater: straight body, ribbed waistband, cuffs and collar in the accent colour."""
     coll = _get_or_create_collection("Outfit_Sweater_Crew")
     return [_build_top_body(char_spec, outfit_spec, coll, materials, SWEATER_SHAPE)]
+
+
+def build_jacket_police(
+    char_spec: CharacterSpec,
+    outfit_spec: OutfitSpec,
+    materials: Dict[str, bpy.types.Material],
+) -> List[bpy.types.Object]:
+    """Police patrol jacket: hi-vis yellow with navy shoulders, collar, waist and cuffs and reflective bands."""
+    coll = _get_or_create_collection("Outfit_Jacket_Police")
+    return [_build_top_body(char_spec, outfit_spec, coll, materials, POLICE_JACKET_SHAPE)]
 
 
 def build_tee_long(

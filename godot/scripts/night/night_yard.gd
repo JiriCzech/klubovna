@@ -1,0 +1,484 @@
+class_name NightYard
+extends Node3D
+## The yard on the night the evening turns: the finale's arena put over the room in the running evening, the mains
+## of the lane and the village dead, a figure tearing at the fuse box by the gate (sparks), and the figures that come
+## through the gate to the door and bang on it.
+##
+## The heavy parts are spread out: `prepare()` asks for the arena's model on a loader thread and makes the bodies
+## one per frame while the evening still runs; `go_dark()` puts the arena in at the frame the light dies.
+
+## A render layer of its own for bodies out in the yard: the moon lights them, and not the people in the room.
+const LAYER_YARD: int = 4
+const FIGURE_SEEDS: Array[int] = [4069, 4131, 4193, 4255]
+const FIGURE_AGES: Array[int] = [25, 40, 60]
+const HIDDEN_AT: Vector3 = Vector3(0.0, -60.0, 0.0)
+## The fuse box (`exterior.py` `_meter_box`): its top front, where the hands tear and the sparks fly.
+const FUSE_BOX: Vector3 = Vector3(-0.62, 1.12, 11.30)
+## The figure at the fuse box stands beside it, just behind the fence, so the window sees it from the side.
+const FUSE_STAND: Vector3 = Vector3(-0.02, 0.0, 11.42)
+## The figures that come: where each starts on the lane and where it stops at the door.
+const WALKERS: Array[Dictionary] = [
+	{"from": Vector3(-3.4, 0.0, 15.2), "stop": Vector3(-2.18, 0.0, 4.50), "speed": 0.95, "wait": 2.6},
+	{"from": Vector3(-0.2, 0.0, 16.4), "stop": Vector3(-1.72, 0.0, 4.72), "speed": 0.80, "wait": 4.2},
+	{"from": Vector3(-5.6, 0.0, 16.8), "stop": Vector3(-2.05, 0.0, 5.55), "speed": 0.70, "wait": 6.0},
+]
+## `ZombieActor` drops its lure 1.5 m before it, so a lure lies this far behind the stop along the walk.
+const LURE_PAST: float = 1.5
+const DOOR_FACE: Vector3 = Vector3(-2.0, 1.25, 3.72)
+const GATE_OPEN_SEC: float = 1.6
+const SPARK_GAP: Vector2 = Vector2(0.7, 2.6)
+const SPARK_LIGHT_SEC: float = 0.14
+const SPARK_ENERGY: float = 5.5
+const SPARK_COLOR: Color = Color(0.72, 0.84, 1.0)
+const BANG_GAP: Vector2 = Vector2(0.35, 1.5)
+const BANG_SOUND: AudioStream = preload("res://assets/sounds/door_knock.wav")
+## Heavier bangs (Freesound, CC0), used when they are there.
+const BANG_FILES: PackedStringArray = ["res://assets/sounds/police/door_bang_1.ogg", "res://assets/sounds/police/door_bang_2.ogg",
+		"res://assets/sounds/police/door_bang_3.ogg"]
+const SPARK_SOUND: AudioStream = preload("res://assets/sounds/neon_on.wav")
+const INSIDE_FOG_BEGIN: float = 9.0
+
+var arena: FinaleArena = null
+## The bodies: [0] tears at the fuse box, the rest come to the door.
+var figures: Array[ZombieActor] = []
+## Milliseconds the arena took to come in at `go_dark()` (the model, the collision, the navigation).
+var dark_msec: int = 0
+## The same by part, for the test's report.
+var dark_parts: String = ""
+var banging: bool = false
+
+var _room: ClubhouseRoom = null
+var _config: FinaleConfig = null
+var _catalog: CharacterCatalog = null
+var _audio: FinaleAudio = null
+var _preparing: bool = false
+var _dark: bool = false
+var _sent: bool = false
+var _sent_for: float = 0.0
+var _started: Array[bool] = []
+var _arrived: Array[bool] = []
+var _gate_amount: float = 0.0
+var _sparks: GPUParticles3D = null
+var _spark_light: OmniLight3D = null
+var _spark_left: float = 1.0
+var _spark_light_left: float = 0.0
+var _spark_sound: AudioStreamPlayer3D = null
+var _bang_sound: AudioStreamPlayer3D = null
+var _bang_left: float = 0.0
+var _bangs: Array[AudioStream] = []
+## The figure reaching in through a window, null before.
+var window_figure: ZombieActor = null
+## The bodies that come running later (the ones that run the policeman down).
+var horde: Array[ZombieActor] = []
+var _horde_wanted: int = 0
+var _horde_sent: int = 0
+var _health: Dictionary[int, int] = {}
+## Where every figure is drawn to (the police car), INF while they keep to the house.
+var _drawn_to: Vector3 = Vector3.INF
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+## How far outside the wall the figure at a window stands.
+const WINDOW_STAND: float = 0.62
+
+
+func setup(room: ClubhouseRoom) -> void:
+	_room = room
+	_rng.seed = 2611
+
+
+## Starts getting ready while the evening still runs. Safe to call twice.
+func prepare() -> void:
+	if _preparing or not FinaleArena.assets_available():
+		return
+	_preparing = true
+	ResourceLoader.load_threaded_request(FinaleArena.ASSET_DIR + "arena.glb")
+	_config = FinaleConfig.load_default()
+	_catalog = CharacterCatalog.load_default()
+	_audio = FinaleAudio.new()
+	_audio.name = "Audio"
+	add_child(_audio)
+
+
+func is_ready() -> bool:
+	return _preparing and figures.size() >= WALKERS.size() + 1
+
+
+func is_dark() -> bool:
+	return _dark
+
+
+## The mains die: the arena comes in over the room with every lamp, window and light pool dead, and the figure
+## stands at the fuse box. `stove_lit`: smoke rises from the chimney.
+func go_dark(stove_lit: bool) -> void:
+	if _dark or not FinaleArena.assets_available():
+		return
+	prepare()
+	while figures.size() < WALKERS.size() + 1:
+		_make_figure()
+	var began: int = Time.get_ticks_msec()
+	_dark = true
+	arena = FinaleArena.new()
+	arena.name = "Arena"
+	arena.gate_open = false
+	add_child(arena)
+	arena.setup(_room)
+	var after_setup: int = Time.get_ticks_msec()
+	arena.set_street_power(0.0)
+	arena.set_porch_light(0.0)
+	arena.set_window_light(0.0)
+	arena.set_aftermath(false)
+	arena.set_house_smoke(stove_lit)
+	if arena.moon != null:
+		arena.moon.light_cull_mask = LAYER_YARD
+		arena.moon.light_energy = FinaleArena.MOON_ENERGY
+	if _room.environment != null:
+		_room.environment.fog_depth_begin = INSIDE_FOG_BEGIN
+	var before_bake: int = Time.get_ticks_msec()
+	arena.bake_navigation()
+	dark_parts = "model and collision %d ms, navigation %d ms" % [after_setup - began, Time.get_ticks_msec() - before_bake]
+	_build_sparks()
+	_build_sounds()
+	var tearer: ZombieActor = figures[0]
+	_wake(tearer, FUSE_STAND, Vector3(FUSE_BOX.x - FUSE_STAND.x, 0.0, FUSE_BOX.z - FUSE_STAND.z))
+	if tearer.action != null:
+		tearer.action.reach = 1.0
+		tearer.action.reach_point = FUSE_BOX
+	dark_msec = Time.get_ticks_msec() - began
+
+
+## The figures set off from the lane, through the gate, to the door.
+func send_figures() -> void:
+	if _sent or not _dark:
+		return
+	_sent = true
+	_sent_for = 0.0
+	_started.resize(WALKERS.size())
+	_arrived.resize(WALKERS.size())
+	_started.fill(false)
+	_arrived.fill(false)
+
+
+## A figure stands at the door.
+func at_door() -> bool:
+	return _arrived.has(true)
+
+
+## A blow of the hammer inside is answered from outside: the next bang comes at once.
+func answer_blow() -> void:
+	if banging:
+		_bang_left = minf(_bang_left, _rng.randf_range(0.12, 0.3))
+
+
+## A figure comes to a window from outside and reaches in through it: `centre` is the window's middle on the
+## wall, `inward` points into the room. It is the last walker, taken from the door (nobody sees it go).
+func reach_through_window(centre: Vector3, inward: Vector3) -> void:
+	if not _dark or figures.is_empty():
+		return
+	var index: int = WALKERS.size() - 1
+	var actor: ZombieActor = figures[index + 1]
+	if _started.size() > index:
+		_started[index] = true
+		_arrived[index] = true
+	actor.lure = Vector3.INF
+	_wake(actor, centre - inward * WINDOW_STAND, inward)
+	if actor.action != null:
+		actor.action.reach = 1.0
+		actor.action.reach_point = centre + inward * 0.30 + Vector3.DOWN * 0.12
+	window_figure = actor
+
+
+## A round (or a blow) lands on one of the dead out here: the body answers, and falls when it has had enough.
+## True when it died.
+func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Vector3, direction: Vector3) -> bool:
+	if actor == null or not actor.is_active() or _config == null:
+		return false
+	var damage: int = _config.damage_body
+	if part == FinaleState.PART_HEAD:
+		damage = _config.damage_head
+	elif part == FinaleState.PART_LIMB:
+		damage = _config.damage_limb
+	var key: int = actor.get_instance_id()
+	var left: int = int(_health.get(key, _config.zombie_health)) - damage
+	_health[key] = left
+	var killed: bool = left <= 0
+	actor.take_hit(part, point, normal, direction, killed)
+	if _audio != null:
+		_audio.play_at(&"hit_head" if part == FinaleState.PART_HEAD else &"hit_flesh", point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
+	return killed
+
+
+## The figures that came to the house and still stand (the one at the fuse box, the ones at the door and the window).
+func living_figures() -> Array[ZombieActor]:
+	var out: Array[ZombieActor] = []
+	for index: int in range(mini(figures.size(), WALKERS.size() + 1)):
+		var actor: ZombieActor = figures[index]
+		if actor.visible and actor.is_active():
+			out.append(actor)
+	return out
+
+
+## Something out there draws every one of the dead away (the police car): they leave the door, the window and the
+## fuse box and go to `point`. The banging and the sparks stop.
+func release_to(point: Vector3) -> void:
+	if not _dark:
+		return
+	_drawn_to = point
+	set_banging(false)
+	_spark_left = INF
+	window_figure = null
+	var all: Array[ZombieActor] = living_figures()
+	all.append_array(living_horde())
+	for actor: ZombieActor in all:
+		if not actor.is_active() or actor.is_holding():
+			continue
+		if actor.action != null:
+			actor.action.reach = 0.0
+		actor.lure = Vector3.INF
+		actor.hear(point)
+
+
+## More bodies for later (the ones that run the policeman down), made one a frame.
+func prepare_horde(count: int) -> void:
+	_horde_wanted = maxi(_horde_wanted, count)
+
+
+## The next bodies of the horde come out of the dark from `starts` to `point`, walking or running.
+func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
+	if not _dark:
+		return
+	var first: int = _horde_sent
+	while horde.size() < mini(_horde_wanted, first + starts.size()):
+		_make_horde_body()
+	for index: int in range(starts.size()):
+		if first + index >= horde.size():
+			break
+		var actor: ZombieActor = horde[first + index]
+		var from: Vector3 = arena.on_navigation(_ground(starts[index]))
+		_wake(actor, from, point - from)
+		if running:
+			actor.runner = true
+			actor.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05)
+		actor.hear(point)
+		_horde_sent += 1
+
+
+## The bodies of the horde that are out and still stand.
+func living_horde() -> Array[ZombieActor]:
+	var out: Array[ZombieActor] = []
+	for index: int in range(mini(_horde_sent, horde.size())):
+		if horde[index].visible and horde[index].is_active():
+			out.append(horde[index])
+	return out
+
+
+func _make_horde_body() -> void:
+	var before: int = figures.size()
+	_make_figure()
+	if figures.size() > before:
+		horde.append(figures.pop_back())
+
+
+## Marks a body (and what it holds) as out in the yard: the moon and the yard's lamps light it.
+static func mark_yard(node: Node) -> void:
+	_mark_yard(node)
+
+
+## The figures at the door bang on it (or stop).
+func set_banging(on: bool) -> void:
+	banging = on
+	_bang_left = 0.2
+
+
+func _process(delta: float) -> void:
+	if _preparing and not _dark and figures.size() < WALKERS.size() + 1:
+		_make_figure()          # one body a frame (about 65 ms each)
+	if not _dark:
+		return
+	if horde.size() < _horde_wanted:
+		_make_horde_body()          # one body a frame
+	if _drawn_to != Vector3.INF:
+		# A lure is dropped a little before its point: the ones still far from it are sent on.
+		for actor: ZombieActor in living_figures():
+			if actor.lure == Vector3.INF and Vector2(actor.global_position.x - _drawn_to.x, actor.global_position.z - _drawn_to.z).length() > 2.2:
+				actor.hear(_drawn_to)
+		return
+	_tick_sparks(delta)
+	if _sent:
+		_tick_walkers(delta)
+	if banging:
+		_tick_banging(delta)
+
+
+func _make_figure() -> void:
+	if _catalog == null:
+		return
+	var index: int = figures.size()
+	var actor: ZombieActor = ZombieActor.new()
+	actor.name = "Figure_%d" % index
+	actor.appearance = CharacterGenerator.random_appearance(FIGURE_SEEDS[index % FIGURE_SEEDS.size()] + floori(float(index) / float(FIGURE_SEEDS.size())) * 311,
+			_catalog, FIGURE_AGES)
+	actor.config = _config
+	actor.decay = 0.9
+	actor.look_seed = 700 + index * 7919
+	actor.audio = _audio
+	actor.position = HIDDEN_AT + Vector3(float(index) * 2.0, 0.0, 0.0)
+	add_child(actor)
+	_mark_yard(actor)
+	actor.visible = false
+	actor.process_mode = Node.PROCESS_MODE_DISABLED
+	figures.append(actor)
+
+
+static func _mark_yard(node: Node) -> void:
+	if node is VisualInstance3D:
+		(node as VisualInstance3D).layers |= LAYER_YARD
+	for child: Node in node.get_children():
+		_mark_yard(child)
+
+
+func _wake(actor: ZombieActor, point: Vector3, facing: Vector3) -> void:
+	actor.process_mode = Node.PROCESS_MODE_INHERIT
+	actor.visible = true
+	actor.recycle()
+	_health.erase(actor.get_instance_id())
+	actor.place(_ground(point), facing)
+
+
+func _ground(p: Vector3) -> Vector3:
+	return Vector3(p.x, arena.ground_height(p.x, p.z, p.y) + 0.02, p.z)
+
+
+func _tick_walkers(delta: float) -> void:
+	_sent_for += delta
+	if _gate_amount < 1.0:
+		_gate_amount = minf(_gate_amount + delta / GATE_OPEN_SEC, 1.0)
+		arena.set_gate_open(smoothstep(0.0, 1.0, _gate_amount))
+	for index: int in range(WALKERS.size()):
+		var walker: Dictionary = WALKERS[index]
+		var actor: ZombieActor = figures[index + 1]
+		var stop: Vector3 = walker["stop"]
+		if not _started[index]:
+			if _sent_for < float(walker["wait"]):
+				continue
+			_started[index] = true
+			var from: Vector3 = walker["from"]
+			_wake(actor, from, stop - from)
+			actor.speed = float(walker["speed"])
+			# Through the gate first, then on to the door.
+			actor.hear(_past(from, arena.point("gate_middle")))
+			continue
+		if _arrived[index]:
+			continue
+		if actor.lure == Vector3.INF:
+			var flat: Vector2 = Vector2(actor.global_position.x - stop.x, actor.global_position.z - stop.z)
+			if flat.length() < 0.6 or actor.global_position.z < stop.z + 0.3:
+				_arrived[index] = true
+				actor.place(actor.global_position, DOOR_FACE - actor.global_position)
+				if actor.action != null:
+					actor.action.reach = 1.0
+					actor.action.reach_point = DOOR_FACE + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
+			else:
+				actor.hear(_past(actor.global_position, stop))
+
+
+## A lure for a walk from `from` that ends at `stop` (see LURE_PAST).
+func _past(from: Vector3, stop: Vector3) -> Vector3:
+	var way: Vector3 = Vector3(stop.x - from.x, 0.0, stop.z - from.z)
+	if way.length() < 0.01:
+		return stop
+	return stop + way.normalized() * (LURE_PAST - 0.05)
+
+
+func _build_sparks() -> void:
+	_sparks = GPUParticles3D.new()
+	_sparks.name = "Sparks"
+	_sparks.amount = 26
+	_sparks.lifetime = 0.55
+	_sparks.one_shot = true
+	_sparks.explosiveness = 0.92
+	_sparks.emitting = false
+	var process: ParticleProcessMaterial = ParticleProcessMaterial.new()
+	process.direction = Vector3(0.0, 1.0, 0.25)
+	process.spread = 70.0
+	process.initial_velocity_min = 1.2
+	process.initial_velocity_max = 3.6
+	process.gravity = Vector3(0.0, -7.5, 0.0)
+	process.scale_min = 0.5
+	process.scale_max = 1.2
+	_sparks.process_material = process
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.035, 0.035)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = Color(1.6, 1.9, 2.6)
+	quad.material = mat
+	_sparks.draw_pass_1 = quad
+	add_child(_sparks)
+	_sparks.global_position = FUSE_BOX
+	_spark_light = OmniLight3D.new()
+	_spark_light.name = "SparkLight"
+	_spark_light.light_color = SPARK_COLOR
+	_spark_light.light_energy = 0.0
+	_spark_light.omni_range = 7.0
+	_spark_light.omni_attenuation = 1.3
+	_spark_light.shadow_enabled = false
+	_spark_light.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | LAYER_YARD
+	add_child(_spark_light)
+	_spark_light.global_position = FUSE_BOX + Vector3(0.0, 0.25, 0.2)
+
+
+func _build_sounds() -> void:
+	_spark_sound = AudioStreamPlayer3D.new()
+	_spark_sound.name = "SparkSound"
+	_spark_sound.stream = SPARK_SOUND
+	_spark_sound.unit_size = 3.0
+	_spark_sound.max_distance = 40.0
+	_spark_sound.volume_db = -10.0
+	add_child(_spark_sound)
+	_spark_sound.global_position = FUSE_BOX
+	_bang_sound = AudioStreamPlayer3D.new()
+	_bang_sound.name = "BangSound"
+	_bang_sound.stream = BANG_SOUND
+	_bang_sound.unit_size = 5.0
+	_bang_sound.max_distance = 30.0
+	_bang_sound.volume_db = 5.0
+	add_child(_bang_sound)
+	_bang_sound.global_position = DOOR_FACE
+	for path: String in BANG_FILES:
+		if ResourceLoader.exists(path):
+			_bangs.append(load(path) as AudioStream)
+
+
+## The fuse box spits sparks at uneven moments: a burst, a flash of cold light on the figure, a crackle.
+func _tick_sparks(delta: float) -> void:
+	if _spark_light_left > 0.0:
+		_spark_light_left -= delta
+		_spark_light.light_energy = SPARK_ENERGY * clampf(_spark_light_left / SPARK_LIGHT_SEC, 0.0, 1.0)
+	_spark_left -= delta
+	if _spark_left > 0.0:
+		return
+	_spark_left = _rng.randf_range(SPARK_GAP.x, SPARK_GAP.y)
+	_sparks.restart()
+	_sparks.emitting = true
+	_spark_light_left = SPARK_LIGHT_SEC * _rng.randf_range(0.8, 1.6)
+	_spark_sound.pitch_scale = _rng.randf_range(1.3, 1.9)
+	_spark_sound.play()
+	if figures[0].action != null:
+		figures[0].action.impulse(Vector3.BACK, 0.5)
+
+
+func _tick_banging(delta: float) -> void:
+	_bang_left -= delta
+	if _bang_left > 0.0:
+		return
+	_bang_left = _rng.randf_range(BANG_GAP.x, BANG_GAP.y)
+	if not _bangs.is_empty():
+		_bang_sound.stream = _bangs[_rng.randi_range(0, _bangs.size() - 1)]
+		_bang_sound.pitch_scale = _rng.randf_range(0.88, 1.06)
+	else:
+		_bang_sound.pitch_scale = _rng.randf_range(0.5, 0.68)
+	_bang_sound.volume_db = _rng.randf_range(2.0, 7.0)
+	_bang_sound.play()

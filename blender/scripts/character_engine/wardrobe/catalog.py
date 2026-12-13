@@ -129,6 +129,13 @@ PART_INFO: Dict[str, Dict[str, Dict[str, Any]]] = {
             "colors": {"Mat_TeeLong": "hoodie_color", "Mat_TeeLongSleeve": "hoodie_accent_color"},
             "hides": ["torso", *ARMS_COVERED],
         },
+        # The policeman's jacket (the end of the evening): its colours are its own; not offered in the creator.
+        "jacket_police": {
+            "label": "Policejní bunda",
+            "colors": {"Mat_PoliceHiVis": None, "Mat_PoliceNavy": None, "Mat_PoliceReflex": None},
+            "hides": ["torso", *ARMS_COVERED],
+            "selectable": False,
+        },
     },
     "bottoms": {
         "sweatpants_relaxed": {

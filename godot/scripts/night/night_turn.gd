@@ -1,0 +1,239 @@
+class_name NightTurn
+extends RefCounted
+## The moment the evening turns (plan_konec_vecera, step K1): Mum's message, the blackout, the look out of the
+## window, the figures coming to the door, the banging. Only the order and the timing live here; the game shows it
+## (the phone, the lights, the yard) and tells this class what the player did.
+##
+##   IDLE -> MESSAGE (the message is on its way and waits to be read)
+##        -> DARK    (the mains are gone; "Podívej se z okna")
+##        -> SEEN    (the player looked out: the figures walk to the door)
+##        -> BANGING (they are at the door; "Zamkni dveře")
+##        -> BOARD_FRONT (the door is locked; "Zabedni okno": the front window)
+##        -> BREAK   (the front window holds; a short quiet)
+##        -> BOARD_EAST (the east window breaks in, arms reach through; "Zabedni i to druhé")
+##        -> SEALED  (both windows hold; a breath)
+##        -> CRATE   ("Vypáčit dědovu bednu")
+##        -> GUNS    (the lid is up; "Vezmi si pistoli")
+##        -> ARMED   (the pistol is in the hand; a short quiet)
+##        -> POLICE  (the patrol car comes, the shooting, the silence)
+##        -> CALL    ("Pomozte mi…"; "Odemkni a jdi ven")
+##        -> OPEN    (the door is unlocked)
+## A player who never looks out is nudged by a friend, then the figures come anyway and DARK goes straight to BANGING.
+
+enum Stage { IDLE, MESSAGE, DARK, SEEN, BANGING, BOARD_FRONT, BREAK, BOARD_EAST, SEALED, CRATE, GUNS, ARMED, POLICE, CALL, OPEN }
+
+signal stage_changed(stage: Stage)
+## A friend says something: `friend` is the index among the friends (0..), `text` the line.
+signal line(friend: int, text: String)
+## A short hint for the prompt line.
+signal hint(text: String)
+## The figures set off from the lane to the door.
+signal figures_sent
+## The east window breaks in.
+signal window_broke
+
+const MESSAGE_TEXT: String = "Jste v pořádku? Nejezděte domů. Lidi venku se napadají. Zamkněte se."
+## The light dies this long after the message is read, or this long after it came when nobody reads it.
+const AFTER_READ_SEC: float = 3.0
+const UNREAD_SEC: float = 20.0
+## In the dark: the friends' lines, the nudge to the window, and the figures that come without a look.
+const SHRUG_AT: float = 2.5
+const TORCH_AT: float = 6.5
+const NUDGE_AT: float = 15.0
+const UNSEEN_FIGURES_AT: float = 28.0
+## After the look: a friend's gasp; the banging starts when a figure is at the door, at the latest after this long.
+const GASP_AT: float = 1.6
+const WALK_MOST_SEC: float = 22.0
+## The quiet between the front window's last nail and the east window breaking in.
+const BREAK_AFTER_SEC: float = 2.6
+## The breath after the last board, the quiet with the pistol in the hand before the siren, and when a friend
+## hears it.
+const SEALED_QUIET_SEC: float = 4.0
+const ARMED_QUIET_SEC: float = 6.0
+const SIREN_HEARD_AT: float = 2.4
+
+const LINE_SHRUG: String = "To je jen výpadek, ne?"
+const LINE_TORCH: String = "Kdo má baterku?"
+const LINE_NUDGE: String = "Běž se podívat z okna."
+const LINE_GASP: String = "Co to…"
+const HINT_TORCH: String = "[L] Baterka"
+const OBJECTIVE_WINDOW: String = "Podívej se z okna"
+const OBJECTIVE_DOOR: String = "Zamkni dveře"
+const OBJECTIVE_BOARD: String = "Zabedni okno"
+const OBJECTIVE_BOARD_EAST: String = "Zabedni i to druhé"
+const LINE_BOARD: String = "Zabedni to!"
+const OBJECTIVE_CRATE: String = "Vypáčit dědovu bednu"
+const OBJECTIVE_GUN: String = "Vezmi si pistoli"
+const OBJECTIVE_OUT: String = "Odemkni a jdi ven"
+const LINE_CRATE: String = "Dědova bedna! Vypáč ji."
+const LINE_GUNS: String = "Děda měl pistole?!"
+const LINE_SIREN: String = "Slyšíte? Policajti!"
+const HINT_GUN: String = "[LTM] Střílet    [R] Nabít"
+
+var stage: Stage = Stage.IDLE
+## Seconds in the current stage.
+var time: float = 0.0
+## The figures are on their way (or there).
+var figures_out: bool = false
+
+var _read_for: float = -1.0          # seconds since the message was read (-1 = not yet)
+var _said: Dictionary[String, bool] = {}
+var _walk_time: float = 0.0
+
+
+## Starts the turn (Mum's message goes out). False when it already runs.
+func start() -> bool:
+	if stage != Stage.IDLE:
+		return false
+	_set_stage(Stage.MESSAGE)
+	return true
+
+
+func is_running() -> bool:
+	return stage != Stage.IDLE
+
+
+## The mains are gone (from DARK on).
+func is_dark() -> bool:
+	return stage >= Stage.DARK
+
+
+## The line top left, "" when there is nothing to do.
+func objective() -> String:
+	match stage:
+		Stage.DARK:
+			return OBJECTIVE_WINDOW
+		Stage.BANGING:
+			return OBJECTIVE_DOOR
+		Stage.BOARD_FRONT:
+			return OBJECTIVE_BOARD
+		Stage.BOARD_EAST:
+			return OBJECTIVE_BOARD_EAST
+		Stage.CRATE:
+			return OBJECTIVE_CRATE
+		Stage.GUNS:
+			return OBJECTIVE_GUN
+		Stage.CALL:
+			return OBJECTIVE_OUT
+	return ""
+
+
+## The player locked the door. False when it is not the moment for it.
+func lock_door() -> bool:
+	if stage != Stage.BANGING:
+		return false
+	_set_stage(Stage.BOARD_FRONT)
+	return true
+
+
+## The door is locked (from BOARD_FRONT until it is unlocked again).
+func door_locked() -> bool:
+	return stage >= Stage.BOARD_FRONT and stage < Stage.OPEN
+
+
+## The crate's lid gave.
+func crate_opened() -> void:
+	if stage == Stage.CRATE:
+		_set_stage(Stage.GUNS)
+		line.emit(2, LINE_GUNS)
+
+
+## The player took a pistol out of the crate.
+func gun_taken() -> void:
+	if stage == Stage.GUNS:
+		_set_stage(Stage.ARMED)
+		hint.emit(HINT_GUN)
+
+
+## It has gone quiet outside after the shooting.
+func police_done() -> void:
+	if stage == Stage.POLICE:
+		_set_stage(Stage.CALL)
+
+
+## The player unlocked the door again. False when it is not the moment for it.
+func unlock_door() -> bool:
+	if stage != Stage.CALL:
+		return false
+	_set_stage(Stage.OPEN)
+	return true
+
+
+## Every board of a window holds: the front one (`front`) or the east one.
+func window_boarded(front: bool) -> void:
+	if front and stage == Stage.BOARD_FRONT:
+		_set_stage(Stage.BREAK)
+	elif not front and stage == Stage.BOARD_EAST:
+		_set_stage(Stage.SEALED)
+
+
+## Advances time. `message_read`: Mum's message came and was read; `looking_out`: the player stands at the front
+## window and looks out; `at_door`: a figure has reached the door.
+func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) -> void:
+	if stage == Stage.IDLE:
+		return
+	time += delta
+	if figures_out:
+		_walk_time += delta
+	match stage:
+		Stage.MESSAGE:
+			if message_read and _read_for < 0.0:
+				_read_for = 0.0
+			elif _read_for >= 0.0:
+				_read_for += delta
+			if _read_for >= AFTER_READ_SEC or time >= UNREAD_SEC:
+				_set_stage(Stage.DARK)
+		Stage.DARK:
+			_say_once("shrug", SHRUG_AT, 0, LINE_SHRUG)
+			if _say_once("torch", TORCH_AT, 1, LINE_TORCH):
+				hint.emit(HINT_TORCH)
+			if looking_out and time > 1.0:
+				_send_figures()
+				_set_stage(Stage.SEEN)
+				return
+			_say_once("nudge", NUDGE_AT, 2, LINE_NUDGE)
+			if time >= UNSEEN_FIGURES_AT:
+				_send_figures()
+			if figures_out and (at_door or _walk_time >= WALK_MOST_SEC):
+				_set_stage(Stage.BANGING)
+		Stage.SEEN:
+			_say_once("gasp", GASP_AT, 0, LINE_GASP)
+			if at_door or _walk_time >= WALK_MOST_SEC:
+				_set_stage(Stage.BANGING)
+		Stage.BREAK:
+			if time >= BREAK_AFTER_SEC:
+				_set_stage(Stage.BOARD_EAST)
+				window_broke.emit()
+				line.emit(1, LINE_BOARD)
+		Stage.SEALED:
+			if time >= SEALED_QUIET_SEC:
+				_set_stage(Stage.CRATE)
+				line.emit(0, LINE_CRATE)
+		Stage.ARMED:
+			if time >= ARMED_QUIET_SEC:
+				_set_stage(Stage.POLICE)
+		Stage.POLICE:
+			_say_once("siren", SIREN_HEARD_AT, 1, LINE_SIREN)
+
+
+func _send_figures() -> void:
+	if figures_out:
+		return
+	figures_out = true
+	_walk_time = 0.0
+	figures_sent.emit()
+
+
+func _say_once(key: String, at: float, friend: int, text: String) -> bool:
+	if time < at or _said.has(key):
+		return false
+	_said[key] = true
+	line.emit(friend, text)
+	return true
+
+
+func _set_stage(new_stage: Stage) -> void:
+	stage = new_stage
+	time = 0.0
+	_said.clear()
+	stage_changed.emit(stage)

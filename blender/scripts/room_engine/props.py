@@ -306,9 +306,161 @@ def _door(kit: Kit) -> None:
         kit.paint("Prop_Door", mk.cylinder(0.012, 0.11, 8, 0.002), place((0.0, 0.0, z)), (0.18, 0.17, 0.16), "M_Gloss")
 
 
+# ----------------------------------------------------------------------------------------------
+# The end of the evening: grandpa's crate with the crowbar on it, and the boards for the windows
+# ----------------------------------------------------------------------------------------------
+
+# The crate stands by the north wall between the plant and the shelf (`along` = its middle, `gap` off the wall).
+# `size`: width and depth of the body; `skid`: the runners under it; `walls`: height of the plank walls; the lid is
+# a skirt (`lid_skirt`) under a top of planks (`lid_top`), `lid_over` wider than the body all round.
+CRATE = {"wall": "north", "along": -2.05, "gap": 0.03, "size": (0.92, 0.48), "skid": 0.025, "walls": 0.33,
+         "lid_skirt": 0.055, "lid_top": 0.022, "lid_over": 0.012, "strap": 0.004}
+CRATE_GREEN: Color = (0.40, 0.46, 0.25)          # old army paint, flat: the wood's grain is too dark in that corner
+STEEL: Color = (0.55, 0.56, 0.58)
+ROPE: Color = (0.72, 0.62, 0.44)
+# Boards lean on the east wall between the stove's hearth and the side table: (x along the wall, the foot's distance
+# from the wall, length, how far the board lies off the wall). Seven, in layers: four go on the front window and
+# three on the east one, and the game takes them from the top of the pile.
+BOARDS = {"wall": "east", "along": -2.40,
+          "boards": [(-0.085, 0.30, 1.92, 0.004), (0.075, 0.31, 1.98, 0.004), (-0.02, 0.345, 1.90, 0.034), (0.13, 0.35, 1.95, 0.034),
+                     (-0.07, 0.385, 1.93, 0.064), (0.06, 0.39, 1.97, 0.064), (0.0, 0.43, 1.91, 0.094)]}
+# One straight board for the windows (the game stretches it to the window's width) and the hammer for the hand.
+BOARD_SIZE = (2.0, 0.024, 0.15)
+RAW_BOARD: Color = (1.0, 0.90, 0.72)
+CROWBAR = {"length": 0.72, "width": 0.14, "radius": 0.011}
+
+
+def _plank(kit: Kit, group: str, rng: random.Random, size: Sequence[float], matrix: Matrix, grain_axis: int, tint: Color,
+           material: str = "M_Paint") -> None:
+    """A board, each a little lighter or darker than the next; with `M_Wood` the grain runs along `grain_axis`.
+    Its own random numbers: the kit's stay as they were."""
+    bm = mk.box(size[0], size[1], size[2], 0.003)
+    mk.uv_grain(bm, 1.0, grain_axis, (rng.random(), rng.random()))
+    kit.add(group, bm, matrix, material, shade(tint, rng.uniform(0.88, 1.08)))
+
+
+def crate_top() -> float:
+    """Height of the closed crate's top (the iron straps on its lid) above the floor."""
+    c = CRATE
+    return c["skid"] + c["walls"] + c["lid_skirt"] + c["lid_top"] + c["strap"]
+
+
+def _crate(kit: Kit) -> List[Dict[str, Any]]:
+    """Grandpa's crate: the body (`Prop_Crate`, origin on the floor under its middle, front towards -y) and the lid
+    (`Prop_CrateLid`, origin on its hinges: the top of the body's back wall), which the game lifts."""
+    c = CRATE
+    w, d = c["size"]
+    skid, wall_h, t = c["skid"], c["walls"], 0.02
+    top = skid + wall_h
+    rng = random.Random(1947)
+    body = "Prop_Crate"
+    for sx in (-1.0, 1.0):
+        _plank(kit, body, rng, (0.07, d - 0.04, skid), place((sx * (w * 0.5 - 0.12), 0.0, skid * 0.5)), 1, shade(CRATE_GREEN, 0.7))
+    _plank(kit, body, rng, (w - 0.01, d - 0.01, 0.018), place((0.0, 0.0, skid + 0.009)), 0, shade(CRATE_GREEN, 0.8))
+    rows = 3
+    row_h = wall_h / rows
+    for i in range(rows):
+        z = skid + row_h * (i + 0.5)
+        for sy in (-1.0, 1.0):
+            _plank(kit, body, rng, (w, t, row_h - 0.004), place((0.0, sy * (d - t) * 0.5, z)), 0, CRATE_GREEN)
+        for sx in (-1.0, 1.0):
+            _plank(kit, body, rng, (t, d - 2.0 * t, row_h - 0.004), place((sx * (w - t) * 0.5, 0.0, z)), 1, CRATE_GREEN)
+    strap_x = w * 0.5 - 0.13
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            kit.paint(body, mk.box(0.04, 0.004, wall_h, 0.001), place((sx * strap_x, sy * (d * 0.5 + 0.002), skid + wall_h * 0.5)), L.IRON)
+            kit.paint(body, mk.box(0.05, 0.05, 0.05, 0.003), place((sx * (w * 0.5 - 0.022), sy * (d * 0.5 - 0.022), skid + 0.027)), L.IRON)
+        # A rope handle under a wooden cleat on each end.
+        z0 = skid + wall_h * 0.62
+        _plank(kit, body, rng, (0.02, 0.22, 0.035), place((sx * (w * 0.5 + 0.01), 0.0, z0 + 0.012)), 1, shade(CRATE_GREEN, 0.85))
+        x0 = sx * (w * 0.5 + 0.012)
+        rope = [(x0, -0.075, z0), (x0 + sx * 0.022, -0.055, z0 - 0.035), (x0 + sx * 0.028, 0.0, z0 - 0.058),
+                (x0 + sx * 0.022, 0.055, z0 - 0.035), (x0, 0.075, z0)]
+        kit.paint(body, mk.tube(rope, 0.008, 6), IDENTITY, ROPE)
+    # The staple on the body and the padlock hanging in it.
+    front = -(d * 0.5)
+    kit.paint(body, mk.box(0.03, 0.008, 0.05, 0.002), place((0.0, front - 0.004, top - 0.035)), L.IRON)
+    kit.paint(body, mk.box(0.042, 0.016, 0.036, 0.004), place((0.0, front - 0.020, top - 0.082)), BRASS, "M_Gloss")
+    y = front - 0.020
+    shackle = [(-0.012, y, top - 0.066), (-0.012, y, top - 0.046), (0.0, y, top - 0.036), (0.012, y, top - 0.046), (0.012, y, top - 0.066)]
+    kit.paint(body, mk.tube(shackle, 0.003, 6), IDENTITY, STEEL, "M_Gloss")
+
+    # The lid, round its hinge line: y runs from the hinges (0) to the front (-d).
+    lid = "Prop_CrateLid"
+    over, skirt, lid_t = c["lid_over"], c["lid_skirt"], c["lid_top"]
+    lw, ld = w + 2.0 * over, d + 2.0 * over
+    mid_y = -d * 0.5
+    for sy in (-1.0, 1.0):
+        _plank(kit, lid, rng, (lw, t, skirt - 0.002), place((0.0, mid_y + sy * (ld - t) * 0.5, skirt * 0.5)), 0, CRATE_GREEN)
+    for sx in (-1.0, 1.0):
+        _plank(kit, lid, rng, (t, ld - 2.0 * t, skirt - 0.002), place((sx * (lw - t) * 0.5, mid_y, skirt * 0.5)), 1, CRATE_GREEN)
+    planks = 4
+    plank_d = ld / planks
+    for i in range(planks):
+        _plank(kit, lid, rng, (lw, plank_d - 0.003, lid_t), place((0.0, mid_y + (i - (planks - 1) * 0.5) * plank_d, skirt + lid_t * 0.5)), 0, CRATE_GREEN)
+    for sx in (-1.0, 1.0):
+        kit.paint(lid, mk.box(0.04, ld + 0.004, c["strap"], 0.001), place((sx * strap_x, mid_y, skirt + lid_t + c["strap"] * 0.5)), L.IRON)
+        kit.paint(lid, mk.box(0.04, 0.004, skirt + lid_t, 0.001), place((sx * strap_x, mid_y - ld * 0.5 - 0.002, (skirt + lid_t) * 0.5)), L.IRON)
+        kit.paint(lid, mk.cylinder(0.008, 0.07, 8), place((sx * 0.25, over + 0.006, 0.0), rot_y_deg=90.0), L.IRON)
+    kit.paint(lid, mk.box(0.03, 0.006, 0.07, 0.002), place((0.0, mid_y - ld * 0.5 - 0.003, 0.020)), L.IRON)
+
+    at = wall_matrix(c["wall"], c["along"]) @ place((0.0, -(c["gap"] + over + d * 0.5), 0.0))
+    height = crate_top()
+    return [
+        {"id": "crate", "mesh": "Room_Prop_Crate", "matrix": at,
+         "box": {"size": [round(lw, 4), round(height, 4), round(ld, 4)], "center": L.to_godot((0.0, 0.0, height * 0.5))}},
+        {"id": "crate_lid", "mesh": "Room_Prop_CrateLid", "matrix": at @ place((0.0, d * 0.5, top))},
+    ]
+
+
+def _crowbar(kit: Kit) -> Dict[str, Any]:
+    """The crowbar, lying flat: the bar along local x, its hook in the xy plane, origin in the middle of its bounds.
+    It lies on the crate's lid."""
+    b = CROWBAR
+    y0, x0 = -0.057, 0.03
+    path = [(-0.34, 0.0), (-0.05, 0.0), (0.22, 0.0), (0.27, 0.006), (0.305, 0.030), (0.315, 0.065), (0.300, 0.095)]
+    kit.paint("Prop_Crowbar", mk.tube([(x + x0, y + y0, 0.0) for x, y in path], b["radius"], 6), IDENTITY, (0.60, 0.09, 0.07), "M_Gloss")
+    kit.paint("Prop_Crowbar", mk.box(0.036, 0.030, 0.008, 0.002), place((0.293 + x0, 0.108 + y0, 0.0), rot_z_deg=117.0), STEEL, "M_Gloss")
+    kit.paint("Prop_Crowbar", mk.box(0.055, 0.026, 0.007, 0.002), place((-0.362 + x0, y0, 0.0)), STEEL, "M_Gloss")
+    c = CRATE
+    on_lid = wall_matrix(c["wall"], c["along"]) @ place((0.02, -(c["gap"] + c["lid_over"] + c["size"][1] * 0.5) + 0.03,
+                                                         crate_top() + b["radius"] + 0.001), rot_z_deg=-7.0)
+    return {"id": "crowbar", "kind": "crowbar", "mesh": "Room_Prop_Crowbar", "matrix": on_lid,
+            "shape": {"type": "box", "size": [b["length"], 2.0 * b["radius"] + 0.002, b["width"]]}}
+
+
+def _boards(kit: Kit) -> List[Dict[str, Any]]:
+    """Raw boards leaning on the wall, in the wall's frame: x along it, -y into the room, the wall at y = 0. Each
+    is a mesh of its own (`Prop_BoardLean<n>`); the first carries the pile's solid box."""
+    rng = random.Random(311)
+    thick = BOARD_SIZE[1]
+    out: List[Dict[str, Any]] = []
+    at = wall_matrix(BOARDS["wall"], BOARDS["along"])
+    for index, (x, foot, length, off) in enumerate(BOARDS["boards"]):
+        lean = math.asin(foot / length)
+        mid_y = -foot * 0.5 - thick * 0.5 * math.cos(lean) - off
+        mid_z = length * 0.5 * math.cos(lean) + thick * 0.5 * math.sin(lean) + 0.003
+        _plank(kit, "Prop_BoardLean%d" % index, rng, (BOARD_SIZE[2], thick, length), place((x, mid_y, mid_z), rot_x_deg=-math.degrees(lean)),
+               2, RAW_BOARD, "M_Wood")
+        entry: Dict[str, Any] = {"id": "board_%d" % index, "mesh": "Room_Prop_BoardLean%d" % index, "matrix": at}
+        if index == 0:
+            entry["box"] = {"size": [0.40, 1.0, 0.56], "center": L.to_godot((0.02, -0.28, 0.5))}
+        out.append(entry)
+    return out
+
+
+def _boarding_kit(kit: Kit) -> None:
+    """Meshes the game shows itself: a straight board (`Prop_Board`, along x, origin in its middle) and the hammer
+    (`Prop_Hammer`: origin at the grip's end, the handle along +x, the striking face towards -y)."""
+    rng = random.Random(733)
+    _plank(kit, "Prop_Board", rng, BOARD_SIZE, IDENTITY, 0, RAW_BOARD, "M_Wood")
+    kit.paint("Prop_Hammer", mk.cylinder(0.013, 0.27, 8), place((0.135, 0.0, 0.0), rot_y_deg=90.0), (0.74, 0.56, 0.36))
+    kit.paint("Prop_Hammer", mk.box(0.032, 0.11, 0.032, 0.004), place((0.262, -0.010, 0.0)), STEEL, "M_Gloss")
+
+
 def build_props(kit: Kit) -> Dict[str, Any]:
-    """Build the prop meshes. Returns `props` (things with physics), `curtains` and the `door` leaf, each with
-    its world matrix."""
+    """Build the prop meshes. Returns `props` (things with physics), `fixtures` (things that stand where they are:
+    a mesh, and a solid box where they have one), `curtains` and the `door` leaf, each with its world matrix."""
     props: List[Dict[str, Any]] = []
 
     props.extend(_split_wood(kit))
@@ -348,7 +500,13 @@ def build_props(kit: Kit) -> Dict[str, Any]:
     _door(kit)
     d = L.DOOR
     hinge = wall_matrix("south", d["center_x"]) @ place((d["width"] * 0.5 - d["gap"], d["inset"], 0.0))
-    return {"props": props, "curtains": curtains, "front_curtains": front_curtains, "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
+    # Built last: every prop above keeps its place in the list and its random numbers.
+    fixtures = _crate(kit)
+    fixtures.extend(_boards(kit))
+    _boarding_kit(kit)
+    props.append(_crowbar(kit))
+    return {"props": props, "fixtures": fixtures, "curtains": curtains, "front_curtains": front_curtains,
+            "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -406,6 +564,14 @@ def _drawer(kit: Kit, group: str, index: int, rng: random.Random) -> None:
         kit.paint(group, mk.box(0.066, 0.092, 0.021, 0.003), place((0.29, 0.10, floor + 0.0105), rot_z_deg=9.0), (0.16, 0.30, 0.56))
         kit.paint(group, mk.box(0.15, 0.21, 0.012, 0.002), place((0.43, 0.25, floor + 0.006), rot_z_deg=-6.0), (0.22, 0.42, 0.30))
         kit.paint(group, mk.cylinder(0.004, 0.15, 6), place((0.43, 0.25, floor + 0.0162), rot_y_deg=90.0, rot_z_deg=-50.0), (0.92, 0.72, 0.18))
+        # A hammer behind the candles (its head at the drawer's left side) and a carton of nails behind it, with a
+        # few nails lying loose: what boards up a window.
+        kit.paint(group, mk.cylinder(0.012, 0.24, 8), place((-0.365, 0.235, floor + 0.014), rot_y_deg=90.0), (0.74, 0.56, 0.36))
+        kit.paint(group, mk.box(0.030, 0.100, 0.028, 0.004), place((-0.488, 0.235, floor + 0.0142)), STEEL, "M_Gloss")
+        kit.paint(group, mk.box(0.085, 0.048, 0.026, 0.002), place((-0.415, 0.338, floor + 0.013)), (0.62, 0.50, 0.34))
+        kit.paint(group, mk.box(0.073, 0.036, 0.002, 0.0), place((-0.415, 0.338, floor + 0.0272)), STEEL, "M_Gloss")
+        for i, (nx, ny, turn) in enumerate(((-0.325, 0.318, 20.0), (-0.300, 0.345, -35.0), (-0.335, 0.352, 70.0))):
+            kit.paint(group, mk.cylinder(0.0018, 0.06, 6), place((nx, ny, floor + 0.0019), rot_y_deg=90.0, rot_z_deg=turn), STEEL, "M_Gloss")
     elif index == 1:
         # Winter things: a folded striped scarf, a knitted hat with a pompom and a pair of mittens.
         for i in range(4):

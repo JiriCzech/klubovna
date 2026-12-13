@@ -25,7 +25,7 @@ hatchet and the torch, each around its grip (the hand's socket), forward along +
 import math
 import random
 from contextlib import contextmanager
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import bmesh
 from mathutils import Matrix, Vector
@@ -447,8 +447,12 @@ CAR_KINDS: Dict[str, Dict[str, float]] = {
 
 def build_car(kit: Kit, rec: Record, x: float, y: float, heading_deg: float, kind: str, color: Color, roll_deg: float = 0.0,
               pitch_deg: float = 0.0, door_open: float = 0.0, snow: float = 1.0, police: bool = False, lift: float = 0.0,
-              glow_lights: bool = False) -> None:
-    """A car along its local +Y (the nose), its middle on the ground at (x, y). `roll_deg` 90 lays it on its side."""
+              glow_lights: bool = False, group: str = PROPS, glow_group: str = GLOW, beacon_groups: Tuple[str, ...] = (),
+              door_group: str = "", ground: Optional[float] = None) -> None:
+    """A car along its local +Y (the nose), its middle on the ground at (x, y). `roll_deg` 90 lays it on its side.
+    `group`, `glow_group`: where its body and its lit lamps go; `beacon_groups`: a group for each beacon lens (left,
+    right); `door_group`: the driver's door, shut, as a group of its own; `ground`: the ground's height (else the
+    exterior's at (x, y))."""
     spec = CAR_KINDS[kind]
     length, width = spec["length"], spec["width"]
     wheel_r = 0.33 if kind != "van" else 0.36
@@ -456,7 +460,7 @@ def build_car(kit: Kit, rec: Record, x: float, y: float, heading_deg: float, kin
     body_z0 = clearance + 0.06
     body_h = spec["body"]
     cabin_h = spec["cabin"]
-    z = ex.ground_height(x, y) + lift
+    z = (ex.ground_height(x, y) if ground is None else ground) + lift
     full_h = body_z0 + body_h + cabin_h + 0.05
     side_lift = width * 0.5 if abs(roll_deg) > 45.0 else 0.0
     frame = place((x, y, z + side_lift), rot_z_deg=heading_deg, rot_y_deg=roll_deg, rot_x_deg=pitch_deg)
@@ -464,16 +468,16 @@ def build_car(kit: Kit, rec: Record, x: float, y: float, heading_deg: float, kin
         # On its side the car's height lies along the ground: centre it on (x, y).
         frame = frame @ Matrix.Translation((0.0, 0.0, -full_h * 0.5))
     # Body: the lower box, bumpers, the wheels.
-    kit.add(PROPS, mk.box(width, length, body_h, 0.09), frame @ place((0.0, 0.0, body_z0 + body_h * 0.5)), MAT, color, smooth=False)
+    kit.add(group, mk.box(width, length, body_h, 0.09), frame @ place((0.0, 0.0, body_z0 + body_h * 0.5)), MAT, color, smooth=False)
     for sy in (-1.0, 1.0):
-        kit.add(PROPS, mk.box(width + 0.04, 0.14, 0.20, 0.05), frame @ place((0.0, sy * (length * 0.5 + 0.02), body_z0 + 0.14)), MAT,
+        kit.add(group, mk.box(width + 0.04, 0.14, 0.20, 0.05), frame @ place((0.0, sy * (length * 0.5 + 0.02), body_z0 + 0.14)), MAT,
                 (0.06, 0.06, 0.07), smooth=False)
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             wy = sy * (length * 0.5 - 0.78 - (0.05 if kind == "van" else 0.0))
             wheel = frame @ place((sx * (width * 0.5 - 0.10), wy, wheel_r), rot_y_deg=90.0)
-            kit.add(PROPS, mk.cylinder(wheel_r, 0.22, 12, bevel=0.03), wheel, MAT, TYRE, smooth=False)
-            kit.add(PROPS, mk.cylinder(wheel_r * 0.55, 0.23, 10), wheel, MAT, CHROME, smooth=False)
+            kit.add(group, mk.cylinder(wheel_r, 0.22, 12, bevel=0.03), wheel, MAT, TYRE, smooth=False)
+            kit.add(group, mk.cylinder(wheel_r * 0.55, 0.23, 10), wheel, MAT, CHROME, smooth=False)
     # The cabin: dark glass with the roof and the pillars in the body's colour.
     top = body_z0 + body_h
     hood, trunk = spec["hood"], spec["trunk"]
@@ -482,52 +486,55 @@ def build_car(kit: Kit, rec: Record, x: float, y: float, heading_deg: float, kin
     lean = 0.48 if kind != "van" else 0.22
     profile = [(back, 0.0), (front, 0.0), (front - lean, cabin_h), (back + lean * 0.55, cabin_h)]
     glass = mk.prism(profile, width * 0.88)
-    kit.add(PROPS, glass, frame @ place((0.0, 0.0, top - 0.01), rot_z_deg=0.0), MAT, GLASS, smooth=False)
+    kit.add(group, glass, frame @ place((0.0, 0.0, top - 0.01), rot_z_deg=0.0), MAT, GLASS, smooth=False)
     roof_len = (front - lean) - (back + lean * 0.55)
     roof_mid = ((front - lean) + (back + lean * 0.55)) * 0.5
-    kit.add(PROPS, mk.box(width * 0.9, roof_len + 0.06, 0.05, 0.02), frame @ place((0.0, roof_mid, top + cabin_h)), MAT, color, smooth=False)
+    kit.add(group, mk.box(width * 0.9, roof_len + 0.06, 0.05, 0.02), frame @ place((0.0, roof_mid, top + cabin_h)), MAT, color, smooth=False)
     for sx in (-1.0, 1.0):
         px = sx * width * 0.445
         for ya, yb in ((front, front - lean), (back, back + lean * 0.55)):
             a = Vector((px, ya, top))
             b = Vector((px, yb, top + cabin_h))
-            kit.add(PROPS, mk.tube([a[:], b[:]], 0.035, 4), frame, MAT, color, smooth=False)
-        kit.add(PROPS, mk.box(0.03, 0.08, cabin_h, 0.005), frame @ place((px, roof_mid + 0.15, top + cabin_h * 0.5)), MAT, color, smooth=False)
+            kit.add(group, mk.tube([a[:], b[:]], 0.035, 4), frame, MAT, color, smooth=False)
+        kit.add(group, mk.box(0.03, 0.08, cabin_h, 0.005), frame @ place((px, roof_mid + 0.15, top + cabin_h * 0.5)), MAT, color, smooth=False)
     # Lights.
     for sx in (-1.0, 1.0):
         lamp = frame @ place((sx * (width * 0.5 - 0.24), length * 0.5 + 0.005, body_z0 + body_h - 0.16))
-        kit.add(GLOW if glow_lights else PROPS, mk.box(0.30, 0.04, 0.12, 0.01), lamp, MAT_GLOW if glow_lights else MAT,
+        kit.add(glow_group if glow_lights else group, mk.box(0.30, 0.04, 0.12, 0.01), lamp, MAT_GLOW if glow_lights else MAT,
                 (1.0, 0.92, 0.70) if glow_lights else (0.62, 0.62, 0.58), smooth=False)
         tail = frame @ place((sx * (width * 0.5 - 0.18), -length * 0.5 - 0.005, body_z0 + body_h - 0.16))
-        kit.add(PROPS, mk.box(0.22, 0.04, 0.14, 0.01), tail, MAT, (0.45, 0.04, 0.04), smooth=False)
+        kit.add(group, mk.box(0.22, 0.04, 0.14, 0.01), tail, MAT, (0.45, 0.04, 0.04), smooth=False)
     if police:
         for sx in (-1.0, 1.0):
-            kit.add(PROPS, mk.box(0.012, length - 0.6, 0.12, 0.002), frame @ place((sx * (width * 0.5 + 0.004), 0.0, body_z0 + body_h * 0.5)),
+            kit.add(group, mk.box(0.012, length - 0.6, 0.12, 0.002), frame @ place((sx * (width * 0.5 + 0.004), 0.0, body_z0 + body_h * 0.5)),
                     MAT, (0.08, 0.22, 0.62), smooth=False)
-            kit.add(PROPS, mk.box(0.012, length - 0.6, 0.05, 0.002), frame @ place((sx * (width * 0.5 + 0.005), 0.0, body_z0 + body_h * 0.5 - 0.10)),
+            kit.add(group, mk.box(0.012, length - 0.6, 0.05, 0.002), frame @ place((sx * (width * 0.5 + 0.005), 0.0, body_z0 + body_h * 0.5 - 0.10)),
                     MAT, (0.85, 0.75, 0.10), smooth=False)
         bar = frame @ place((0.0, roof_mid, top + cabin_h + 0.08))
-        kit.add(PROPS, mk.box(1.10, 0.24, 0.10, 0.03), bar, MAT, (0.12, 0.12, 0.14), smooth=False)
-        for sx, tint in ((-1.0, (0.10, 0.20, 0.90)), (1.0, (0.10, 0.20, 0.90))):
-            kit.add(PROPS, mk.box(0.46, 0.22, 0.09, 0.03), bar @ place((sx * 0.27, 0.0, 0.03)), MAT, tint, smooth=False)
-    if door_open > 0.0:
+        kit.add(group, mk.box(1.10, 0.24, 0.10, 0.03), bar, MAT, (0.12, 0.12, 0.14), smooth=False)
+        for index, (sx, tint) in enumerate(((-1.0, (0.10, 0.20, 0.90)), (1.0, (0.10, 0.20, 0.90)))):
+            lens_group = beacon_groups[index] if len(beacon_groups) > index else group
+            kit.add(lens_group, mk.box(0.46, 0.22, 0.09, 0.03), bar @ place((sx * 0.27, 0.0, 0.03)), MAT, tint, smooth=False)
+    if door_open > 0.0 or door_group:
         # The driver's door (left) swung open about its front edge.
         hinge = Vector((-width * 0.5, front - 0.05, 0.0))
         door_len = 1.05
         door = (frame @ Matrix.Translation(hinge) @ Matrix.Rotation(math.radians(-62.0 * door_open), 4, "Z")
                 @ Matrix.Translation((0.0, -door_len * 0.5, 0.0)))
-        kit.add(PROPS, mk.box(0.07, door_len, body_h - 0.05, 0.03), door @ place((-0.03, 0.0, body_z0 + body_h * 0.5)), MAT, color, smooth=False)
-        kit.add(PROPS, mk.box(0.03, door_len - 0.15, cabin_h * 0.8, 0.01), door @ place((-0.03, -0.05, top + cabin_h * 0.4)), MAT, GLASS, smooth=False)
+        kit.add(door_group or group, mk.box(0.07, door_len, body_h - 0.05, 0.03), door @ place((-0.03, 0.0, body_z0 + body_h * 0.5)), MAT, color, smooth=False)
+        kit.add(door_group or group, mk.box(0.03, door_len - 0.15, cabin_h * 0.8, 0.01), door @ place((-0.03, -0.05, top + cabin_h * 0.4)), MAT, GLASS, smooth=False)
     if snow > 0.0:
-        kit.add(PROPS, mk.box(width * 0.84, roof_len - 0.05, 0.12 * snow, 0.05), frame @ place((0.0, roof_mid, top + cabin_h + 0.06 * snow)),
+        kit.add(group, mk.box(width * 0.84, roof_len - 0.05, 0.12 * snow, 0.05), frame @ place((0.0, roof_mid, top + cabin_h + 0.06 * snow)),
                 MAT, SNOW, smooth=False)
-        kit.add(PROPS, mk.box(width * 0.90, hood - 0.25, 0.09 * snow, 0.04), frame @ place((0.0, length * 0.5 - hood * 0.5 - 0.05, top + 0.04)),
+        kit.add(group, mk.box(width * 0.90, hood - 0.25, 0.09 * snow, 0.04), frame @ place((0.0, length * 0.5 - hood * 0.5 - 0.05, top + 0.04)),
                 MAT, SNOW, smooth=False)
         if trunk > 0.2:
-            kit.add(PROPS, mk.box(width * 0.86, trunk - 0.05, 0.08 * snow, 0.03), frame @ place((0.0, -length * 0.5 + trunk * 0.5 + 0.03, top + 0.04)),
+            kit.add(group, mk.box(width * 0.86, trunk - 0.05, 0.08 * snow, 0.03), frame @ place((0.0, -length * 0.5 + trunk * 0.5 + 0.03, top + 0.04)),
                     MAT, SNOW, smooth=False)
     # Collider: the car's box (lying on its side: as wide as it is tall).
     centre = frame @ Vector((0.0, 0.0, full_h * 0.5))
+    if rec is None:
+        return          # a car built alone (the police car that drives): the game gives it its collider
     if side_lift:
         rec.box((centre.x, centre.y, z + width * 0.5), (full_h, length, width), heading_deg)
     else:
@@ -548,14 +555,36 @@ def bush(kit: Kit, rng: random.Random, rec: Record, x: float, y: float, radius: 
         ox, oy = rng.uniform(-0.4, 0.4) * radius, rng.uniform(-0.4, 0.4) * radius
         bm = ex._icosphere(1.0, 1)
         bmesh.ops.scale(bm, vec=Vector((r, r * rng.uniform(0.8, 1.2), r * rng.uniform(0.6, 0.85))), verts=bm.verts)
-        kit.add(PROPS, bm, place((x + ox, y + oy, z + r * 0.45), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, BUSH if rng.random() < 0.6 else BUSH_DARK,
+        kit.add(group, bm, place((x + ox, y + oy, z + r * 0.45), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, BUSH if rng.random() < 0.6 else BUSH_DARK,
                 smooth=False)
         cap = ex._icosphere(1.0, 1)
         bmesh.ops.scale(cap, vec=Vector((r * 0.78, r * 0.72, r * 0.32)), verts=cap.verts)
-        kit.add(PROPS, cap, place((x + ox, y + oy, z + r * 0.45 + r * 0.42), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
+        kit.add(group, cap, place((x + ox, y + oy, z + r * 0.45 + r * 0.42), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
     ex._shadow_of(kit, ex._sphere_points(x, y, z + radius * 0.4, radius))
     if collide:
         rec.cylinder(x, y, radius * 0.85, radius * 1.3)
+
+
+def police_car_points(kind: str = "estate") -> Dict[str, Any]:
+    """Where the game finds things on a police car built at the origin (Godot terms, the nose along -Z)."""
+    spec = CAR_KINDS[kind]
+    length, width = spec["length"], spec["width"]
+    body_z0 = 0.16 + 0.06
+    top = body_z0 + spec["body"]
+    cabin_h = spec["cabin"]
+    lean = 0.48 if kind != "van" else 0.22
+    front = length * 0.5 - spec["hood"]
+    back = -length * 0.5 + spec["trunk"]
+    roof_mid = ((front - lean) + (back + lean * 0.55)) * 0.5
+    g = L.to_godot
+    return {
+        "length": length, "width": width,
+        "door_hinge": g((-width * 0.5, front - 0.05, 0.0)),
+        "door_open_deg": 62.0,
+        "driver_out": g((-width * 0.5 - 0.55, front - 0.75, 0.0)),
+        "beacons": [g((-0.27, roof_mid, top + cabin_h + 0.13)), g((0.27, roof_mid, top + cabin_h + 0.13))],
+        "headlights": [g((sx * (width * 0.5 - 0.24), length * 0.5 + 0.03, body_z0 + spec["body"] - 0.16)) for sx in (-1.0, 1.0)],
+    }
 
 
 def spruce(kit: Kit, rng: random.Random, rec: Record, x: float, y: float, height: float) -> None:

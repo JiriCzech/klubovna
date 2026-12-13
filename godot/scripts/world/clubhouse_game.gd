@@ -74,6 +74,27 @@ const SOUND_MIX_FLOOR_DB: float = -30.0   # the loudest moment after the first c
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
+## The turn of the evening (`NightTurn`): it comes this long into the second card match; from the menu's "Konec
+## večera" this long after the start.
+const SECOND_MATCH_TURN_SEC: float = 75.0
+const TURN_START_SEC: float = 5.0
+const NIGHT_LINE_SEC: float = 3.6
+## The colour of a name that speaks from outside the house.
+const OUTSIDE_LINE_COLOR: Color = Color(0.62, 0.78, 1.0)
+## Boards nailed over each window, and how many lean by the stove (as many as both windows take).
+const BOARDS_ON: Dictionary[String, int] = {"front_window": 4, "window": 3}
+const LEANING_BOARDS: int = 7
+## The east window's boards start above the flower pot on its sill.
+const BOARDS_CLEAR: Dictionary[String, float] = {"window": 0.30}
+## What the player thinks of grandpa's crate before the night turns.
+const CRATE_NOTE: String = "Dědova bedna. Teď ji nepotřebuju."
+const MUM_THREAD: String = "mama"
+## The hand torch (key L, once the mains are gone).
+const TORCH_ENERGY: float = 2.6
+const TORCH_RANGE: float = 9.0
+const TORCH_ANGLE: float = 24.0
+const TORCH_COLOR: Color = Color(1.0, 0.95, 0.84)
+const TORCH_SOUND: AudioStream = preload("res://assets/sounds/finale/torch_click.wav")
 const NOTICE_SEC: float = 4.0            # how long a notice (a refused Tab, a new message) stays in the prompt
 const PHONE_ROLES: PackedStringArray = ["a", "b", "c"]     # the friends in the phone's messages, by seat order
 const PHONE_FALLBACK_NAMES: PackedStringArray = ["Alex", "Sam", "Robin"]
@@ -104,6 +125,7 @@ const DOOR_SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"door_knock": preload("res://assets/sounds/door_knock.wav"),
 	&"door_open": preload("res://assets/sounds/door_open.wav"),
 	&"door_close": preload("res://assets/sounds/door_close.wav"),
+	&"lock": preload("res://assets/sounds/arrival/key_unlock.ogg"),
 }
 
 var _container: SubViewportContainer = null
@@ -162,6 +184,24 @@ var _seat_goal: Dictionary[int, String] = {}     # participant -> the seat it wa
 var _outside: Array[int] = []                # friends who have not come in yet
 var _entries: Array[Dictionary] = []         # {participant, phase, left}: knocked, waiting at the door, walking in
 var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair
+var _night: NightTurn = null                 # the turn of the evening: message, blackout, window, figures, banging
+var _yard: NightYard = null                  # the yard of that night (the arena, the figures, the sparks)
+var _turn_due: float = -1.0                  # seconds until the turn starts by itself (-1 = not counting)
+var _matches_done: int = 0                   # card matches played to their end
+var _mum_posted: bool = false                # Mum's message has come
+var _torch: SpotLight3D = null
+var _torch_sound: AudioStreamPlayer = null
+var _turn_only: bool = false                 # --turn-test
+var _boards: Dictionary[String, NightBoards] = {}      # by window: "front_window", "window"
+var _night_zones: Dictionary[String, InteractZone] = {}   # "curtains:<window>", "board:<window>", "door"
+var _boards_taken: int = 0                   # boards gone from the pile by the stove
+var _crate: NightCrate = null                # grandpa's crate, null when the room has none
+var _gun: NightGun = null                    # the pistol out of the crate
+var _police: NightPolice = null              # the patrol car and the policeman
+var _ammo: Label = null                      # the rounds, bottom right, with the gun in the hand
+var _test_hold: bool = false                 # a test holds E down
+var _police_only: bool = false               # --police-test
+var _night_props_only: bool = false          # --night-props-test: the crate, the crowbar, the boards, the hammer
 var _evening_line: Dictionary = {}           # {name, color, text, left}: a line said outside the card game
 var _all_seated_left: float = -1.0           # counts down to the "everybody here" line
 var _objectives_over: bool = false           # the objective line ends for good once the game is out
@@ -200,6 +240,18 @@ func _ready() -> void:
 		elif arg.begins_with("--station-test="):
 			_autotest_dir = arg.trim_prefix("--station-test=")
 			_station_only = true
+		elif arg.begins_with("--turn-test="):
+			_autotest_dir = arg.trim_prefix("--turn-test=")
+			_turn_only = true
+			_start_mode = EveningStart.Mode.TURN
+		elif arg.begins_with("--police-test="):
+			_autotest_dir = arg.trim_prefix("--police-test=")
+			_police_only = true
+			_turn_only = true
+			_start_mode = EveningStart.Mode.TURN
+		elif arg.begins_with("--night-props-test="):
+			_autotest_dir = arg.trim_prefix("--night-props-test=")
+			_night_props_only = true
 		elif arg.begins_with("--devices-test="):
 			_autotest_dir = arg.trim_prefix("--devices-test=")
 			_devices_only = true
@@ -212,6 +264,7 @@ func _ready() -> void:
 	_build_ambience()
 	_build_hud()
 	_build_evening()
+	_build_night()
 	var testing: bool = not _autotest_dir.is_empty()
 	_quality = QualitySettings.Preset.HIGH if testing else QualitySettings.load_preset()
 	QualitySettings.apply(_quality, _world, _room.environment)
@@ -227,6 +280,12 @@ func _ready() -> void:
 			_run_arrival_test.call_deferred()
 		elif _station_only:
 			_run_station_test.call_deferred()
+		elif _police_only:
+			_run_police_test.call_deferred()
+		elif _turn_only:
+			_run_turn_test.call_deferred()
+		elif _night_props_only:
+			_run_night_props_test.call_deferred()
 		elif _devices_only:
 			_run_devices_test.call_deferred()
 		else:
@@ -258,6 +317,11 @@ func _fit_view() -> void:
 
 func _exit_tree() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	# A hum still playing when the game quits now and then keeps its stream alive past the exit ("resources still in
+	# use", about one run in ten of the intro logic test).
+	if _neon_hum != null:
+		_neon_hum.stop()
+		_neon_hum.stream = null
 
 
 # --------------------------------------------------------------------------------------------
@@ -304,6 +368,8 @@ func _build_play() -> void:
 		# The arrival pressed the wall switch before this scene began; nothing listens to the state yet.
 		for switch_id: String in ClubhouseState.WALL_SWITCHES:
 			_state.switches[switch_id] = true
+	if _start_mode == EveningStart.Mode.TURN:
+		_state.stove.make_burning()
 	_state.prop_picked.connect(_on_prop_picked)
 	_state.prop_released.connect(_on_prop_released)
 	_state.prop_broke.connect(_on_prop_broke)
@@ -330,6 +396,14 @@ func _build_play() -> void:
 		var box: Array = stove["size"]
 		zones.add_child(InteractZone.create(InteractZone.KIND_STOVE, "", Vector3(float(box[0]), float(box[1]), float(box[2])),
 				Transform3D(Basis(Vector3.UP, atan2(front.x, front.z)), ClubhouseRoom._vec(stove["position"]))))
+	var crate: Dictionary = _room.fixture_box("crate")
+	if not crate.is_empty():
+		# Wider than the crate, but only a few millimetres above its lid: what lies on the lid (the crowbar) is aimed
+		# at before the crate.
+		var over_lid: float = 0.004
+		zones.add_child(InteractZone.create(InteractZone.KIND_CRATE, "",
+				(crate["size"] as Vector3) + Vector3(STATION_MARGIN * 2.0, over_lid, STATION_MARGIN * 2.0),
+				(crate["transform"] as Transform3D).translated(Vector3.UP * over_lid * 0.5)))
 	var window: Dictionary = _room.data.get("window", {})
 	if not window.is_empty():
 		var normal: Vector3 = ClubhouseRoom._vec(window["normal"])
@@ -411,9 +485,9 @@ func _build_stations(zones: Node3D) -> void:
 		var screen: Dictionary = screens["arcade"]
 		_arcade.setup(_room.model_mesh(String(screen["mesh"])), _corners_of(screen["corners"]), scores)
 		_arcade.set_powered(_state.plugs["arcade"], true)
-		_state.plug_changed.connect(func(socket_id: String, plugged: bool) -> void:
+		_state.plug_changed.connect(func(socket_id: String, _plugged: bool) -> void:
 			if socket_id == "arcade":
-				_arcade.set_powered(plugged))
+				_arcade.set_powered(_state.socket_live("arcade")))
 		zones.add_child(InteractZone.create(InteractZone.KIND_ARCADE, "", _box_of(arcade["size"]), ClubhouseRoom.transform_from(arcade["transform"])))
 	var pc: Dictionary = _room.data.get("pc", {})
 	if not pc.is_empty() and screens.has("pc"):
@@ -599,7 +673,7 @@ func _point_friends_at_player() -> void:
 ## The friends come in one by one after the start (G3 slice B). The phone test and the menu pictures keep
 ## them at the table from the start.
 func _friends_come_in() -> bool:
-	return not _phone_only and not _menu_shots
+	return not _phone_only and not _menu_shots and _start_mode != EveningStart.Mode.TURN
 
 
 ## A friend before it comes in: out of sight, no body in the world, not running.
@@ -629,6 +703,785 @@ func _build_evening() -> void:
 	_door_sound.unit_size = 2.0
 	_world.add_child(_door_sound)
 	_door_sound.global_position = _door_inside() + Vector3(0.0, 1.2, FriendWalk.DOOR_DEPTH)
+
+
+# --------------------------------------------------------------------------------------------
+# The turn of the evening (plan_konec_vecera, K1): the same game goes on, in the dark
+# --------------------------------------------------------------------------------------------
+
+func _build_night() -> void:
+	_night = NightTurn.new()
+	_night.stage_changed.connect(_on_night_stage)
+	_night.line.connect(_on_night_line)
+	_night.hint.connect(_show_notice)
+	_night.figures_sent.connect(_on_figures_sent)
+	_yard = NightYard.new()
+	_yard.name = "NightYard"
+	_world.add_child(_yard)
+	_yard.setup(_room)
+	_state.power_changed.connect(_on_power_changed)
+	_phone.device.os.test_requested.connect(_on_phone_test)
+	_phone.device.os.messages.message_added.connect(_on_any_message)
+	_torch = SpotLight3D.new()
+	_torch.name = "Torch"
+	_torch.light_color = TORCH_COLOR
+	_torch.light_energy = TORCH_ENERGY
+	_torch.spot_range = TORCH_RANGE
+	_torch.spot_angle = TORCH_ANGLE
+	_torch.spot_angle_attenuation = 0.8
+	_torch.spot_attenuation = 1.1
+	_torch.shadow_enabled = false
+	_torch.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | NightYard.LAYER_YARD
+	_torch.visible = false
+	_player.head().add_child(_torch)
+	_torch.position = Vector3(0.16, -0.14, -0.10)
+	_torch_sound = AudioStreamPlayer.new()
+	_torch_sound.name = "TorchSound"
+	_torch_sound.stream = TORCH_SOUND
+	_torch_sound.volume_db = -8.0
+	add_child(_torch_sound)
+	_build_boarding()
+	_build_crate_and_gun()
+	if _start_mode == EveningStart.Mode.TURN and not _turn_only:
+		_turn_due = TURN_START_SEC
+
+
+## The door's lock and the windows' boards: their zones sleep until the night asks for them.
+func _build_boarding() -> void:
+	var zones: Node = _world.get_node_or_null("Zones")
+	if zones == null:
+		return
+	for child: Node in zones.get_children():
+		var zone: InteractZone = child as InteractZone
+		if zone != null and zone.kind == InteractZone.KIND_CURTAINS:
+			_night_zones["curtains:" + ("front_window" if zone.id == FRONT_CURTAINS_ID else "window")] = zone
+	for key: String in BOARDS_ON:
+		var info: Dictionary = _room.data.get(key, {})
+		if info.is_empty():
+			continue
+		var boards: NightBoards = NightBoards.new()
+		boards.name = "Boards_" + key
+		_world.add_child(boards)
+		boards.setup(_room, key, BOARDS_ON[key], float(BOARDS_CLEAR.get(key, 0.0)))
+		boards.board_placed.connect(_on_board_placed)
+		boards.blow.connect(_on_board_blow)
+		boards.finished.connect(_on_window_boarded.bind(key))
+		_boards[key] = boards
+		var normal: Vector3 = boards.inward()
+		var board_zone: InteractZone = InteractZone.create(InteractZone.KIND_BOARDING, key,
+				Vector3(float(info["width"]) + 0.5, float(info["height"]) + 0.5, 0.16),
+				Transform3D(Basis(Vector3.UP, atan2(normal.x, normal.z)), boards.centre() + normal * 0.12))
+		board_zone.collision_layer = 0
+		zones.add_child(board_zone)
+		_night_zones["board:" + key] = board_zone
+	var door: Dictionary = _room.data.get("door", {})
+	if door.has("center") and door.has("inward"):
+		var inward: Vector3 = ClubhouseRoom._vec(door["inward"])
+		var door_zone: InteractZone = InteractZone.create(InteractZone.KIND_DOOR, "", Vector3(_room.door_width(), _room.door_height(), 0.22),
+				Transform3D(Basis(Vector3.UP, atan2(inward.x, inward.z)),
+				ClubhouseRoom._vec(door["center"]) + Vector3.UP * _room.door_height() * 0.5 + inward * 0.08))
+		zones.add_child(door_zone)
+		_night_zones["door"] = door_zone
+
+
+## The turn of the evening (`NightTurn`), for the tests.
+func night() -> NightTurn:
+	return _night
+
+
+## Starts the turn now: Mum's message goes out and the yard gets ready. False when it already runs.
+func start_turn() -> bool:
+	if not _night.start():
+		return false
+	_turn_due = -1.0
+	_yard.prepare()
+	_phone.device.os.messages.post(MUM_THREAD, "mama", NightTurn.MESSAGE_TEXT)
+	return true
+
+
+func torch_on() -> bool:
+	return _torch != null and _torch.visible
+
+
+func set_torch(on: bool) -> void:
+	if _torch == null or on == _torch.visible:
+		return
+	_torch.visible = on
+	_torch_sound.play()
+
+
+func _on_phone_test(what: StringName) -> void:
+	if what == &"turn":
+		start_turn()
+
+
+func _on_any_message(thread_id: String, message: Dictionary) -> void:
+	if thread_id == MUM_THREAD and String(message.get("text", "")) == NightTurn.MESSAGE_TEXT:
+		_mum_posted = true
+
+
+## A card match ended, or goes on: the turn comes some time into the second one.
+func _on_match_event(event: Dictionary) -> void:
+	if not _autotest_dir.is_empty():
+		return
+	if String(event.get("type", "")) == "game_over":
+		_matches_done += 1
+	elif _matches_done >= 1 and _turn_due < 0.0 and not _night.is_running():
+		_turn_due = SECOND_MATCH_TURN_SEC
+
+
+func _tick_night(delta: float) -> void:
+	if _night == null:
+		return
+	if _turn_due >= 0.0 and not _night.is_running():
+		_turn_due -= delta
+		if _turn_due < 0.0:
+			start_turn()
+	var read: bool = _mum_posted and _phone.device.os.messages.unread(MUM_THREAD) == 0
+	_night.tick(delta, read, looking_out_front(), _yard.at_door())
+
+
+## The player stands at the front window, its curtains open, and looks out.
+func looking_out_front() -> bool:
+	var window: Dictionary = _room.data.get("front_window", {})
+	if window.is_empty() or _state.front_curtains_closed or _phone.is_up() or _menu.visible:
+		return false
+	var centre: Vector3 = ClubhouseRoom._vec(window["center"])
+	var eye: Vector3 = _player.eye_position()
+	if eye.z > centre.z or centre.z - eye.z > 2.2 or absf(eye.x - centre.x) > float(window["width"]) * 0.5 + 0.5:
+		return false
+	return _player.view_direction().dot(Vector3.BACK) > 0.6
+
+
+func _on_night_stage(stage: NightTurn.Stage) -> void:
+	match stage:
+		NightTurn.Stage.DARK:
+			_state.set_power(false)
+			_yard.go_dark(_state.stove_lit)
+		NightTurn.Stage.BANGING:
+			_yard.set_banging(true)
+		NightTurn.Stage.BOARD_FRONT:
+			_begin_boarding("front_window")
+		NightTurn.Stage.BOARD_EAST:
+			var east: NightBoards = _boards.get("window")
+			if east != null:
+				east.break_glass()
+				_yard.reach_through_window(east.centre(), east.inward())
+			_begin_boarding("window")
+		NightTurn.Stage.SEALED:
+			# The arms are shut out: the hands stay on the boards from outside.
+			var sealed: NightBoards = _boards.get("window")
+			if sealed != null and _yard.window_figure != null and _yard.window_figure.action != null:
+				_yard.window_figure.action.reach_point = sealed.centre() - sealed.inward() * 0.12
+		NightTurn.Stage.ARMED:
+			_police.prepare()
+		NightTurn.Stage.POLICE:
+			_police.start()
+		NightTurn.Stage.CALL:
+			_police.call_out()
+
+
+## Grandpa's crate, the pistol that comes out of it and the policeman who comes later.
+func _build_crate_and_gun() -> void:
+	_crate = NightCrate.new()
+	_crate.name = "NightCrate"
+	_world.add_child(_crate)
+	if _crate.setup(_room):
+		_crate.opened.connect(_night.crate_opened)
+	else:
+		_crate.queue_free()
+		_crate = null
+	_gun = NightGun.new()
+	_gun.name = "NightGun"
+	_world.add_child(_gun)
+	_gun.setup(_player, _yard)
+	_police = NightPolice.new()
+	_police.name = "NightPolice"
+	_world.add_child(_police)
+	_police.setup(_room, _world, _yard)
+	_police.finished.connect(_night.police_done)
+	_police.said.connect(_on_outside_line)
+	_ammo = _make_label(20)
+	_ammo.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	_ammo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_ammo.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_ammo.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_ammo.offset_right = -28.0
+	_ammo.offset_bottom = -24.0
+	_ammo.visible = false
+	add_child(_ammo)
+
+
+func night_gun() -> NightGun:
+	return _gun
+
+
+## The player takes a pistol out of the open crate; what was in the hand is put down first.
+func take_gun() -> bool:
+	if _crate == null or not _crate.gun_there or _gun.has_gun:
+		return false
+	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
+		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
+	_gun.take(_crate.take_gun())
+	_night.gun_taken()
+	return true
+
+
+## The door is unlocked again, when the call comes from outside. False when it is not the moment.
+func unlock_door() -> bool:
+	if _night == null or not _night.unlock_door():
+		return false
+	_play_door(&"lock")
+	return true
+
+
+## The left button with nothing else to do under the crosshair pulls the trigger.
+func primary_click() -> void:
+	if not _act(_player, VERB_PRIMARY) and _gun != null and _gun.has_gun:
+		_gun.fire()
+
+
+## Somebody outside the house speaks (the policeman).
+func _on_outside_line(speaker: String, text: String) -> void:
+	_evening_line = {"name": speaker, "color": OUTSIDE_LINE_COLOR, "text": text, "left": NIGHT_LINE_SEC}
+
+
+## The crate is pried while the key is held on it, the gun follows what the hands do.
+func _tick_crate_and_gun(delta: float) -> void:
+	if _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
+		var held_down: bool = _test_hold or (_autotest_dir.is_empty() and Input.is_physical_key_pressed(KEY_E))
+		if held_down and bool(_options(_player).get(VERB_INTERACT, {}).get("hold", false)):
+			_crate.pry(delta)
+		else:
+			_crate.relax(delta)
+	if _gun != null:
+		_gun.set_busy(_phone.is_up() or _menu.visible or _player.is_focused() or _station != null
+				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
+		_ammo.visible = _gun.has_gun and not _menu.visible
+		_ammo.text = _gun.ammo_text()
+
+
+## Locks the front door (the night's "Zamkni dveře"). False when it is not the moment.
+func lock_door() -> bool:
+	if _night == null or not _night.lock_door():
+		return false
+	_play_door(&"lock")
+	return true
+
+
+## The boards of a window ("front_window" or "window"), null when the room has no such window.
+func night_boards(key: String) -> NightBoards:
+	return _boards.get(key)
+
+
+## A window starts being boarded up: its curtains go right aside and stop answering, the boarding answers instead.
+func _begin_boarding(key: String) -> void:
+	var boards: NightBoards = _boards.get(key)
+	if boards == null:
+		return
+	if key == "front_window" and _state.front_curtains_closed:
+		_state.request_toggle_front_curtains(LOCAL_PARTICIPANT)
+	elif key == "window" and _state.curtains_closed:
+		_state.request_toggle_curtains(LOCAL_PARTICIPANT)
+	_room.set_curtains_tucked(key, 1.0)
+	_set_night_zone("curtains:" + key, false)
+	_set_night_zone("board:" + key, true)
+	boards.begin()
+
+
+func _set_night_zone(zone_key: String, on: bool) -> void:
+	var zone: InteractZone = _night_zones.get(zone_key)
+	if zone != null:
+		zone.collision_layer = ClubhouseRoom.PHYSICS_INTERACT if on else 0
+
+
+## The click on a window being boarded up, from where the player looks.
+func _board_click(key: String) -> void:
+	var boards: NightBoards = _boards.get(key)
+	var camera: Camera3D = _player.active_camera()
+	if boards != null and camera != null:
+		boards.act(camera.global_position, -camera.global_basis.z)
+
+
+## A board went up on a window: one less leans by the stove (taken from the top of the pile).
+func _on_board_placed(_index: int) -> void:
+	var lean: Node3D = _room.fixture("board_%d" % (LEANING_BOARDS - 1 - _boards_taken))
+	_boards_taken += 1
+	if lean != null:
+		lean.visible = false
+		if lean is StaticBody3D:
+			(lean as StaticBody3D).collision_layer = 0
+
+
+func _on_board_blow(_home: bool) -> void:
+	_yard.answer_blow()
+
+
+func _on_window_boarded(key: String) -> void:
+	_set_night_zone("board:" + key, false)
+	_night.window_boarded(key == "front_window")
+
+
+func _on_figures_sent() -> void:
+	_yard.send_figures()
+
+
+func _on_night_line(friend: int, text: String) -> void:
+	if not _friend_order.is_empty():
+		_say_evening_line(_friend_order[friend % _friend_order.size()], text, NIGHT_LINE_SEC)
+
+
+## The mains went off or came back: the machines on sockets follow (the lights follow in `RoomControls`).
+func _on_power_changed(_on: bool) -> void:
+	if _arcade != null:
+		_arcade.set_powered(_state.socket_live("arcade"))
+	if _pc != null and not _state.power:
+		_pc.set_power(false)
+
+
+## --turn-test: the turn played from code, with pictures.
+func _run_turn_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(1.0)
+	await _shot("t01_before", true)
+	if not start_turn() or start_turn():
+		problems.append("the turn did not start exactly once")
+	# Nobody reads the message: the light dies by itself.
+	var waited: float = 0.0
+	var longest: float = 0.0
+	var dark_frame: float = 0.0
+	while _night.stage == NightTurn.Stage.MESSAGE and waited < NightTurn.UNREAD_SEC + 12.0:
+		var began: int = Time.get_ticks_usec()
+		await get_tree().process_frame
+		var frame: float = float(Time.get_ticks_usec() - began) / 1000000.0
+		waited += frame
+		if _night.stage == NightTurn.Stage.MESSAGE:
+			longest = maxf(longest, frame)
+		else:
+			dark_frame = frame
+	if not _mum_posted:
+		problems.append("Mum's message did not come")
+	if _night.stage != NightTurn.Stage.DARK or _state.power:
+		problems.append("the light did not die (stage %d, power %s)" % [_night.stage, _state.power])
+	for light_id: String in ["pendant", "fairy", "floor_lamp", "neon", "arcade"]:
+		if _state.light_on(light_id):
+			problems.append("the light '%s' is still on" % light_id)
+	if not _yard.is_dark() or _yard.arena == null or _yard.figures.size() != NightYard.WALKERS.size() + 1:
+		problems.append("the yard is not ready (%d figures)" % _yard.figures.size())
+	await _seconds(1.5)
+	await _shot("t02_dark", true)
+	if _objective.text != NightTurn.OBJECTIVE_WINDOW:
+		problems.append("the objective in the dark is '%s'" % _objective.text)
+	set_torch(true)
+	await _shot("t03_torch", true)
+	if not torch_on():
+		problems.append("the torch did not come on")
+	set_torch(false)
+	# To the front window.
+	var window: Dictionary = _room.data["front_window"]
+	var centre: Vector3 = ClubhouseRoom._vec(window["center"])
+	if looking_out_front():
+		problems.append("the player looks out of the window from the door")
+	_move_player(Vector3(centre.x - 0.35, 0.0, centre.z - 0.75), Vector3.BACK)
+	await _physics_frames(3)
+	_player.look_at_point(NightYard.FUSE_BOX)
+	await _frames(3)
+	if not looking_out_front():
+		problems.append("standing at the window is not a look out")
+	await _seconds(0.6)
+	await _shot("t04_fuse_box", true)
+	waited = 0.0
+	while _night.stage == NightTurn.Stage.DARK and waited < 3.0:
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	if _night.stage != NightTurn.Stage.SEEN or not _night.figures_out:
+		problems.append("the look did not send the figures (stage %d)" % _night.stage)
+	await _seconds(5.0)
+	_player.look_at_point(Vector3(-2.0, 1.0, 9.0))
+	await _shot("t05_figures_coming", true)
+	waited = 0.0
+	while _night.stage != NightTurn.Stage.BANGING and waited < NightTurn.WALK_MOST_SEC + 4.0:
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	if _night.stage != NightTurn.Stage.BANGING or not _yard.banging:
+		problems.append("the banging did not start (stage %d)" % _night.stage)
+	if not _yard.at_door():
+		problems.append("no figure reached the door (the banging came by the clock)")
+	_player.look_at_point(Vector3(-1.6, 1.2, 5.2))
+	await _seconds(1.0)
+	await _shot("t06_at_the_door", true)
+	if _objective.text != NightTurn.OBJECTIVE_DOOR:
+		problems.append("the objective at the banging is '%s'" % _objective.text)
+	# K3. The door: locked with E.
+	var door: Dictionary = _room.data["door"]
+	var door_in: Vector3 = ClubhouseRoom._vec(door["inward"])
+	await _stand_and_look(ClubhouseRoom._vec(door["center"]) + Vector3.UP * 1.05, door_in, 1.2)
+	await _frames(3)
+	var lock_offer: String = _prompt_text(_options(_player))
+	if lock_offer != "[E] Zamknout":
+		problems.append("the door offers '%s'" % lock_offer)
+	_act(_player, VERB_INTERACT)
+	if _night.stage != NightTurn.Stage.BOARD_FRONT or not _night.door_locked() or lock_door():
+		problems.append("the door did not lock exactly once (stage %d)" % _night.stage)
+	await _frames(2)
+	if _objective.text != NightTurn.OBJECTIVE_BOARD:
+		problems.append("the objective after the lock is '%s'" % _objective.text)
+	set_torch(true)
+	await _board_window_test("front_window", "t07", problems)
+	if _night.stage != NightTurn.Stage.BREAK:
+		problems.append("the front window's last nail did not end its boarding (stage %d)" % _night.stage)
+	waited = 0.0
+	while _night.stage == NightTurn.Stage.BREAK and waited < NightTurn.BREAK_AFTER_SEC + 2.0:
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	if _night.stage != NightTurn.Stage.BOARD_EAST or _yard.window_figure == null:
+		problems.append("the east window did not break in (stage %d)" % _night.stage)
+	if _objective.text != NightTurn.OBJECTIVE_BOARD_EAST and _night.stage == NightTurn.Stage.BOARD_EAST:
+		await _frames(2)
+		if _objective.text != NightTurn.OBJECTIVE_BOARD_EAST:
+			problems.append("the objective at the broken window is '%s'" % _objective.text)
+	var east: NightBoards = _boards.get("window")
+	if east != null:
+		var glass: Node3D = _room.get_node_or_null("Glass_window") as Node3D
+		if glass != null and glass.visible:
+			problems.append("the east window's glass is still there")
+		_move_player(east.centre() * Vector3(1.0, 0.0, 1.0) + east.inward() * 1.9 + Vector3(0.0, 0.0, 0.5), -east.inward())
+		await _physics_frames(3)
+		_player.look_at_point(east.centre())
+		await _seconds(1.2)
+		await _shot("t08_east_broken", true)
+	await _board_window_test("window", "t09", problems)
+	if _night.stage != NightTurn.Stage.SEALED:
+		problems.append("both windows boarded did not seal the house (stage %d)" % _night.stage)
+	var leaning: int = 0
+	for index: int in range(LEANING_BOARDS):
+		var lean: Node3D = _room.fixture("board_%d" % index)
+		if lean != null and lean.visible:
+			leaning += 1
+	if leaning != 0:
+		problems.append("%d boards still lean by the stove" % leaning)
+	var at: PackedStringArray = PackedStringArray()
+	for figure: ZombieActor in _yard.figures:
+		at.append("(%.1f, %.1f)" % [figure.global_position.x, figure.global_position.z])
+	print("TURN_REPORT longest frame before the dark %.0f ms, the frame the light dies %.0f ms (the arena %d ms: %s), walk %.1f s, figures at %s" % [
+			longest * 1000.0, dark_frame * 1000.0, _yard.dark_msec, _yard.dark_parts, waited, ", ".join(at)])
+	print("TURN_OK" if problems.is_empty() else "TURN_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Test helper: boards up one window by looking and clicking, as a player would. Pictures `<shot>_loose` and
+## `<shot>_boarded`.
+func _board_window_test(key: String, shot: String, problems: PackedStringArray) -> void:
+	var boards: NightBoards = _boards.get(key)
+	if boards == null:
+		problems.append("no boards for %s" % key)
+		return
+	if not boards.active:
+		problems.append("the boarding of %s did not start" % key)
+		return
+	_move_player(boards.centre() * Vector3(1.0, 0.0, 1.0) + boards.inward() * 1.15, -boards.inward())
+	await _physics_frames(3)
+	var clicks: int = 0
+	var guard: int = 0
+	var shown: bool = false
+	while not boards.is_done() and guard < 200:
+		guard += 1
+		_player.look_at_point(boards.next_point())
+		await _frames(2)
+		if clicks == 0:
+			var first: String = _prompt_text(_options(_player))
+			if first != "[LTM] %s" % NightBoards.TEXT_PLACE:
+				problems.append("%s: the bare window offers '%s'" % [key, first])
+			await _shot(shot + "_ghost", true)
+		if boards.has_loose_board() and not shown:
+			shown = true
+			# Looking past the nails does nothing.
+			_player.look_at_point(boards.centre())
+			await _frames(2)
+			var aside: String = _prompt_text(_options(_player))
+			if aside != NightBoards.INFO_AIM or _act(_player, VERB_PRIMARY):
+				problems.append("%s: beside the nails the board offers '%s'" % [key, aside])
+			await _shot(shot + "_loose", true)
+			_player.look_at_point(boards.next_point())
+			await _frames(2)
+			var nail: String = _prompt_text(_options(_player))
+			if nail != "[LTM] %s" % NightBoards.TEXT_NAIL:
+				problems.append("%s: a nail offers '%s'" % [key, nail])
+		boards.hold_swing = clicks == 1
+		if _act(_player, VERB_PRIMARY):
+			clicks += 1
+			await _seconds(0.12)
+			if clicks == 2:
+				await _shot(shot + "_hammer", true)
+				boards.hold_swing = false
+		await _seconds(0.2)
+	await _seconds(0.3)
+	_player.look_at_point(boards.centre())
+	await _frames(3)
+	await _shot(shot + "_boarded", true)
+	var want_clicks: int = boards.slots * (1 + 2 * NightBoards.BLOWS_PER_NAIL)
+	if not boards.is_done() or boards.boards_up != boards.slots or clicks != want_clicks:
+		problems.append("%s: %d boards of %d up after %d clicks (expected %d)" % [key, boards.boards_up, boards.slots, clicks, want_clicks])
+	for sound: StringName in [&"place", &"blow_1", &"home"]:
+		if int(boards.sounds_played.get(sound, 0)) == 0:
+			problems.append("%s: the boarding did not play %s" % [key, sound])
+
+
+## A picture from a camera put anywhere in the world (tests only).
+func _free_shot(shot_name: String, from: Vector3, to: Vector3) -> void:
+	var free_camera: Camera3D = Camera3D.new()
+	_world.add_child(free_camera)
+	free_camera.far = 150.0
+	free_camera.fov = 50.0
+	free_camera.look_at_from_position(from, to, Vector3.UP)
+	free_camera.current = true
+	await _frames(3)
+	await _shot(shot_name)
+	free_camera.current = false
+	free_camera.queue_free()
+	await _frames(2)
+
+
+## --police-test: the crate, the pistol and the policeman played from code, with pictures (plan_konec_vecera, K4
+## and K5). The lock and the boards have their own test (--turn-test) and are skipped here.
+func _run_police_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(1.0)
+	start_turn()
+	_night._set_stage(NightTurn.Stage.DARK)
+	await _seconds(0.5)
+	set_torch(true)
+	_night._send_figures()
+	_night._set_stage(NightTurn.Stage.SEEN)
+	if not await _wait_for(func() -> bool: return _night.stage == NightTurn.Stage.BANGING, NightTurn.WALK_MOST_SEC + 6.0):
+		problems.append("the banging did not start")
+	_night._set_stage(NightTurn.Stage.SEALED)
+	if not await _wait_for(func() -> bool: return _night.stage == NightTurn.Stage.CRATE, NightTurn.SEALED_QUIET_SEC + 3.0):
+		problems.append("the crate's turn did not come")
+	await _frames(2)
+	if _objective.text != NightTurn.OBJECTIVE_CRATE:
+		problems.append("the objective at the crate is '%s'" % _objective.text)
+	if _crate == null:
+		problems.append("the room has no crate")
+		print("POLICE_FAIL " + "; ".join(problems))
+		get_tree().quit(1)
+		return
+	# K4. The crate wants the crowbar.
+	var crate: Dictionary = _room.fixture_box("crate")
+	var middle: Vector3 = (crate["transform"] as Transform3D).origin
+	var crate_size: Vector3 = crate["size"]
+	var to_room: Vector3 = Vector3.BACK
+	var front: Vector3 = middle + Vector3(0.0, -0.06, crate_size.z * 0.5)
+	await _stand_and_look(front, to_room, 1.3)
+	await _frames(3)
+	var bare: String = _prompt_text(_options(_player))
+	if bare != NightCrate.INFO_CROWBAR:
+		problems.append("the crate without the crowbar says '%s'" % bare)
+	var crowbar: PropBody = _props.get("crowbar")
+	if crowbar != null:
+		await _stand_and_look(crowbar.to_global(Vector3(-0.1, 0.0, 0.057)), to_room, 0.95)
+		await _frames(3)
+		_act(_player, VERB_PRIMARY)
+		await _seconds(0.6)
+	if _state.held_prop(LOCAL_PARTICIPANT).is_empty():
+		problems.append("the crowbar did not come to the hand")
+	await _stand_and_look(front, to_room, 1.3)
+	await _frames(3)
+	var offer: String = _prompt_text(_options(_player))
+	if not offer.contains("[E] %s" % NightCrate.TEXT_PRY):
+		problems.append("the crate with the crowbar offers '%s'" % offer)
+	_test_hold = true
+	await _seconds(NightCrate.PRY_SEC * 0.5)
+	await _shot("p01_prying", true)
+	if _crate.progress <= 0.2 or _crate.lid_deg() <= 1.0:
+		problems.append("the lid does not move while it is pried (%.2f, %.1f deg)" % [_crate.progress, _crate.lid_deg()])
+	if not await _wait_for(func() -> bool: return _crate.is_open, NightCrate.PRY_SEC + 2.0):
+		problems.append("the crate did not open")
+	_test_hold = false
+	await _seconds(NightCrate.OPEN_SEC + 0.4)
+	if _crate.lid_deg() < NightCrate.OPEN_DEG - 3.0 or _night.stage != NightTurn.Stage.GUNS:
+		problems.append("the lid stands at %.1f deg, stage %d" % [_crate.lid_deg(), _night.stage])
+	var lid_node: Node3D = _room.fixture("crate_lid")
+	if lid_node != null and lid_node.to_global(Vector3.ZERO).y > lid_node.global_transform.translated_local(Vector3(0.0, 0.0, 0.3)).origin.y \
+			and lid_node.to_global(Vector3.ZERO).y > lid_node.global_transform.translated_local(Vector3(0.0, 0.0, -0.3)).origin.y:
+		problems.append("the lid swung down, not up")
+	_move_player(middle * Vector3(1.0, 0.0, 1.0) + to_room * 0.72, -to_room)
+	await _physics_frames(3)
+	_player.look_at_point(_crate.gun_point())
+	await _frames(4)
+	await _shot("p02_open", true)
+	var take: String = _prompt_text(_options(_player))
+	if not take.contains("[E] %s" % NightCrate.TEXT_TAKE):
+		problems.append("the open crate offers '%s'" % take)
+	_act(_player, VERB_INTERACT)
+	await _seconds(NightGun.TAKE_SECONDS + 0.5)
+	if not _gun.has_gun or _night.stage != NightTurn.Stage.ARMED or not _state.held_prop(LOCAL_PARTICIPANT).is_empty() or _crate.gun_there:
+		problems.append("the pistol did not come to the hand (stage %d)" % _night.stage)
+	# The gun in the evening's controls: a shot into the wall, a reload.
+	_move_player(Vector3(0.6, 0.0, 0.9), Vector3.RIGHT)
+	await _physics_frames(3)
+	_player.look_at_point(Vector3(3.4, 1.5, 0.9))
+	await _seconds(0.5)
+	await _shot("p03_gun", true)
+	var full: int = _gun.rounds
+	primary_click()
+	await _frames(2)
+	if _gun.rounds != full - 1 or _gun.last_hit != "world":
+		problems.append("the shot: %d rounds of %d, it hit '%s'" % [_gun.rounds, full, _gun.last_hit])
+	if _ammo.text != _gun.ammo_text() or not _ammo.visible:
+		problems.append("the rounds are not shown ('%s')" % _ammo.text)
+	await _seconds(0.4)
+	var spare: int = _gun.spare
+	if not _gun.reload() or _gun.rounds != full or _gun.spare != spare - 1:
+		problems.append("the reload: %d rounds, %d spare" % [_gun.rounds, _gun.spare])
+	# K5. The policeman, watched from the front window.
+	var window: Dictionary = _room.data["front_window"]
+	var centre: Vector3 = ClubhouseRoom._vec(window["center"])
+	var inward: Vector3 = ClubhouseRoom._vec(window["normal"])
+	_move_player(centre * Vector3(1.0, 0.0, 1.0) + inward * 0.75, -inward)
+	await _physics_frames(3)
+	if not await _wait_for(func() -> bool: return _night.stage == NightTurn.Stage.POLICE, NightTurn.ARMED_QUIET_SEC + 4.0):
+		problems.append("the police did not come")
+	var stop: Vector3 = _police.car_stop() + Vector3.UP * 1.0
+	_player.look_at_point(stop)
+	await _seconds(NightPolice.DRIVE_SEC * 0.62)
+	await _shot("p04_coming", true)
+	if not await _wait_for(func() -> bool: return _police.phase >= NightPolice.Phase.SHOOT, NightPolice.DRIVE_SEC + 8.0):
+		problems.append("the policeman did not start shooting")
+	_player.look_at_point(stop)
+	await _shot("p05_out", true)
+	var him: Vector3 = _police.policeman.global_position
+	var ahead: Vector3 = -_police.policeman.global_basis.z
+	await _free_shot("p05_policeman_front", him + ahead * 2.6 + Vector3(0.9, 1.5, 0.0), him + Vector3.UP * 1.05)
+	await _free_shot("p05_policeman_back", him - ahead * 2.4 + Vector3(-1.2, 1.7, 0.0), him + Vector3.UP * 1.05)
+	await _free_shot("p05_yard", Vector3(-9.5, 5.5, 20.5), Vector3(-3.0, 0.8, 10.5))
+	await _wait_for(func() -> bool: return _police.shots_fired >= 3, 20.0)
+	await _shot("p06_shooting", true)
+	await _wait_for(func() -> bool: return _police.kills >= 4, 25.0)
+	await _free_shot("p06_yard_wave", Vector3(-9.5, 5.5, 20.5), Vector3(-3.0, 0.8, 12.5))
+	if not await _wait_for(func() -> bool: return _police.phase >= NightPolice.Phase.RADIO, NightPolice.SHOOT_MOST_SEC + 4.0):
+		problems.append("the shooting did not end")
+	var standing: int = _yard.living_figures().size()
+	if standing > 1:
+		problems.append("%d of the dead still stand after the shooting" % standing)
+	await _shot("p07_shot_down", true)
+	if not await _wait_for(func() -> bool: return _police.phase >= NightPolice.Phase.DOWN, 30.0):
+		problems.append("nobody ran the policeman down")
+	await _seconds(0.5)
+	await _free_shot("p08_grabbed", Vector3(-9.5, 4.0, 19.5), _police.policeman.global_position + Vector3.UP * 0.9)
+	await _seconds(NightPolice.FALL_AT + NightPolice.FALL_SEC)
+	await _shot("p08_down", true)
+	if not _police.policeman_down() or not _police.grabbed:
+		problems.append("the policeman did not fall under them (grabbed %s)" % str(_police.grabbed))
+	if not await _wait_for(func() -> bool: return _night.stage == NightTurn.Stage.CALL, 20.0):
+		problems.append("the call did not come (stage %d)" % _night.stage)
+	await _frames(3)
+	await _shot("p09_call", true)
+	if _objective.text != NightTurn.OBJECTIVE_OUT:
+		problems.append("the objective at the call is '%s'" % _objective.text)
+	if String(_evening_line.get("text", "")) != NightPolice.LINE_HELP:
+		problems.append("the call is not shown ('%s')" % String(_evening_line.get("text", "")))
+	if _police.shots_fired < 10 or _police.kills < 6:
+		problems.append("the policeman fired %d rounds and killed %d" % [_police.shots_fired, _police.kills])
+	for sound: StringName in [&"siren", &"engine", &"car_door", &"shot", &"radio_chatter", &"man_scream", &"man_groan"]:
+		if int(_police.sounds_played.get(sound, 0)) == 0:
+			problems.append("the police did not play %s" % sound)
+	# The policeman close up, for the eye (the camera goes out to him).
+	if _police.policeman != null:
+		var free_camera: Camera3D = Camera3D.new()
+		_world.add_child(free_camera)
+		free_camera.far = 120.0
+		free_camera.fov = 50.0
+		var car: Vector3 = _police.car_stop()
+		free_camera.look_at_from_position(car + Vector3(4.2, 1.9, -4.6), car + Vector3(-0.6, 0.6, -0.6), Vector3.UP)
+		free_camera.current = true
+		await _frames(4)
+		await _shot("p10_car_close")
+		free_camera.current = false
+		free_camera.queue_free()
+		await _frames(2)
+	# The door is unlocked again.
+	var door: Dictionary = _room.data["door"]
+	await _stand_and_look(ClubhouseRoom._vec(door["center"]) + Vector3.UP * 1.05, ClubhouseRoom._vec(door["inward"]), 1.2)
+	await _frames(3)
+	var unlock: String = _prompt_text(_options(_player))
+	if unlock != "[E] Odemknout":
+		problems.append("the door offers '%s'" % unlock)
+	_act(_player, VERB_INTERACT)
+	if _night.stage != NightTurn.Stage.OPEN or unlock_door():
+		problems.append("the door did not unlock exactly once (stage %d)" % _night.stage)
+	print("POLICE_REPORT shots %d, kills %d, sounds %s" % [_police.shots_fired, _police.kills, str(_police.sounds_played)])
+	if problems.is_empty():
+		print("POLICE_OK")
+	else:
+		print("POLICE_FAIL " + "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## --night-props-test: what the end of the evening needs stands in the room; with pictures.
+func _run_night_props_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(1.0)
+	press_wall_switch(true)
+	await _seconds(1.0)
+	var to_room: Vector3 = Vector3.BACK
+	# 1. Grandpa's crate: it stands, it is solid and it says what it is.
+	var crate: Dictionary = _room.fixture_box("crate")
+	if crate.is_empty() or _room.fixture("crate") == null or _room.fixture("crate_lid") == null:
+		problems.append("the crate or its lid is missing")
+	else:
+		var middle: Vector3 = (crate["transform"] as Transform3D).origin
+		var crate_size: Vector3 = crate["size"]
+		await _stand_and_look(middle + Vector3(0.0, -0.06, crate_size.z * 0.5), to_room, 1.3)
+		await _frames(3)
+		var said: String = _prompt_text(_options(_player))
+		if said != CRATE_NOTE:
+			problems.append("the crate says '%s'" % said)
+		await _shot("k01_crate", true)
+		# Walking into it stops at its front.
+		var hit: Dictionary = _room.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(
+				middle + to_room * 1.5, middle, ClubhouseRoom.PHYSICS_WORLD))
+		if hit.is_empty() or absf((hit["position"] as Vector3).z - (middle.z + crate_size.z * 0.5)) > 0.01:
+			problems.append("the crate's front is not solid where it stands")
+	# 2. The crowbar lies on the lid and can be taken.
+	var crowbar: PropBody = _props.get("crowbar")
+	if crowbar == null:
+		problems.append("the crowbar is missing")
+	else:
+		var lid_top: float = (crate["transform"] as Transform3D).origin.y + (crate["size"] as Vector3).y * 0.5 if not crate.is_empty() else 0.0
+		var lift: float = crowbar.global_position.y - lid_top
+		if lift < 0.0 or lift > 0.03 or absf(crowbar.global_basis.y.y) < 0.99:
+			problems.append("the crowbar does not lie on the lid (%.3f m above it, up %.2f)" % [lift, crowbar.global_basis.y.y])
+		# The middle of its bounds lies between the bar and the hook: aim at the bar itself.
+		await _stand_and_look(crowbar.to_global(Vector3(-0.1, 0.0, 0.057)), to_room, 0.95)
+		await _frames(3)
+		var take: String = String(_options(_player).get(VERB_PRIMARY, {}).get("text", ""))
+		if take != "Vzít páčidlo":
+			problems.append("the crowbar offers '%s'" % take)
+		await _shot("k02_crowbar", true)
+	# 3. The boards lean by the stove.
+	var boards: Dictionary = _room.fixture_box("board_0")
+	if boards.is_empty() or _room.fixture("board_%d" % (LEANING_BOARDS - 1)) == null:
+		problems.append("the boards are missing")
+	else:
+		var at: Vector3 = (boards["transform"] as Transform3D).origin
+		await _stand_and_look(at + Vector3(0.0, 0.35, 0.0), Vector3(-1.0, 0.0, -0.55), 2.3)
+		await _shot("k03_boards")
+	# 4. The hammer and the nails lie in the chest's top drawer.
+	var offered: String = await _aim_control(InteractZone.KIND_DRAWER, "0", 1.0, problems)
+	if not offered.begins_with("Otevřít"):
+		problems.append("the top drawer offers '%s'" % offered)
+	_act(_player, VERB_INTERACT)
+	await _seconds(0.8)
+	var drawer: Vector3 = _room.devices.part_transform("drawer_0").origin
+	_player.look_at_point(drawer + Vector3(0.0, 0.03, -0.25))
+	await _frames(3)
+	await _shot("k04_top_drawer")
+	print("NIGHT_PROPS_OK" if problems.is_empty() else "NIGHT_PROPS_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
 
 
 ## The floor point just inside the door, where a friend comes in.
@@ -800,6 +1653,8 @@ func _tick_evening(delta: float) -> void:
 	var text: String = ""
 	if _evening != null and not _objectives_over and not _menu.visible and not _phone.is_up():
 		text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
+	if _night != null and _night.is_running() and not _menu.visible and not _phone.is_up():
+		text = _night.objective()
 	_objective.visible = not text.is_empty()
 	_objective.text = text
 
@@ -984,6 +1839,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_act(_player, VERB_FOCUS)
 		elif key == KEY_TAB:
 			_phone_up()
+		elif key == KEY_L and _night != null and _night.is_dark():
+			set_torch(not torch_on())
 		elif _player.is_focused() and REACTION_KEYS.has(int(key)):
 			_react(REACTION_KEYS[int(key)])
 		elif _player.is_focused():
@@ -994,6 +1851,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_player.jump()
 		elif key == KEY_V:
 			_player.set_first_person(not _player.is_first_person())
+		elif key == KEY_R and _gun != null:
+			_gun.reload()
 		return
 	if _menu.visible:
 		return
@@ -1022,7 +1881,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var button: MouseButton = (event as InputEventMouseButton).button_index
 		if button == MOUSE_BUTTON_LEFT:
-			_act(_player, VERB_PRIMARY)
+			primary_click()
 		elif button == MOUSE_BUTTON_RIGHT:
 			_act(_player, VERB_SECONDARY)
 
@@ -1099,6 +1958,8 @@ func _process(delta: float) -> void:
 		_talk.set_warmth(_state.stove_heat())
 		_talk.tick(delta)
 	_tick_evening(delta)
+	_tick_night(delta)
+	_tick_crate_and_gun(delta)
 	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
 	if _phone.is_aiming():
@@ -1305,6 +2166,7 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 			local = index
 	var testing: bool = not _autotest_dir.is_empty()
 	_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
+	_card_rules.happened.connect(_on_match_event)
 	_card_table.open(_card_rules, seats, local)
 	_start_table_talk(seats, testing)
 
@@ -1424,6 +2286,14 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 	if not held.is_empty():
 		out[VERB_PRIMARY] = {"text": "Hodit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_THROW)}
 		out[VERB_SECONDARY] = {"text": "Položit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)}
+		if player == _player and zone != null and zone.kind == InteractZone.KIND_CRATE and _crate != null and _night != null:
+			if _night.stage == NightTurn.Stage.CRATE and _state.prop_kind(held) == "crowbar":
+				# Held, not pressed: the prying goes on in `_tick_crate_and_gun` while the key is down.
+				out[VERB_INTERACT] = {"text": NightCrate.TEXT_PRY, "hold": true, "run": func() -> void: pass}
+			elif _night.stage == NightTurn.Stage.CRATE:
+				out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
+			elif _crate.gun_there:
+				out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_LOG:
 			if _state.can_add_log(who):
 				if player == _player and _stove_station != null:
@@ -1435,7 +2305,7 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 		return out
 	if target is PropBody:
 		var prop: PropBody = target
-		if _state.can_pick_up(who, prop.prop_id):
+		if _state.can_pick_up(who, prop.prop_id) and not (player == _player and _gun != null and _gun.has_gun):
 			out[VERB_PRIMARY] = {"text": "Vzít %s" % prop.label(), "run": func() -> void: _state.request_pick_up(who, prop.prop_id)}
 	elif zone != null:
 		match zone.kind:
@@ -1470,6 +2340,33 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 						out[VERB_INTERACT] = {"text": ARCADE_PLAY, "run": func() -> void: _enter_station(_arcade)}
 					else:
 						out[VERB_INFO] = {"text": "Automat není zapojený"}
+			InteractZone.KIND_DOOR:
+				if player == _player and _night != null:
+					if _night.stage == NightTurn.Stage.BANGING:
+						out[VERB_INTERACT] = {"text": "Zamknout", "run": lock_door}
+					elif _night.stage == NightTurn.Stage.CALL:
+						out[VERB_INTERACT] = {"text": "Odemknout", "run": unlock_door}
+					elif _night.door_locked():
+						out[VERB_INFO] = {"text": "Zamčeno"}
+					elif _night.stage == NightTurn.Stage.OPEN:
+						out[VERB_INFO] = {"text": "Odemčeno"}
+			InteractZone.KIND_BOARDING:
+				var boards: NightBoards = _boards.get(zone.id)
+				var camera: Camera3D = player.active_camera()
+				if player == _player and boards != null and camera != null:
+					var board_key: String = zone.id
+					var offer: Dictionary = boards.offer(camera.global_position, -camera.global_basis.z)
+					if offer.has("text"):
+						out[VERB_PRIMARY] = {"text": offer["text"], "run": func() -> void: _board_click(board_key)}
+					elif offer.has("info"):
+						out[VERB_INFO] = {"text": offer["info"]}
+			InteractZone.KIND_CRATE:
+				if player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
+					out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
+				elif player == _player and _crate != null and _crate.gun_there:
+					out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
+				elif player == _player and (_crate == null or not _crate.is_open):
+					out[VERB_INFO] = {"text": CRATE_NOTE}
 			InteractZone.KIND_PC_TOWER:
 				if player == _player and _pc != null:
 					out[VERB_INTERACT] = {"text": "Vypnout počítač" if _pc.powered else "Zapnout počítač", "run": _pc.toggle_power}

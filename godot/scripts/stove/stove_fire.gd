@@ -362,6 +362,24 @@ func restore(saved: Dictionary) -> void:
 	changed.emit()
 
 
+## The stove as it stands well into an evening: two pieces burning at full height on a bed of coals.
+func make_burning() -> void:
+	stage = Stage.BURNING
+	paper_catch = 1.0
+	catch_progress = 1.0
+	coals = true
+	for slot: int in range(_pieces.size()):
+		var lies: bool = slot < 2
+		_pieces[slot]["present"] = lies
+		_pieces[slot]["lit"] = lies
+		_pieces[slot]["burnt"] = 0.15 if lies else 0.0
+		_pieces[slot]["catching"] = 0.0
+	_rise_from = 1.0
+	_burning_sec = RISE_SEC
+	_burnt_sec = COALS_BUILD_SEC
+	changed.emit()
+
+
 ## Test helper: the stove as it stands after a fire that went out long ago.
 func make_cold() -> void:
 	stage = Stage.COLD

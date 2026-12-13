@@ -230,10 +230,10 @@ func _build_menu() -> void:
 
 	_first_item = UiKit.menu_item("Nový večer", _play)
 	_menu.add_child(_first_item)
-	# Until the evening leads into the finale on its own (plan_flow_vecera, block 6), the finale has its own item.
+	# The evening at the moment it turns (plan_konec_vecera): the same game, started late. For testing the ending.
 	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
-		ZombieFinale.start_outside = false
-		App.go_to(App.FINALE_SCENE)))
+		EveningStart.mode = EveningStart.Mode.TURN
+		App.go_to(App.CLUBHOUSE_SCENE)))
 	_menu.add_child(UiKit.menu_item("Šatní skříň", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
 	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))

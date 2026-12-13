@@ -17,6 +17,9 @@ const KIND_SOCKET: StringName = &"socket"               # id: the socket's devic
 const KIND_DRAWER: StringName = &"drawer"               # id: "0" (top) .. "2" (bottom)
 const KIND_DUSTY_RECORD: StringName = &"dusty_record"
 const KIND_GRAMOPHONE: StringName = &"gramophone"
+const KIND_CRATE: StringName = &"crate"                 # grandpa's crate by the north wall
+const KIND_DOOR: StringName = &"door"                   # the front door from inside: locked when the night turns
+const KIND_BOARDING: StringName = &"boarding"           # id: "front_window" or "window"; live while that window is boarded up
 
 var kind: StringName = &""
 ## Which one of its kind (a seat id); empty when there is only one.

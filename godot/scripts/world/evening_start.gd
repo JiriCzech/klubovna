@@ -13,11 +13,14 @@ extends RefCounted
 ##   the neon are on, the floor lamp is not), and the player stands at `stand_at` looking at `look_at`, exactly where
 ##   the arrival's camera ended.
 ##
+## - `TURN`: the evening at the moment it turns (the menu's "Konec večera"): the lights on, the friends at the table,
+##   the stove burning, and Mum's message a few seconds away. The same game as any evening, only later.
+##
 ## Use: `EveningStart.mode = EveningStart.Mode.ARRIVED` (with `stand_at` and `look_at`), then change to the clubhouse
 ## scene. The scene reads the mode once with `take()`, which also puts it back to `DEFAULT`, so a later start never
 ## inherits it.
 
-enum Mode { DEFAULT, ARRIVAL, ARRIVED }
+enum Mode { DEFAULT, ARRIVAL, ARRIVED, TURN }
 
 ## Metres inside the door where the player stands at the start of `ARRIVAL`.
 const DOORWAY_DEPTH: float = 0.7

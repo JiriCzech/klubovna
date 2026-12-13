@@ -258,6 +258,8 @@ func report_broken(prop_id: String) -> bool:
 
 ## A switch flipped: the pendant lamp and the fairy lights (the wall switch), the floor lamp (its pull cord).
 signal switch_changed(switch_id: String, on: bool)
+## The mains went off or came back (`power`): every light and everything on a socket follows.
+signal power_changed(on: bool)
 ## A plug was pulled out of its socket or put back.
 signal plug_changed(socket_id: String, plugged: bool)
 signal drawer_changed(index: int, open: bool)
@@ -276,6 +278,9 @@ const DUSTY_DRAWER: int = 2
 
 var switches: Dictionary[String, bool] = {"pendant": true, "fairy": true, "floor_lamp": true}
 var plugs: Dictionary[String, bool] = {"gramophone": true, "floor_lamp": true, "neon": true, "arcade": true}
+## The house has mains power. Without it no light gives light and nothing on a socket runs, whatever the switches
+## and the plugs say (they can still be pressed and pulled).
+var power: bool = true
 var drawers: Array[bool] = [false, false, false]
 var dusty_record_found: bool = false
 ## The gramophone's state (its own rules: `TurntableState`); two records lie in its tray from the start.
@@ -306,6 +311,8 @@ func _on_stove_event(id: StringName) -> void:
 ## Whether a light gives light: "pendant", "fairy", "floor_lamp" (switched on and plugged in), "neon" (plugged in
 ## and the wall switch's `NEON_SWITCH` rocker on) and "arcade" (the arcade's screen and neon edge: plugged in).
 func light_on(light_id: String) -> bool:
+	if not power:
+		return false
 	match light_id:
 		"pendant", "fairy":
 			return switches[light_id]
@@ -341,8 +348,23 @@ func request_toggle_plug(_participant: int, socket_id: String) -> bool:
 		return false
 	plugs[socket_id] = not plugs[socket_id]
 	if socket_id == "gramophone":
-		turntable.set_powered(plugs[socket_id])
+		turntable.set_powered(plugs[socket_id] and power)
 	plug_changed.emit(socket_id, plugs[socket_id])
+	return true
+
+
+## Whether what hangs on a socket has current: plugged in and the mains on.
+func socket_live(socket_id: String) -> bool:
+	return power and bool(plugs.get(socket_id, false))
+
+
+## The mains go off or come back. Not a participant's act: the world does it (the fuse box by the gate).
+func set_power(on: bool) -> bool:
+	if on == power:
+		return false
+	power = on
+	turntable.set_powered(plugs["gramophone"] and power)
+	power_changed.emit(power)
 	return true
 
 

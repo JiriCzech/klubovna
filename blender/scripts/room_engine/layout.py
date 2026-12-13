@@ -426,6 +426,8 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
         "fill_lights": fill_lights,
         "lightmap": lightmap,
         "props": [{**{k: v for k, v in prop.items() if k != "matrix"}, "transform": matrix_to_godot(prop["matrix"])} for prop in loose["props"]],
+        "fixtures": [{**{k: v for k, v in fixture.items() if k != "matrix"}, "transform": matrix_to_godot(fixture["matrix"])}
+                     for fixture in loose.get("fixtures", [])],
         "curtains": {
             "closed_scale": (WINDOW["width"] * 0.5 + WINDOW["curtain_side"] + 0.02) / WINDOW["curtain_open"],
             "panels": [{"id": c["id"], "mesh": c["mesh"], "transform": matrix_to_godot(c["matrix"])} for c in loose["curtains"]],

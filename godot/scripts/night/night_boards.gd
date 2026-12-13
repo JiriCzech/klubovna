@@ -1,0 +1,480 @@
+class_name NightBoards
+extends Node3D
+## Boarding up one window by hand (plan_konec_vecera, step K3), in the ordinary first-person view: the crosshair
+## stays, nothing locks the camera, the player can turn round at any moment.
+##
+## The next board shows half-transparent where it will go. A click puts it there; it hangs loose and askew. Two nail
+## heads show on it; a click with the crosshair on a head is a hammer blow, `BLOWS_PER_NAIL` blows drive a nail home.
+## With both nails home the board holds and the next one shows. A loose board is pushed from outside now and then
+## (it rattles); nothing can come in.
+##
+## The game asks `offer()` what a click would do where the player looks and calls `act()` on the click.
+
+## A board went up (`index` counted from the sill).
+signal board_placed(index: int)
+## The hammer hit a nail; `home`: that blow drove it in.
+signal blow(home: bool)
+## Every board holds.
+signal finished
+
+const TEXT_PLACE: String = "Přilož prkno"
+const TEXT_NAIL: String = "Zatluč hřebík"
+const INFO_AIM: String = "Miř na hřebík"
+const BOARD_MESH: String = "Room_Prop_Board"
+const HAMMER_MESH: String = "Room_Prop_Hammer"
+## The board mesh as built: length, height, thickness.
+const BOARD_SIZE: Vector3 = Vector3(2.0, 0.15, 0.024)
+## How far a board reaches past the window's edge on each side, and where its nails sit from its ends.
+const BOARD_OVER: float = 0.085
+const NAIL_FROM_END: float = 0.035
+## The board's middle off the wall (the window's casing lies under it).
+const BOARD_OFF_WALL: float = 0.045
+const BLOWS_PER_NAIL: int = 2
+## A nail's head above the board: fresh, then after each blow.
+const NAIL_OUT: PackedFloat32Array = [0.036, 0.016, 0.0]
+## The crosshair counts as on a nail within this distance of its head.
+const AIM_RADIUS: float = 0.085
+## A loose board hangs this much askew and settles as its nails go in; a board that holds keeps a small tilt.
+const LOOSE_TILT_DEG: float = 5.5
+const HELD_TILT_DEG: float = 2.2
+const PLACE_SEC: float = 0.14
+## The hammer's swing: seconds to the blow, then back; no new blow before it is over.
+const SWING_SEC: float = 0.075
+const SWING_BACK_SEC: float = 0.16
+const SWING_DEG: float = 62.0
+const HAMMER_LENGTH: float = 0.262
+const HAMMER_FACE: float = 0.065
+## The board's kick after a blow (metres off the wall, fading) and after a push from outside.
+const KICK: float = 0.012
+const PUSH_KICK: float = 0.020
+const PUSH_GAP: Vector2 = Vector2(1.3, 2.6)
+const SOUNDS: Dictionary[StringName, AudioStream] = {
+	&"place": preload("res://assets/sounds/night/board_place.wav"),
+	&"blow_1": preload("res://assets/sounds/night/hammer_blow_1.wav"),
+	&"blow_2": preload("res://assets/sounds/night/hammer_blow_2.wav"),
+	&"home": preload("res://assets/sounds/night/nail_home.wav"),
+	&"rattle": preload("res://assets/sounds/night/board_rattle.wav"),
+	&"glass": preload("res://assets/sounds/night/glass_break.wav"),
+}
+
+## "window" (east) or "front_window": the window's key in room.json.
+var key: String = ""
+var slots: int = 4
+var active: bool = false
+var boards_up: int = 0
+var blows_total: int = 0
+var sounds_played: Dictionary[StringName, int] = {}
+## Test hook: the hammer stops at the blow, so a picture can show it.
+var hold_swing: bool = false
+
+var _room: ClubhouseRoom = null
+var _centre: Vector3 = Vector3.ZERO
+var _inward: Vector3 = Vector3.FORWARD
+var _right: Vector3 = Vector3.RIGHT
+var _width: float = 1.0
+var _height: float = 1.0
+var _bottom_clear: float = 0.0
+var _length: float = 1.0
+var _boards: Array[Node3D] = []              # one pivot per board put up
+var _tilts: PackedFloat32Array = []          # the tilt each board keeps when it holds (degrees)
+var _nails: Array[Node3D] = []               # the loose board's two nails
+var _nail_blows: PackedInt32Array = [0, 0]
+var _loose: int = -1                         # index of the board that hangs loose, -1 = none
+var _ghost: MeshInstance3D = null
+var _nail_glow: StandardMaterial3D = null
+var _hot_nail: int = -1                      # the nail the crosshair is on this frame
+var _hot_for: int = 0
+var _hammer: Node3D = null
+var _swing: float = -1.0                     # seconds into the swing, -1 = the hammer rests
+var _swing_nail: int = -1
+var _struck: bool = false
+var _kick: float = 0.0
+var _place_left: float = 0.0
+var _push_left: float = 2.0
+var _dust: CPUParticles3D = null
+var _shards: CPUParticles3D = null
+var _speaker: AudioStreamPlayer3D = null
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _clock: float = 0.0
+
+
+## `bottom_clear`: the boards start this high above the sill (something stands on it).
+func setup(room: ClubhouseRoom, window_key: String, board_count: int, bottom_clear: float = 0.0) -> void:
+	_bottom_clear = bottom_clear
+	_room = room
+	key = window_key
+	slots = board_count
+	var info: Dictionary = room.data.get(window_key, {})
+	_centre = ClubhouseRoom._vec(info["center"])
+	_inward = ClubhouseRoom._vec(info["normal"]).normalized()
+	_right = Vector3.UP.cross(_inward).normalized()
+	_width = float(info["width"])
+	_height = float(info["height"])
+	_length = _width + 2.0 * BOARD_OVER
+	_rng.seed = hash(window_key)
+	for index: int in range(slots):
+		_tilts.append(_rng.randf_range(-HELD_TILT_DEG, HELD_TILT_DEG))
+	_ghost = _board_visual()
+	if _ghost != null:
+		var see_through: StandardMaterial3D = StandardMaterial3D.new()
+		see_through.albedo_color = Color(1.0, 0.86, 0.60, 0.34)
+		see_through.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		see_through.emission_enabled = true
+		see_through.emission = Color(1.0, 0.80, 0.50)
+		see_through.emission_energy_multiplier = 0.22
+		see_through.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_ghost.material_override = see_through
+		_ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_ghost.visible = false
+		add_child(_ghost)
+	_nail_glow = StandardMaterial3D.new()
+	_nail_glow.albedo_color = Color(0.72, 0.74, 0.78)
+	_nail_glow.metallic = 0.2
+	_nail_glow.roughness = 0.45
+	_nail_glow.emission_enabled = true
+	_nail_glow.emission = Color(1.0, 0.92, 0.75)
+	_nail_glow.emission_energy_multiplier = 0.25
+	_hammer = Node3D.new()
+	_hammer.name = "Hammer"
+	var hammer_look: MeshInstance3D = room.make_prop_visual(HAMMER_MESH)
+	if hammer_look != null:
+		_hammer.add_child(hammer_look)
+	_hammer.visible = false
+	add_child(_hammer)
+	_dust = _burst("Dust", 10, 0.5, Vector2(0.25, 0.9), 0.012, Color(0.80, 0.70, 0.55))
+	_shards = _burst("Shards", 46, 0.9, Vector2(1.2, 3.6), 0.022, Color(0.80, 0.90, 1.0))
+	_speaker = AudioStreamPlayer3D.new()
+	_speaker.name = "Speaker"
+	_speaker.unit_size = 3.0
+	_speaker.max_distance = 20.0
+	_speaker.max_polyphony = 4
+	add_child(_speaker)
+	_speaker.global_position = _centre + _inward * 0.1
+
+
+## The window's middle on the wall and the direction into the room.
+func centre() -> Vector3:
+	return _centre
+
+
+func inward() -> Vector3:
+	return _inward
+
+
+## Boarding starts: the first board shows.
+func begin() -> void:
+	if active or is_done():
+		return
+	active = true
+	_push_left = _rng.randf_range(PUSH_GAP.x, PUSH_GAP.y)
+
+
+func is_done() -> bool:
+	return boards_up >= slots and _loose < 0
+
+
+## A board hangs loose (its nails are not home yet).
+func has_loose_board() -> bool:
+	return _loose >= 0
+
+
+## The pane breaks in: glass flies into the room, the window's glass is gone.
+func break_glass() -> void:
+	var glass: Node3D = _room.get_node_or_null("Glass_" + key) as Node3D
+	if glass != null:
+		glass.visible = false
+	_shards.global_position = _centre + _inward * 0.05
+	_shards.direction = _inward + Vector3.UP * 0.25
+	_shards.restart()
+	_shards.emitting = true
+	_play(&"glass")
+
+
+## What a click would do for a view from `origin` along `direction`: {"text": ...} for a doing, {"info": ...} for a
+## hint only, {} for nothing. Also remembers the nail under the crosshair, which lights up.
+func offer(origin: Vector3, direction: Vector3) -> Dictionary:
+	if not active:
+		return {}
+	var at: Variant = _on_plane(origin, direction)
+	if at == null:
+		return {}
+	var point: Vector3 = at
+	if _loose >= 0:
+		var nail: int = _nail_near(point)
+		if nail < 0:
+			return {"info": INFO_AIM}
+		_hot_nail = nail
+		_hot_for = 2
+		return {"text": TEXT_NAIL}
+	if boards_up < slots and _in_window(point):
+		return {"text": TEXT_PLACE}
+	return {}
+
+
+## The click: puts the next board up, or hits the nail under the crosshair. False when there was nothing to do.
+func act(origin: Vector3, direction: Vector3) -> bool:
+	var what: Dictionary = offer(origin, direction)
+	if not what.has("text") or _swing >= 0.0 or _place_left > 0.0:
+		return false
+	if _loose < 0:
+		_place_board()
+		return true
+	_swing = 0.0
+	_swing_nail = _hot_nail
+	_struck = false
+	_hammer.visible = true
+	return true
+
+
+## Where to look to do the next thing (the next board's place, or the next nail's head): for tests and hints.
+func next_point() -> Vector3:
+	if _loose >= 0:
+		for index: int in range(2):
+			if _nail_blows[index] < BLOWS_PER_NAIL:
+				return _nails[index].global_position
+	return _slot_centre(mini(boards_up, slots - 1)) + _inward * BOARD_OFF_WALL
+
+
+func _process(delta: float) -> void:
+	_clock += delta
+	if _ghost != null:
+		_ghost.visible = active and _loose < 0 and boards_up < slots and _place_left <= 0.0
+		if _ghost.visible:
+			_ghost.global_transform = _board_pose(boards_up, 0.0, 0.0)
+			(_ghost.material_override as StandardMaterial3D).albedo_color.a = 0.28 + 0.10 * sin(_clock * 3.4)
+	if _hot_for > 0:
+		_hot_for -= 1
+		if _hot_for == 0:
+			_hot_nail = -1
+	_nail_glow.emission_energy_multiplier = 0.22 + 0.10 * sin(_clock * 5.0)
+	for index: int in range(_nails.size()):
+		var head: MeshInstance3D = _nails[index].get_child(1) as MeshInstance3D
+		head.scale = Vector3.ONE * (1.5 if index == _hot_nail and _nail_blows[index] < BLOWS_PER_NAIL else 1.0)
+	_kick = move_toward(_kick, 0.0, delta * 0.12)
+	if _place_left > 0.0:
+		_place_left = maxf(_place_left - delta, 0.0)
+	if _loose >= 0:
+		_pose_loose()
+		_push_left -= delta
+		if _push_left <= 0.0 and _swing < 0.0:
+			_push_left = _rng.randf_range(PUSH_GAP.x, PUSH_GAP.y)
+			_kick = PUSH_KICK
+			_play(&"rattle")
+	if _swing >= 0.0:
+		_tick_swing(delta)
+
+
+func _tick_swing(delta: float) -> void:
+	_swing += delta
+	if hold_swing and _struck:
+		_swing = SWING_SEC
+	if not _struck and _swing >= SWING_SEC:
+		_struck = true
+		_strike(_swing_nail)
+	if _swing >= SWING_SEC + SWING_BACK_SEC:
+		_swing = -1.0
+		_hammer.visible = false
+		return
+	if _swing_nail < 0 or _swing_nail >= _nails.size():
+		return
+	# Cocked back off the wall, down onto the head, and back.
+	var back: float = 1.0 - _swing / SWING_SEC if _swing < SWING_SEC else smoothstep(0.0, 1.0, (_swing - SWING_SEC) / SWING_BACK_SEC) * 0.8
+	var head: Vector3 = _nails[_swing_nail].global_position
+	# The handle runs from the grip, low and to the side of the nail (away from the board's end), up to the head.
+	var side: float = -1.0 if _swing_nail == 0 else 1.0
+	var along: Vector3 = (_right * side * 0.62 + Vector3.UP * 0.78).normalized()
+	var grip: Vector3 = head + _inward * HAMMER_FACE - along * HAMMER_LENGTH
+	# The mesh: handle along +x, the striking face towards +z (Godot); the swing turns round the grip.
+	var rest: Basis = Basis(along, along.cross(_inward).normalized(), -_inward).orthonormalized()
+	var turned: Basis = Basis(rest.y, deg_to_rad(SWING_DEG) * back) * rest
+	_hammer.global_transform = Transform3D(turned, grip)
+
+
+func _strike(nail: int) -> void:
+	if _loose < 0 or nail < 0 or nail >= _nails.size() or _nail_blows[nail] >= BLOWS_PER_NAIL:
+		return
+	_nail_blows[nail] += 1
+	blows_total += 1
+	var home: bool = _nail_blows[nail] >= BLOWS_PER_NAIL
+	_kick = KICK
+	_set_nail(nail)
+	_dust.global_position = _nails[nail].global_position
+	_dust.direction = _inward + Vector3.DOWN * 0.3
+	_dust.restart()
+	_dust.emitting = true
+	_play(&"home" if home else (&"blow_1" if blows_total % 2 == 1 else &"blow_2"))
+	blow.emit(home)
+	if _nail_blows[0] >= BLOWS_PER_NAIL and _nail_blows[1] >= BLOWS_PER_NAIL:
+		_hold_board()
+
+
+func _place_board() -> void:
+	var index: int = boards_up
+	var pivot: Node3D = Node3D.new()
+	pivot.name = "Board_%d" % index
+	add_child(pivot)
+	var look: MeshInstance3D = _board_visual()
+	if look != null:
+		pivot.add_child(look)
+	_boards.append(pivot)
+	boards_up += 1
+	_loose = index
+	_nail_blows = PackedInt32Array([0, 0])
+	_nails.clear()
+	for side: int in range(2):
+		var nail: Node3D = _make_nail()
+		pivot.add_child(nail)
+		_nails.append(nail)
+		_set_nail(side)
+	_place_left = PLACE_SEC
+	_kick = KICK * 1.5
+	_pose_loose()
+	_play(&"place")
+	board_placed.emit(index)
+
+
+func _hold_board() -> void:
+	var index: int = _loose
+	_loose = -1
+	_boards[index].global_transform = _board_pose(index, _tilts[index], 0.0)
+	for nail: Node3D in _nails:
+		(nail.get_child(1) as MeshInstance3D).scale = Vector3.ONE
+		(nail.get_child(1) as MeshInstance3D).material_override = _nail_plain()
+	_nails.clear()
+	_hot_nail = -1
+	if boards_up >= slots:
+		active = false
+		finished.emit()
+
+
+## The loose board: askew by what its nails still lack, kicked off the wall by the last blow or push, and flying
+## in from the room right after it was put up.
+func _pose_loose() -> void:
+	var lack: float = 1.0 - float(_nail_blows[0] + _nail_blows[1]) / float(2 * BLOWS_PER_NAIL)
+	var tilt: float = _tilts[_loose] + LOOSE_TILT_DEG * lack * (1.0 if _loose % 2 == 0 else -1.0)
+	var off: float = _kick * (0.5 + 0.5 * sin(_clock * 70.0)) + 0.012 * lack + 0.22 * _place_left / PLACE_SEC
+	_boards[_loose].global_transform = _board_pose(_loose, tilt, off)
+
+
+func _board_pose(index: int, tilt_deg: float, off_wall: float) -> Transform3D:
+	var pose: Basis = Basis(_right, Vector3.UP, _right.cross(Vector3.UP)).rotated(_inward, deg_to_rad(tilt_deg))
+	return Transform3D(pose,_slot_centre(index) + _inward * (BOARD_OFF_WALL + off_wall))
+
+
+func _slot_centre(index: int) -> Vector3:
+	var pitch: float = (_height - _bottom_clear) / float(slots)
+	return _centre + Vector3.UP * (-_height * 0.5 + _bottom_clear + pitch * (float(index) + 0.5))
+
+
+func _board_visual() -> MeshInstance3D:
+	var look: MeshInstance3D = _room.make_prop_visual(BOARD_MESH)
+	if look != null:
+		look.scale = Vector3(_length / BOARD_SIZE.x, 1.0, 1.0)
+	return look
+
+
+## A nail in the board's own frame: the shank, then the head (child 1), which the crosshair aims at.
+func _make_nail() -> Node3D:
+	var nail: Node3D = Node3D.new()
+	var shank_mesh: CylinderMesh = CylinderMesh.new()
+	shank_mesh.top_radius = 0.0028
+	shank_mesh.bottom_radius = 0.0028
+	shank_mesh.height = 0.05
+	shank_mesh.radial_segments = 6
+	var shank: MeshInstance3D = MeshInstance3D.new()
+	shank.mesh = shank_mesh
+	shank.material_override = _nail_plain()
+	shank.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	shank.position = Vector3(0.0, 0.0, -0.025)
+	nail.add_child(shank)
+	var head_mesh: CylinderMesh = CylinderMesh.new()
+	head_mesh.top_radius = 0.0095
+	head_mesh.bottom_radius = 0.0095
+	head_mesh.height = 0.004
+	head_mesh.radial_segments = 10
+	var head: MeshInstance3D = MeshInstance3D.new()
+	head.mesh = head_mesh
+	head.material_override = _nail_glow
+	head.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	nail.add_child(head)
+	return nail
+
+
+func _nail_plain() -> StandardMaterial3D:
+	var plain: StandardMaterial3D = StandardMaterial3D.new()
+	plain.albedo_color = Color(0.55, 0.56, 0.60)
+	plain.metallic = 0.2
+	plain.roughness = 0.5
+	return plain
+
+
+## Puts a nail where its blows left it: in the board's frame, its head `NAIL_OUT` above the board's room side.
+## The board's local +z looks into the room.
+func _set_nail(side: int) -> void:
+	var x: float = (_length * 0.5 - NAIL_FROM_END) * (-1.0 if side == 0 else 1.0)
+	var out: float = NAIL_OUT[_nail_blows[side]] + BOARD_SIZE.z * 0.5 + 0.002
+	_nails[side].position = Vector3(x, 0.0, out)
+
+
+## Where the view meets the plane the nail heads lie in, or null when it looks away from the wall.
+func _on_plane(origin: Vector3, direction: Vector3) -> Variant:
+	var plane_point: Vector3 = _centre + _inward * (BOARD_OFF_WALL + BOARD_SIZE.z * 0.5 + 0.01)
+	var towards: float = direction.dot(-_inward)
+	if towards < 0.05:
+		return null
+	var distance: float = (origin - plane_point).dot(_inward) / towards
+	if distance < 0.0 or distance > 2.6:
+		return null
+	return origin + direction * distance
+
+
+func _nail_near(point: Vector3) -> int:
+	var best: int = -1
+	var best_far: float = AIM_RADIUS
+	for index: int in range(_nails.size()):
+		if _nail_blows[index] >= BLOWS_PER_NAIL:
+			continue
+		var gap: Vector3 = _nails[index].global_position - point
+		gap -= _inward * gap.dot(_inward)
+		if gap.length() < best_far:
+			best_far = gap.length()
+			best = index
+	return best
+
+
+func _in_window(point: Vector3) -> bool:
+	var from_centre: Vector3 = point - _centre
+	return absf(from_centre.dot(_right)) < _length * 0.5 + 0.1 and absf(from_centre.y) < _height * 0.5 + 0.2
+
+
+func _burst(burst_name: String, amount: int, lifetime: float, speed: Vector2, size: float, color: Color) -> CPUParticles3D:
+	var burst: CPUParticles3D = CPUParticles3D.new()
+	burst.name = burst_name
+	burst.amount = amount
+	burst.lifetime = lifetime
+	burst.one_shot = true
+	burst.explosiveness = 0.95
+	burst.emitting = false
+	burst.spread = 55.0
+	burst.initial_velocity_min = speed.x
+	burst.initial_velocity_max = speed.y
+	burst.gravity = Vector3(0.0, -6.0, 0.0)
+	burst.scale_amount_min = 0.5
+	burst.scale_amount_max = 1.3
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(size, size)
+	var look: StandardMaterial3D = StandardMaterial3D.new()
+	look.albedo_color = color
+	look.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	quad.material = look
+	burst.mesh = quad
+	add_child(burst)
+	return burst
+
+
+func _play(sound: StringName) -> void:
+	sounds_played[sound] = int(sounds_played.get(sound, 0)) + 1
+	if _speaker != null:
+		_speaker.stream = SOUNDS[sound]
+		_speaker.pitch_scale = _rng.randf_range(0.95, 1.06)
+		_speaker.play()

@@ -42,6 +42,8 @@ const LAYER_STATIC: int = 1
 const LAYER_DYNAMIC: int = 2
 ## Physics layers shared by the room, the props and the player.
 const PHYSICS_WORLD: int = 1
+## A curtain pushed right aside is this share of its drawn-back width.
+const CURTAIN_TUCKED: float = 0.42
 const PHYSICS_PROPS: int = 2
 const PHYSICS_PLAYER: int = 4
 const PHYSICS_INTERACT: int = 8
@@ -85,6 +87,8 @@ var fire_flicker_enabled: bool = true
 var spawn_static_props: bool = true
 
 var _prop_meshes: Dictionary[String, Mesh] = {}
+var _fixtures: Dictionary[String, Node3D] = {}
+var _curtain_tuck: Dictionary[String, float] = {}
 var _door_leaf: MeshInstance3D = null
 var _door_rest: Transform3D = Transform3D.IDENTITY
 var _door_amount: float = 0.0
@@ -140,6 +144,7 @@ func _ready() -> void:
 	_build_door()
 	if spawn_static_props:
 		_build_static_props()
+	_build_fixtures()
 	_build_lights()
 	_build_environment()
 	_build_devices()
@@ -367,7 +372,7 @@ func get_curtains_closed() -> float:
 ## 0 = curtains drawn back, 1 = closed. The cloth is stretched along the rod from its outer end.
 func set_curtains_closed(amount: float) -> void:
 	_curtain_amount = clampf(amount, 0.0, 1.0)
-	var stretch: float = lerpf(1.0, _curtain_closed_scale, _curtain_amount)
+	var stretch: float = lerpf(1.0, _curtain_closed_scale, _curtain_amount) * lerpf(1.0, CURTAIN_TUCKED, float(_curtain_tuck.get("window", 0.0)))
 	for index: int in range(_curtains.size()):
 		_curtains[index].transform = _curtain_rest[index].scaled_local(Vector3(stretch, 1.0, 1.0))
 	if _curtain_material != null:
@@ -697,6 +702,16 @@ func _build_curtains() -> void:
 		_front_curtain_rest.append(visual.transform)
 
 
+## Pushes a window's curtains right to their outer ends (1) or lets them hang as usual (0): boards nailed over
+## the window need the wall beside it bare. `key`: "window" (east) or "front_window".
+func set_curtains_tucked(key: String, amount: float) -> void:
+	_curtain_tuck[key] = clampf(amount, 0.0, 1.0)
+	if key == "window":
+		set_curtains_closed(_curtain_amount)
+	else:
+		set_front_curtains_closed(_front_curtain_amount)
+
+
 func has_front_curtains() -> bool:
 	return not _front_curtains.is_empty()
 
@@ -708,7 +723,8 @@ func get_front_curtains_closed() -> float:
 ## The front window's curtains: 0 = drawn back, 1 = closed (as `set_curtains_closed`).
 func set_front_curtains_closed(amount: float) -> void:
 	_front_curtain_amount = clampf(amount, 0.0, 1.0)
-	var stretch: float = lerpf(1.0, _front_curtain_closed_scale, _front_curtain_amount)
+	var stretch: float = lerpf(1.0, _front_curtain_closed_scale, _front_curtain_amount) \
+			* lerpf(1.0, CURTAIN_TUCKED, float(_curtain_tuck.get("front_window", 0.0)))
 	for index: int in range(_front_curtains.size()):
 		_front_curtains[index].transform = _front_curtain_rest[index].scaled_local(Vector3(stretch, 1.0, 1.0))
 	if _front_curtain_material != null:
@@ -751,6 +767,48 @@ func _build_door() -> void:
 	_door_rest = transform_from(door["transform"])
 	_door_leaf.transform = _door_rest
 	add_child(_door_leaf)
+
+
+## Things that stand where they are (grandpa's crate and its lid, the boards by the stove): a mesh lit like the
+## loose props, inside a solid body where the thing has a box. Empty for an unknown id.
+func fixture(fixture_id: String) -> Node3D:
+	return _fixtures.get(fixture_id)
+
+
+## The box of a fixture in the room: its size and where its middle stands. Empty when it has none.
+func fixture_box(fixture_id: String) -> Dictionary:
+	for entry: Dictionary in data.get("fixtures", []):
+		if String(entry["id"]) == fixture_id and entry.has("box"):
+			var at: Transform3D = transform_from(entry["transform"])
+			return {"size": _vec(entry["box"]["size"]), "transform": Transform3D(at.basis, at * _vec(entry["box"]["center"]))}
+	return {}
+
+
+func _build_fixtures() -> void:
+	var holder: Node3D = Node3D.new()
+	holder.name = "Fixtures"
+	add_child(holder)
+	for entry: Dictionary in data.get("fixtures", []):
+		var visual: MeshInstance3D = make_prop_visual(String(entry["mesh"]))
+		if visual == null:
+			continue
+		var node: Node3D = Node3D.new()
+		if entry.has("box"):
+			var body: StaticBody3D = StaticBody3D.new()
+			body.collision_layer = PHYSICS_WORLD
+			body.collision_mask = 0
+			var box: BoxShape3D = BoxShape3D.new()
+			box.size = _vec(entry["box"]["size"])
+			var shape: CollisionShape3D = CollisionShape3D.new()
+			shape.shape = box
+			shape.position = _vec(entry["box"]["center"])
+			body.add_child(shape)
+			node = body
+		node.name = String(entry["id"])
+		node.transform = transform_from(entry["transform"])
+		node.add_child(visual)
+		holder.add_child(node)
+		_fixtures[String(entry["id"])] = node
 
 
 func _build_static_props() -> void:

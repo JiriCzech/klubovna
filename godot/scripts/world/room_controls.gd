@@ -67,6 +67,7 @@ func setup(room: ClubhouseRoom, state: ClubhouseState, zones: Node3D, enter_gram
 		_zone_points["gramophone:"] = [frame * Vector3(-0.05, 0.12, 0.0), frame.basis.z]
 	state.switch_changed.connect(_on_switch_changed)
 	state.plug_changed.connect(_on_plug_changed)
+	state.power_changed.connect(_on_power_changed)
 	state.drawer_changed.connect(_on_drawer_changed)
 	state.dusty_record_taken.connect(_on_dusty_record_taken)
 
@@ -212,6 +213,13 @@ func _on_switch_changed(switch_id: String, on: bool) -> void:
 	_room.switch_light(switch_id, _state.light_on(switch_id))
 	if switch_id == ClubhouseState.NEON_SWITCH:
 		_follow_neon()
+
+
+## The mains went off or came back: every light follows at once (the rockers and the plugs stay as they are).
+func _on_power_changed(_on: bool) -> void:
+	for light_id: String in ["pendant", "fairy", "floor_lamp", "arcade"]:
+		_room.switch_light(light_id, _state.light_on(light_id))
+	_follow_neon()
 
 
 func _on_plug_changed(socket_id: String, plugged: bool) -> void:
