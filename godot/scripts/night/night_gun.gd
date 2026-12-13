@@ -10,12 +10,54 @@ signal fired(origin: Vector3, direction: Vector3)
 const VIEW_HOLD: Vector3 = Vector3(0.05, -0.19, -0.25)
 const VIEW_LOWERED: Vector3 = Vector3(0.20, -0.40, -0.28)
 const TAKE_SECONDS: float = 0.5
-## Two spare magazines come out of the crate with it.
-const SPARE_MAGAZINES: int = 2
-const SHOT_SOUNDS: PackedStringArray = ["res://assets/sounds/police/pistol_close.ogg", "res://assets/sounds/finale/pistol_shot.wav"]
-const SHOT_DB: float = -2.0
+## Three spare magazines come out of the crate with it.
+const SPARE_MAGAZINES: int = 3
+## The shot is made of layers (cut by `tools/build_fight_audio.py`): a crack picked at random, a low body under it,
+## and a tail that is heard only outside. `SHOT_FALLBACK` is the single older sound, used when the cuts are missing.
+const SHOT_DIR: String = "res://assets/sounds/fight/"
+const SHOT_CRACKS: PackedStringArray = ["shot_var_1", "shot_var_2", "shot_var_3", "shot_var_4", "shot_var_5", "shot_crack"]
+const SHOT_FALLBACK: String = "res://assets/sounds/police/pistol_close.ogg"
+const CRACK_DB: float = -1.0
+const BODY_DB: float = -6.0
+const TAIL_DB: float = -9.0
+## The last rounds of a magazine sound a little lower, so the empty gun is heard coming.
+const LAST_ROUNDS: int = 2
+const LAST_ROUNDS_PITCH: float = 0.93
+## The tracer: how far ahead of the muzzle it starts (m), its thickness (m), colour and life (s).
+const TRACER_SKIP: float = 1.5
+const TRACER_WIDTH: float = 0.012
+const TRACER_COLOR: Color = Color(1.0, 0.85, 0.55, 0.55)
+const TRACER_SECONDS: float = 0.07
+## A surface this flat counts as snow when the gun is fired outside; the colour of the snow it throws up (moonlit).
+const SNOW_NORMAL_Y: float = 0.6
+const SNOW_PUFF_COLOR: Color = Color(0.62, 0.68, 0.82)
+## A click this long before the gun is ready still fires as soon as it is.
+const FIRE_BUFFER: float = 0.1
+## Aiming (the right button held): where the gun sits, how much the view narrows, how much tighter the rounds
+## fly, how much softer the kick and slower the look are, and how fast the gun comes up (1/s).
+const VIEW_AIM: Vector3 = Vector3(0.0, -0.088, -0.24)
+const AIM_FOV_SCALE: float = 0.8
+const AIM_SPREAD_SCALE: float = 0.35
+const AIM_KICK_SCALE: float = 0.75
+const AIM_LOOK_SCALE: float = 0.7
+const AIM_SPEED: float = 9.0
+## The view widens by this much (degrees) at a shot and comes back.
+const FOV_PUNCH: float = 1.6
+## Each shot opens the crosshair by this much (1 is fully open); an open crosshair scatters the rounds up to
+## `BLOOM_SPREAD` times wider. It closes again at `BLOOM_CLOSE` per second (exponential).
+const BLOOM_PER_SHOT: float = 0.3
+const BLOOM_SPREAD: float = 1.5
+const BLOOM_CLOSE: float = 6.0
+## The crosshair shows a hit for this long (s).
+const HIT_FLASH_SECONDS: float = 0.16
 
 var has_gun: bool = false
+## The right button is held with nothing else to do on it (the game sets it).
+var aiming: bool = false
+## How open the crosshair is (0 to 1), and a hit just made: 1 right after it, falling to 0; `hit_head` for a head.
+var bloom: float = 0.0
+var hit_flash: float = 0.0
+var hit_head: bool = false
 ## The range: the spare rounds are topped up at every reload, so they never run out.
 var endless: bool = false
 var rounds: int = 0
@@ -24,6 +66,8 @@ var spare: int = 0
 var shots: int = 0
 var last_hit: String = ""
 var dry_clicks: int = 0
+## Tracers drawn (for the test).
+var tracers: int = 0
 
 var _player: PlayerController = null
 var _yard: NightYard = null
@@ -31,6 +75,13 @@ var _config: FinaleConfig = null
 var _audio: FinaleAudio = null
 var _pistol: FinalePistol = null
 var _shot_sound: AudioStreamPlayer = null
+var _body_sound: AudioStreamPlayer = null
+var _tail_sound: AudioStreamPlayer = null
+var _queued: bool = false
+var _aim: float = 0.0
+var _punch: float = 0.0
+var _fov_camera: Camera3D = null
+var _fov_base: float = 0.0
 var _take_t: float = -1.0
 var _take_from: Transform3D = Transform3D.IDENTITY
 var _fire_left: float = 0.0
@@ -51,15 +102,34 @@ func setup(player: PlayerController, yard: NightYard) -> void:
 	_audio = FinaleAudio.new()
 	_audio.name = "GunAudio"
 	add_child(_audio)
-	_shot_sound = AudioStreamPlayer.new()
-	_shot_sound.name = "Shot"
-	for path: String in SHOT_SOUNDS:
-		if ResourceLoader.exists(path):
-			_shot_sound.stream = load(path) as AudioStream
-			break
-	_shot_sound.volume_db = SHOT_DB
-	_shot_sound.max_polyphony = 4
-	add_child(_shot_sound)
+	var cracks: AudioStreamRandomizer = AudioStreamRandomizer.new()
+	cracks.playback_mode = AudioStreamRandomizer.PLAYBACK_RANDOM_NO_REPEATS
+	for sound: String in SHOT_CRACKS:
+		var crack: AudioStream = _sound(SHOT_DIR + sound + ".ogg")
+		if crack != null:
+			cracks.add_stream(-1, crack)
+	_shot_sound = _layer("Shot", cracks if cracks.streams_count > 0 else _sound(SHOT_FALLBACK), CRACK_DB, 6)
+	_body_sound = _layer("ShotBody", _sound(SHOT_DIR + "shot_body.ogg"), BODY_DB, 4)
+	_tail_sound = _layer("ShotTail", _sound(SHOT_DIR + "shot_tail_out.ogg"), TAIL_DB, 6)
+
+
+func _sound(path: String) -> AudioStream:
+	return load(path) as AudioStream if ResourceLoader.exists(path) else null
+
+
+func _layer(layer_name: String, stream: AudioStream, volume_db: float, voices: int) -> AudioStreamPlayer:
+	var player: AudioStreamPlayer = AudioStreamPlayer.new()
+	player.name = layer_name
+	player.stream = stream
+	player.volume_db = volume_db
+	player.max_polyphony = voices
+	add_child(player)
+	return player
+
+
+## The gun is fired out in the open (the yard, the lane), not in the room.
+func outside() -> bool:
+	return _yard != null and _yard.is_dark() and _player != null and _player.global_position.z > NightYard.DOOR_FACE.z + 0.3
 
 
 ## The pistol comes to the hand from where it lay (`from`, world).
@@ -104,7 +174,11 @@ func reloading() -> bool:
 ## The trigger. True when a round went.
 func fire() -> bool:
 	if not can_fire():
+		# Clicked a moment too early: the round goes as soon as the gun is ready.
+		if has_gun and not _busy and _take_t < 0.0 and _reload_left <= 0.0 and rounds > 0 and _fire_left <= FIRE_BUFFER:
+			_queued = true
 		return false
+	_queued = false
 	if rounds <= 0:
 		_fire_left = 0.25
 		dry_clicks += 1
@@ -115,13 +189,26 @@ func fire() -> bool:
 	shots += 1
 	_fire_left = _config.fire_interval
 	_pistol.fire(rounds == 0)
-	_shot_sound.pitch_scale = _rng.randf_range(0.97, 1.03)
+	var out: bool = outside()
+	var pitch: float = LAST_ROUNDS_PITCH if rounds < LAST_ROUNDS else 1.0
+	_shot_sound.pitch_scale = pitch * _rng.randf_range(0.97, 1.03)
 	_shot_sound.play()
+	if _body_sound.stream != null:
+		_body_sound.pitch_scale = pitch * _rng.randf_range(0.94, 1.0)
+		_body_sound.play()
+	if out and _tail_sound.stream != null:
+		_tail_sound.pitch_scale = _rng.randf_range(0.96, 1.04)
+		_tail_sound.play()
+	_pistol.outside = out
 	var camera: Camera3D = _player.active_camera()
 	var moving: bool = Vector2(_player.velocity.x, _player.velocity.z).length() > 0.5
-	var aim: Vector3 = _scatter(-camera.global_basis.z, _config.spread_moving_deg if moving else _config.spread_deg)
+	var spread: float = (_config.spread_moving_deg if moving else _config.spread_deg) * (1.0 + bloom * BLOOM_SPREAD) \
+			* lerpf(1.0, AIM_SPREAD_SCALE, _aim)
+	var aim: Vector3 = _scatter(-camera.global_basis.z, spread)
 	_shoot_ray(camera.global_position, aim)
-	var kick: float = deg_to_rad(_config.recoil_pitch_deg) * _rng.randf_range(0.85, 1.15)
+	bloom = minf(bloom + BLOOM_PER_SHOT, 1.0)
+	_punch = FOV_PUNCH
+	var kick: float = deg_to_rad(_config.recoil_pitch_deg) * _rng.randf_range(0.85, 1.15) * lerpf(1.0, AIM_KICK_SCALE, _aim)
 	_player.add_look(deg_to_rad(_rng.randf_range(-_config.recoil_yaw_deg, _config.recoil_yaw_deg)), kick)
 	_recoil_return += kick * _config.recoil_recovery
 	_shake = maxf(_shake, _config.shake_shot)
@@ -139,13 +226,25 @@ func reload() -> bool:
 	if endless:
 		spare = _config.magazine_size * SPARE_MAGAZINES
 	_reload_left = _config.reload_seconds
+	_queued = false
 	_pistol.reload(_config.reload_seconds)
 	return true
 
 
-## "8 / 16" for the corner of the screen, "" without a gun.
+## "8 / 16" for the corner of the screen, with the reload key when the magazine is empty; "" without a gun.
 func ammo_text() -> String:
-	return "%d / %d" % [rounds, spare] if has_gun else ""
+	if not has_gun:
+		return ""
+	return "%d / %d" % [rounds, spare] + ("  [R]" if rounds == 0 and spare > 0 and _reload_left <= 0.0 else "")
+
+
+## How far the gun is up at the eye (0 to 1), and how much the look slows down with it.
+func aim_amount() -> float:
+	return _aim
+
+
+func look_scale() -> float:
+	return lerpf(1.0, AIM_LOOK_SCALE, _aim)
 
 
 func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
@@ -155,6 +254,7 @@ func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
 	query.collide_with_areas = true
 	query.exclude = [_player.get_rid()]
 	var hit: Dictionary = _player.get_world_3d().direct_space_state.intersect_ray(query)
+	_tracer(_pistol.muzzle_world(), hit["position"] if not hit.is_empty() else origin + aim * _config.range_m)
 	if hit.is_empty():
 		return
 	var collider: Object = hit["collider"]
@@ -162,35 +262,69 @@ func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
 		var actor: ZombieActor = (collider as Area3D).get_meta(&"actor") as ZombieActor
 		var part: StringName = (collider as Area3D).get_meta(&"part")
 		last_hit = String(part)
+		hit_flash = 1.0
+		hit_head = part == FinaleState.PART_HEAD
 		if _yard != null:
 			_yard.hit_figure(actor, part, hit["position"], hit["normal"], aim)
 		return
 	last_hit = "world"
-	_puff(hit["position"], hit["normal"])
+	# Out in the open a round that lands on something lying flat lands in snow.
+	var snow: bool = outside() and (hit["normal"] as Vector3).y > SNOW_NORMAL_Y
+	_puff(hit["position"], hit["normal"], snow)
+	if snow:
+		_audio.play_at(&"hit_ground", hit["position"], -4.0, _rng.randf_range(0.9, 1.15), 3.0)
 
 
-## A little dust where a round hits wood or stone.
-func _puff(point: Vector3, normal: Vector3) -> void:
+## A short bright streak along the round's way (from a little ahead of the muzzle), gone in a blink.
+func _tracer(from: Vector3, to: Vector3) -> void:
+	var way: Vector3 = to - from
+	var length: float = way.length()
+	if length < TRACER_SKIP + 0.5:
+		return
+	var streak: MeshInstance3D = MeshInstance3D.new()
+	streak.name = "Tracer"
+	var box: BoxMesh = BoxMesh.new()
+	box.size = Vector3(TRACER_WIDTH, TRACER_WIDTH, length - TRACER_SKIP)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = TRACER_COLOR
+	mat.disable_fog = true
+	box.material = mat
+	streak.mesh = box
+	streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(streak)
+	var start: Vector3 = from + way / length * TRACER_SKIP
+	streak.look_at_from_position((start + to) * 0.5, to, Vector3.UP if absf(way.y / length) < 0.99 else Vector3.RIGHT)
+	tracers += 1
+	var tween: Tween = streak.create_tween()
+	tween.tween_property(mat, "albedo_color:a", 0.0, TRACER_SECONDS)
+	tween.tween_callback(streak.queue_free)
+
+
+## A little dust where a round hits wood or stone, a bigger burst of snow where it lands in snow.
+func _puff(point: Vector3, normal: Vector3, snow: bool = false) -> void:
 	var puff: GPUParticles3D = GPUParticles3D.new()
-	puff.amount = 10
-	puff.lifetime = 0.45
+	puff.amount = 24 if snow else 10
+	puff.lifetime = 0.7 if snow else 0.45
 	puff.one_shot = true
 	puff.explosiveness = 0.95
 	var process: ParticleProcessMaterial = ParticleProcessMaterial.new()
 	process.direction = normal
 	process.spread = 38.0
 	process.initial_velocity_min = 0.5
-	process.initial_velocity_max = 1.8
+	process.initial_velocity_max = 3.4 if snow else 1.8
 	process.gravity = Vector3(0.0, -4.0, 0.0)
 	process.scale_min = 0.6
 	process.scale_max = 1.3
 	puff.process_material = process
 	var quad: QuadMesh = QuadMesh.new()
-	quad.size = Vector2(0.022, 0.022)
+	quad.size = Vector2(0.04, 0.04) if snow else Vector2(0.022, 0.022)
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.albedo_color = Color(0.62, 0.52, 0.40)
+	mat.albedo_color = SNOW_PUFF_COLOR if snow else Color(0.62, 0.52, 0.40)
 	quad.material = mat
 	puff.draw_pass_1 = quad
 	add_child(puff)
@@ -217,6 +351,9 @@ func _process(delta: float) -> void:
 		return
 	_fire_left = maxf(_fire_left - delta, 0.0)
 	_reload_left = maxf(_reload_left - delta, 0.0)
+	if _queued and _fire_left <= 0.0:
+		_queued = false
+		fire()
 	if _take_t >= 0.0:
 		_take_t += delta / TAKE_SECONDS
 		if _take_t >= 1.0:
@@ -235,7 +372,28 @@ func _process(delta: float) -> void:
 		camera.h_offset = 0.0
 		camera.v_offset = 0.0
 		_shake = 0.0
+	bloom *= exp(-BLOOM_CLOSE * delta)
+	hit_flash = maxf(hit_flash - delta / HIT_FLASH_SECONDS, 0.0)
+	_aim = move_toward(_aim, 1.0 if aiming and not _busy and _take_t < 0.0 and _reload_left <= 0.0 else 0.0, delta * AIM_SPEED)
+	_punch *= exp(-14.0 * delta)
+	_update_fov(camera)
 	_update_view(delta, camera)
+
+
+## The view narrows while aiming and jumps a little wider at a shot. The camera's own field of view is kept and
+## put back: with the hands busy (a focus view blends its own) it is let go at once.
+func _update_fov(camera: Camera3D) -> void:
+	var wanted: bool = not _busy and (_aim > 0.001 or _punch > 0.02)
+	if _fov_camera != null and (not wanted or camera != _fov_camera):
+		if is_instance_valid(_fov_camera):
+			_fov_camera.fov = _fov_base
+		_fov_camera = null
+	if not wanted:
+		return
+	if _fov_camera == null:
+		_fov_camera = camera
+		_fov_base = camera.fov
+	camera.fov = _fov_base * lerpf(1.0, AIM_FOV_SCALE, smoothstep(0.0, 1.0, _aim)) + _punch
 
 
 ## The gun in front of the eyes: kicked by the recoil, swaying with the steps, hanging low while the hands are busy.
@@ -248,8 +406,9 @@ func _update_view(delta: float, camera: Camera3D) -> void:
 	_bob_time += delta * (4.0 + speed * 2.6)
 	var sway: float = clampf(speed / PlayerController.RUN_SPEED, 0.0, 1.0)
 	var bob: Vector3 = Vector3(sin(_bob_time) * 0.008, -absf(cos(_bob_time)) * 0.010, 0.0) * sway
-	var place: Vector3 = VIEW_HOLD.lerp(VIEW_LOWERED, smoothstep(0.0, 1.0, _lowered)) + bob
-	var view: Transform3D = camera.global_transform * Transform3D(Basis(Vector3.UP, 0.03) * Basis(Vector3.RIGHT, -0.5 * _lowered), place) \
+	var up: float = smoothstep(0.0, 1.0, _aim)
+	var place: Vector3 = VIEW_HOLD.lerp(VIEW_AIM, up).lerp(VIEW_LOWERED, smoothstep(0.0, 1.0, _lowered)) + bob * (1.0 - 0.7 * up)
+	var view: Transform3D = camera.global_transform * Transform3D(Basis(Vector3.UP, 0.03 * (1.0 - up)) * Basis(Vector3.RIGHT, -0.5 * _lowered), place) \
 			* _pistol.kick_transform()
 	if _take_t >= 0.0:
 		var t: float = smoothstep(0.0, 1.0, _take_t)

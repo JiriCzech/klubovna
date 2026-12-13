@@ -212,7 +212,9 @@ func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Ve
 		_fell_at[key] = Time.get_ticks_msec()
 		kills += 1
 	if _audio != null:
-		_audio.play_at(&"hit_head" if part == FinaleState.PART_HEAD else &"hit_flesh", point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
+		var sound: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if part == FinaleState.PART_HEAD \
+				else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
+		_audio.play_at(sound, point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
 	return killed
 
 

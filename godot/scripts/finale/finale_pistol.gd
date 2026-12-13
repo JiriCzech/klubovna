@@ -24,6 +24,8 @@ var kick: float = 0.0
 var muzzle: Node3D = null
 var locked_back: bool = false
 var audio: FinaleAudio = null
+## Fired out in the open: the casing falls into snow, not onto the room's boards (the holder sets it).
+var outside: bool = false
 
 var _slide: MeshInstance3D = null
 var _mag: MeshInstance3D = null
@@ -151,7 +153,7 @@ func click() -> void:
 func reload(seconds: float) -> void:
 	var out_time: float = seconds * 0.3
 	var tween: Tween = create_tween()
-	tween.tween_callback(func() -> void: _play(&"mag_out"))
+	tween.tween_callback(func() -> void: _play(&"clip_out"))
 	tween.tween_property(_mag, "position", Vector3(0.0, -_mag_drop * 3.0, 0.02), out_time).set_ease(Tween.EASE_IN)
 	tween.tween_callback(func() -> void: _mag.visible = false)
 	tween.tween_interval(seconds * 0.25)
@@ -159,10 +161,10 @@ func reload(seconds: float) -> void:
 		_mag.visible = true
 		_mag.position = Vector3(0.0, -_mag_drop, 0.0))
 	tween.tween_property(_mag, "position", Vector3.ZERO, seconds * 0.2).set_ease(Tween.EASE_OUT)
-	tween.tween_callback(func() -> void: _play(&"mag_in"))
+	tween.tween_callback(func() -> void: _play(&"mag_in_1" if randf() < 0.5 else &"mag_in_2"))
 	tween.tween_interval(seconds * 0.1)
 	if locked_back:
-		tween.tween_callback(func() -> void: _play(&"slide_rack"))
+		tween.tween_callback(func() -> void: _play(&"slide_release"))
 		tween.tween_property(_slide, "position:z", 0.0, 0.06)
 	tween.tween_callback(func() -> void: locked_back = false)
 
@@ -201,7 +203,8 @@ func _throw_casing() -> void:
 		if not landed[0]:
 			landed[0] = true
 			if audio != null:
-				audio.play_at(&"casing", body.global_position, -6.0, randf_range(0.9, 1.2), 1.5))
+				var sound: StringName = (&"casing_soft_1" if randf() < 0.5 else &"casing_soft_2") if outside else &"casing_wood"
+				audio.play_at(sound, body.global_position, -6.0, randf_range(0.9, 1.2), 1.5))
 	var timer: SceneTreeTimer = get_tree().create_timer(CASING_LIFETIME)
 	timer.timeout.connect(func() -> void:
 		if is_instance_valid(body):

@@ -35,6 +35,13 @@ const HINT_SEC: float = 12.0
 const VERB_INTERACT: StringName = &"interact"
 const VERB_PRIMARY: StringName = &"primary"
 const VERB_SECONDARY: StringName = &"secondary"
+## The crosshair dot (pixels): at rest, how much a full bloom adds, while aiming, what a hit adds, and a hit's colour.
+const CROSSHAIR_SIZE: float = 6.0
+const CROSSHAIR_BLOOM: float = 12.0
+const CROSSHAIR_AIMED: float = 4.0
+const CROSSHAIR_HIT: float = 6.0
+const CROSSHAIR_HIT_HEAD: float = 12.0
+const CROSSHAIR_HIT_COLOR: Color = Color(1.0, 0.25, 0.2)
 const VERB_FOCUS: StringName = &"focus"
 const VERB_INFO: StringName = &"info"
 const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM", VERB_FOCUS: "F"}
@@ -203,6 +210,7 @@ var _range: NightRange = null                # the shooting range (a tester's to
 var _range_start: bool = false               # --range: straight onto the range
 var _range_only: bool = false                # --range-test
 var _test_hold: bool = false                 # a test holds E down
+var _test_aim: bool = false                  # a test holds the right button down
 var _police_only: bool = false               # --police-test
 var _night_props_only: bool = false          # --night-props-test: the crate, the crowbar, the boards, the hammer
 var _evening_line: Dictionary = {}           # {name, color, text, left}: a line said outside the card game
@@ -1002,6 +1010,28 @@ func _tick_crate_and_gun(delta: float) -> void:
 				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
 		_ammo.visible = _gun.has_gun and not _menu.visible
 		_ammo.text = _gun.ammo_text()
+		# The right button aims when the hands have nothing else to do with it (putting a thing down comes first).
+		var held: bool = _test_aim or (_autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+				and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
+		_gun.aiming = held and _gun.has_gun and not _options(_player).has(VERB_SECONDARY)
+		_tick_crosshair()
+
+
+## The dot in the middle with the gun in the hand: it opens with every shot, closes while aiming, and jumps red for
+## a moment when a round lands in one of the dead (larger for a head).
+func _tick_crosshair() -> void:
+	var side: float = CROSSHAIR_SIZE
+	var colour: Color = Color.WHITE
+	if _gun.has_gun:
+		side = lerpf(CROSSHAIR_SIZE + CROSSHAIR_BLOOM * _gun.bloom, CROSSHAIR_AIMED, _gun.aim_amount())
+		if _gun.hit_flash > 0.0:
+			side += (CROSSHAIR_HIT_HEAD if _gun.hit_head else CROSSHAIR_HIT) * _gun.hit_flash
+			colour = Color.WHITE.lerp(CROSSHAIR_HIT_COLOR, minf(_gun.hit_flash * 2.0, 1.0))
+	if not is_equal_approx(_crosshair.size.x, side):
+		_crosshair.size = Vector2(side, side)
+		_crosshair.position = -_crosshair.size * 0.5
+		(_crosshair.get_theme_stylebox("panel") as StyleBoxFlat).set_corner_radius_all(ceili(side * 0.5))
+	_crosshair.modulate = colour
 
 
 ## Locks the front door (the night's "Zamkni dveře"). False when it is not the moment.
@@ -1530,12 +1560,32 @@ func _run_range_test() -> void:
 	await _seconds(2.4)
 	if _gun.rounds != full or _gun.spare != full * NightGun.SPARE_MAGAZINES:
 		problems.append("after the reload: %d rounds, %d spare" % [_gun.rounds, _gun.spare])
+	if _ammo.text.ends_with("[R]"):
+		problems.append("the reload key still shows with a full magazine ('%s')" % _ammo.text)
+	# Aiming: the gun comes up, the view narrows, and both come back.
+	var wide: float = _player.active_camera().fov
+	_test_aim = true
+	await _seconds(0.6)
+	var narrow: float = _player.active_camera().fov
+	if _gun.aim_amount() < 0.95 or narrow > wide * (NightGun.AIM_FOV_SCALE + 0.02):
+		problems.append("aiming: the gun is %.2f up, the view %.1f of %.1f degrees" % [_gun.aim_amount(), narrow, wide])
+	await _shot("r06_aim", true)
+	# Nobody stands in the player's face: the dead stop an arm's length away.
+	var nearest: float = _range_distance(_nearest_range_body())
+	if nearest < NightRange.STAND_OFF - 0.35:
+		problems.append("one of the dead stands %.2f m from the player" % nearest)
+	_test_aim = false
+	await _seconds(0.6)
+	if _gun.aim_amount() > 0.05 or absf(_player.active_camera().fov - wide) > 0.3:
+		problems.append("after aiming: the gun is %.2f up, the view %.1f of %.1f degrees" % [_gun.aim_amount(), _player.active_camera().fov, wide])
 	# The stream goes on.
 	await _seconds(8.0)
 	if _range.sent <= NightRange.FIRST_RING.size():
 		problems.append("nobody came after the first ring (%d sent)" % _range.sent)
 	await _shot("r05_stream", true)
-	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots])
+	if _gun.tracers < _gun.shots - 2:
+		problems.append("only %d tracers for %d shots" % [_gun.tracers, _gun.shots])
+	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d, tracers %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots, _gun.tracers])
 	if problems.is_empty():
 		print("RANGE_OK")
 	else:
@@ -1801,6 +1851,9 @@ func _tick_evening(delta: float) -> void:
 		text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
 	if _night != null and _night.is_running() and not _menu.visible and not _phone.is_up():
 		text = _night.objective()
+	# The range is outside the evening: nothing to do there but shoot.
+	if _range != null and _range.running:
+		text = ""
 	_objective.visible = not text.is_empty()
 	_objective.text = text
 
@@ -2020,6 +2073,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var motion: InputEventMouseMotion = event
 		# screen_relative is in real pixels; relative would change with the size of the window.
 		var turn: Vector2 = motion.screen_relative * LOOK_SPEED * GameSettings.mouse_sensitivity()
+		if _gun != null:
+			turn *= _gun.look_scale()
 		_player.add_look(-turn.x, -turn.y)
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:

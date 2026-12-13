@@ -7,11 +7,11 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 
 @export_group("Pistol")
 ## Rounds in the magazine when the player takes the pistol.
-@export_range(1, 17) var magazine_size: int = 8
+@export_range(1, 17) var magazine_size: int = 12
 ## Loose rounds in the pocket: one reload's worth, then nothing.
 @export_range(0, 30) var spare_rounds: int = 6
 ## Shortest time between two shots (s).
-@export_range(0.05, 1.0) var fire_interval: float = 0.22
+@export_range(0.05, 1.0) var fire_interval: float = 0.14
 @export_range(0.5, 4.0) var reload_seconds: float = 1.7
 ## How far the view kicks up on a shot (degrees) and how much of it comes back.
 @export_range(0.0, 10.0) var recoil_pitch_deg: float = 2.6

@@ -22,6 +22,8 @@ const FACING: Vector3 = Vector3(0.0, 0.0, 1.0)
 const FIRST_RING: Array[Vector3] = [Vector3(-7.5, 0.0, 2.0), Vector3(7.0, 0.0, 2.5), Vector3(-3.0, 0.0, 9.5), Vector3(1.0, 0.0, 8.0)]
 ## From this near they stop and reach for the player.
 const REACH_DISTANCE: float = 1.9
+## How far from the player the dead stop (m).
+const STAND_OFF: float = 1.3
 const LURE_GAP: float = 0.4
 ## Physics steps the first ring waits for the navigation map at most (see `start()`), and how near the map's
 ## answer for the player's own place must be to count as ready.
@@ -111,12 +113,14 @@ func _process(delta: float) -> void:
 		_lure_left = LURE_GAP
 	var standing: Array[ZombieActor] = up()
 	for actor: ZombieActor in standing:
-		var near: bool = Vector2(actor.global_position.x - here.x, actor.global_position.z - here.z).length() < REACH_DISTANCE
+		var away: Vector3 = Vector3(actor.global_position.x - here.x, 0.0, actor.global_position.z - here.z)
+		var near: bool = away.length() < REACH_DISTANCE
 		if actor.action != null:
 			actor.action.reach = 1.0 if near else 0.0
 			actor.action.reach_point = here + Vector3.UP * 1.3
-		if lure_now and not near:
-			actor.hear(here)
+		# They walk up to an arm's length and stop there, not into the player's face.
+		if lure_now and away.length() > STAND_OFF + 0.1:
+			actor.hear(here + away.normalized() * STAND_OFF)
 	_send_left -= delta
 	if _send_left > 0.0 or standing.size() >= UP_AT_ONCE:
 		return
