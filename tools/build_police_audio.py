@@ -40,6 +40,8 @@ PEAK_MIN_DB = -3.0        # after the encode, the peak must stay between these
 PEAK_MAX_DB = -0.5
 EDGE_LIMIT_DB = -40.0
 EDGE_SEC = 0.002
+# The word that starts every printed line (another build that reuses `build()` sets its own).
+LABEL = "POLICE"
 
 
 def part(src: int, start: float, length, snap=None) -> dict:
@@ -48,6 +50,8 @@ def part(src: int, start: float, length, snap=None) -> dict:
 
 
 # name: output file (without .ogg); parts: what is cut and joined; ch: 1 or 2; fi/fo: fade in/out seconds (per part);
+# peak: the peak asked for before the encode instead of PEAK_TARGET_DB (a clipped source overshoots in Vorbis);
+# raw_onset: the source starts at its onset, the first 2 ms are not checked;
 # min/max: allowed length in seconds; loop: the file is meant to loop (checked: whole number of cycles, see note).
 SPECS: list[dict] = [
     # ---- siren_loop: 882917 (Qvantor, CC0, 8.21 s, "European two-tone siren, hi-lo, two horn tones a fourth apart,
@@ -199,7 +203,7 @@ def build(spec: dict, raw_dir: str, failures: list[str]) -> None:
         graph = chains[0].replace("[p0]", "[out]")
     base = ["ffmpeg", "-v", "error", "-y"] + inputs + ["-filter_complex", graph, "-map", "[out]", "-ac", str(channels), "-ar", str(RATE)]
     cut = decode(base)
-    gain = PEAK_TARGET_DB - db(peak_of(cut))
+    gain = spec.get("peak", PEAK_TARGET_DB) - db(peak_of(cut))
     out_path = os.path.join(OUT_DIR, name + ".ogg")
     full = graph.replace("[out]", "[o]") + ";[o]volume=%.4fdB[g]" % gain
     args = ["ffmpeg", "-v", "error", "-y"] + inputs + ["-filter_complex", full, "-map", "[g]", "-ac", str(channels), "-ar", str(RATE),
@@ -225,10 +229,12 @@ def build(spec: dict, raw_dir: str, failures: list[str]) -> None:
         problems.append("peak %.2f dBFS is outside %.1f..%.1f" % (peak, PEAK_MIN_DB, PEAK_MAX_DB))
     count_edge = int(EDGE_SEC * RATE) * channels
     for label, piece in (("first", samples[:count_edge]), ("last", samples[-count_edge:])):
+        if label == "first" and spec.get("raw_onset", False):
+            continue        # the source file itself begins at the sound's onset: there is nothing quiet to keep
         if db(peak_of(piece)) > EDGE_LIMIT_DB:
             problems.append("the %s 2 ms reach %.1f dBFS (a click)" % (label, db(peak_of(piece))))
-    print("POLICE %-14s %s  %6.3f s  %d ch  %d Hz  peak %6.2f dBFS  gain %+.1f dB" % (
-        name + ".ogg", " + ".join(notes), length, channels, int(rate), peak, gain))
+    print("%s %-14s %s  %6.3f s  %d ch  %d Hz  peak %6.2f dBFS  gain %+.1f dB" % (
+        LABEL, name + ".ogg", " + ".join(notes), length, channels, int(rate), peak, gain))
     for problem in problems:
         failures.append("%s: %s" % (name, problem))
 
