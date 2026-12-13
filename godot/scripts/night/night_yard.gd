@@ -73,11 +73,16 @@ var horde: Array[ZombieActor] = []
 var _horde_wanted: int = 0
 var _horde_sent: int = 0
 var _health: Dictionary[int, int] = {}
+## When each body was shot down (ticks, ms), and how many were in all.
+var _fell_at: Dictionary[int, int] = {}
+var kills: int = 0
 ## Where every figure is drawn to (the police car), INF while they keep to the house.
 var _drawn_to: Vector3 = Vector3.INF
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
+## How long a body shot down lies before `send_body()` may take it again (ms).
+const CORPSE_MSEC: int = 9000
 ## How far outside the wall the figure at a window stands.
 const WINDOW_STAND: float = 0.62
 
@@ -203,6 +208,9 @@ func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Ve
 	_health[key] = left
 	var killed: bool = left <= 0
 	actor.take_hit(part, point, normal, direction, killed)
+	if killed:
+		_fell_at[key] = Time.get_ticks_msec()
+		kills += 1
 	if _audio != null:
 		_audio.play_at(&"hit_head" if part == FinaleState.PART_HEAD else &"hit_flesh", point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
 	return killed
@@ -261,6 +269,36 @@ func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
 			actor.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05)
 		actor.hear(point)
 		_horde_sent += 1
+
+
+## One body of the horde comes from `from` and goes for `point` (the range's stream). It is a body that is not out
+## yet, or the one that was shot down longest ago (and has lain for `CORPSE_MSEC`); null when there is none.
+func send_body(from: Vector3, point: Vector3, running: bool) -> ZombieActor:
+	if not _dark:
+		return null
+	if horde.size() < _horde_wanted:
+		_make_horde_body()
+	var pick: ZombieActor = null
+	var oldest: int = 0
+	for actor: ZombieActor in horde:
+		if not actor.visible:
+			pick = actor
+			oldest = 0
+			break
+		if actor.is_down():
+			var at: int = int(_fell_at.get(actor.get_instance_id(), 0))
+			if pick == null or at < oldest:
+				pick = actor
+				oldest = at
+	if pick == null or (pick.visible and Time.get_ticks_msec() - oldest < CORPSE_MSEC):
+		return null
+	var start: Vector3 = arena.on_navigation(_ground(from))
+	_wake(pick, start, point - start)
+	pick.runner = running
+	pick.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05) if running \
+			else _rng.randf_range(_config.shamble_speed_min, _config.shamble_speed_max)
+	pick.hear(point)
+	return pick
 
 
 ## The bodies of the horde that are out and still stand.

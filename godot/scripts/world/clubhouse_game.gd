@@ -199,6 +199,9 @@ var _crate: NightCrate = null                # grandpa's crate, null when the ro
 var _gun: NightGun = null                    # the pistol out of the crate
 var _police: NightPolice = null              # the patrol car and the policeman
 var _ammo: Label = null                      # the rounds, bottom right, with the gun in the hand
+var _range: NightRange = null                # the shooting range (a tester's tool)
+var _range_start: bool = false               # --range: straight onto the range
+var _range_only: bool = false                # --range-test
 var _test_hold: bool = false                 # a test holds E down
 var _police_only: bool = false               # --police-test
 var _night_props_only: bool = false          # --night-props-test: the crate, the crowbar, the boards, the hammer
@@ -231,6 +234,11 @@ func _ready() -> void:
 		elif arg.begins_with("--shots="):
 			_menu_shots = true
 			_take_menu_shots.call_deferred(arg.trim_prefix("--shots="))
+		elif arg == "--range":
+			_range_start = true
+		elif arg.begins_with("--range-test="):
+			_autotest_dir = arg.trim_prefix("--range-test=")
+			_range_only = true
 		elif arg.begins_with("--phone-test="):
 			_autotest_dir = arg.trim_prefix("--phone-test=")
 			_phone_only = true
@@ -282,6 +290,8 @@ func _ready() -> void:
 			_run_station_test.call_deferred()
 		elif _police_only:
 			_run_police_test.call_deferred()
+		elif _range_only:
+			_run_range_test.call_deferred()
 		elif _turn_only:
 			_run_turn_test.call_deferred()
 		elif _night_props_only:
@@ -813,6 +823,33 @@ func set_torch(on: bool) -> void:
 func _on_phone_test(what: StringName) -> void:
 	if what == &"turn":
 		start_turn()
+	elif what == &"range":
+		start_range()
+
+
+## The shooting range (the phone's "Test" app, or `-- --range`): out onto the lane in the dark with the pistol and
+## magazines that never run out, the dead coming in a stream. False when it already runs or cannot start.
+func start_range() -> bool:
+	if _range == null or _range.running or _gun == null or _player.mode != PlayerController.Mode.ROAM \
+			or not FinaleArena.assets_available():
+		return false
+	if not _yard.is_dark():
+		_yard.go_dark(_state.stove_lit)
+	var stand: Vector3 = _range.stand_point()
+	if stand == Vector3.INF:
+		return false
+	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
+		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
+	_player.place_at(stand, NightRange.FACING)
+	# Out here the moon lights the player's hands and the gun, as it lights the dead.
+	NightYard.mark_yard(_player)
+	if _room.environment != null:
+		_room.environment.fog_depth_begin = FinaleArena.FOG_BEGIN
+	if not _gun.has_gun:
+		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
+	NightYard.mark_yard(_gun)
+	_gun.endless = true
+	return _range.start()
 
 
 func _on_any_message(thread_id: String, message: Dictionary) -> void:
@@ -895,6 +932,12 @@ func _build_crate_and_gun() -> void:
 	_gun.name = "NightGun"
 	_world.add_child(_gun)
 	_gun.setup(_player, _yard)
+	_range = NightRange.new()
+	_range.name = "NightRange"
+	add_child(_range)
+	_range.setup(_yard, _player)
+	if _range_start:
+		get_tree().create_timer(0.5).timeout.connect(start_range)
 	_police = NightPolice.new()
 	_police.name = "NightPolice"
 	_world.add_child(_police)
@@ -1418,6 +1461,109 @@ func _run_police_test() -> void:
 	else:
 		print("POLICE_FAIL " + "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## --range-test: the shooting range played from code, with pictures (plan_venku_strelba, step V1).
+func _run_range_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(1.0)
+	if not start_range() or start_range():
+		problems.append("the range did not start exactly once")
+	await _seconds(NightGun.TAKE_SECONDS + 0.6)
+	if not await _wait_for(_range.ring_out, 3.0):
+		problems.append("the first ring was not placed")
+	var stand: Vector3 = _range.stand_point()
+	var full: int = _gun.rounds
+	if not _gun.has_gun or not _gun.endless or full <= 0:
+		problems.append("no endless pistol in the hand (%d rounds)" % full)
+	if Vector2(_player.global_position.x - stand.x, _player.global_position.z - stand.z).length() > 0.5:
+		problems.append("the player stands at %s, not on the range at %s" % [_player.global_position, stand])
+	if _range.up().size() < NightRange.FIRST_RING.size():
+		problems.append("only %d of the first ring stand" % _range.up().size())
+	await _shot("r01_start", true)
+	print("RANGE_RING player %s; %s" % [_player.global_position, _range_places()])
+	# They come nearer.
+	var target: ZombieActor = _nearest_range_body()
+	var far: float = _range_distance(target)
+	await _seconds(4.0)
+	print("RANGE_RING after 4 s: %s" % _range_places())
+	if target == null or far - _range_distance(target) < 1.0:
+		problems.append("the nearest one did not come nearer (%.1f m, then %.1f m)" % [far, _range_distance(target)])
+	await _shot("r02_coming", true)
+	# A round in the chest, then in the head until it falls.
+	target = _nearest_range_body()
+	if target == null:
+		problems.append("nobody to shoot at")
+	else:
+		var kills: int = _yard.kills
+		_player.look_at_point(target.chest_point())
+		await _frames(3)
+		primary_click()
+		await _frames(2)
+		if _gun.last_hit == "" or _gun.last_hit == "world":
+			problems.append("the round aimed at the chest hit '%s'" % _gun.last_hit)
+		await _shot("r03_body_hit", true)
+		for _try: int in range(4):
+			if not target.is_active():
+				break
+			await _seconds(0.35)
+			_player.look_at_point(target.head_point())
+			await _frames(3)
+			primary_click()
+		await _seconds(0.5)
+		if target.is_active() or _yard.kills != kills + 1:
+			problems.append("the rounds aimed at the head did not put it down (last hit '%s', %d kills)" % [_gun.last_hit, _yard.kills - kills])
+		await _shot("r04_down", true)
+	# The magazine is shot empty, the gun clicks, the reload fills it and the spare rounds stay full.
+	var guard: int = 0
+	while _gun.rounds > 0 and guard < 40:
+		primary_click()
+		guard += 1
+		await _seconds(0.3)
+	var clicks: int = _gun.dry_clicks
+	primary_click()
+	if _gun.rounds != 0 or _gun.dry_clicks != clicks + 1:
+		problems.append("the empty gun did not click (%d rounds)" % _gun.rounds)
+	if not _gun.reload():
+		problems.append("the reload did not start")
+	await _seconds(2.4)
+	if _gun.rounds != full or _gun.spare != full * NightGun.SPARE_MAGAZINES:
+		problems.append("after the reload: %d rounds, %d spare" % [_gun.rounds, _gun.spare])
+	# The stream goes on.
+	await _seconds(8.0)
+	if _range.sent <= NightRange.FIRST_RING.size():
+		problems.append("nobody came after the first ring (%d sent)" % _range.sent)
+	await _shot("r05_stream", true)
+	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots])
+	if problems.is_empty():
+		print("RANGE_OK")
+	else:
+		print("RANGE_FAIL " + "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+func _nearest_range_body() -> ZombieActor:
+	var best: ZombieActor = null
+	for actor: ZombieActor in _range.up():
+		if best == null or _range_distance(actor) < _range_distance(best):
+			best = actor
+	return best
+
+
+## Where the range's bodies are and what they do, for the test's report.
+func _range_places() -> String:
+	var out: PackedStringArray = PackedStringArray()
+	for actor: ZombieActor in _range.up():
+		out.append("(%.1f, %.1f, %.1f) mode %d speed %.2f lure %s" % [actor.global_position.x, actor.global_position.y, actor.global_position.z,
+				actor.mode, actor.speed, "none" if actor.lure == Vector3.INF else "%.1f m" % actor.lure.distance_to(actor.global_position)])
+	return "; ".join(out)
+
+
+func _range_distance(actor: ZombieActor) -> float:
+	if actor == null:
+		return INF
+	return Vector2(actor.global_position.x - _player.global_position.x, actor.global_position.z - _player.global_position.z).length()
 
 
 ## --night-props-test: what the end of the evening needs stands in the room; with pictures.

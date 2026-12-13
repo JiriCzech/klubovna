@@ -5,6 +5,7 @@ extends PhoneApp
 
 const ACTIONS: Array[Dictionary] = [
 	{"id": &"turn", "label": "Spustit zvrat"},
+	{"id": &"range", "label": "Střelnice"},
 ]
 
 

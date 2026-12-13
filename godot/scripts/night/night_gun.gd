@@ -16,6 +16,8 @@ const SHOT_SOUNDS: PackedStringArray = ["res://assets/sounds/police/pistol_close
 const SHOT_DB: float = -2.0
 
 var has_gun: bool = false
+## The range: the spare rounds are topped up at every reload, so they never run out.
+var endless: bool = false
 var rounds: int = 0
 var spare: int = 0
 ## Shots fired and what the last one hit ("" nothing, "world", or the body part of one of the dead).
@@ -134,6 +136,8 @@ func reload() -> bool:
 	var moved: int = mini(_config.magazine_size - rounds, spare)
 	rounds += moved
 	spare -= moved
+	if endless:
+		spare = _config.magazine_size * SPARE_MAGAZINES
 	_reload_left = _config.reload_seconds
 	_pistol.reload(_config.reload_seconds)
 	return true
