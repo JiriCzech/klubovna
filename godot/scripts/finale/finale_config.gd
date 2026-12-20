@@ -23,16 +23,37 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 @export_range(10.0, 200.0) var range_m: float = 80.0
 
 @export_group("Damage")
-## Hit points of a zombie and what one bullet takes from it by where it lands.
+## Hit points of a common zombie and of a tough zombie, and what one bullet takes from it by where it lands.
 @export_range(10, 400) var zombie_health: int = 100
+@export_range(10, 600) var tough_health: int = 150
 @export_range(10, 400) var damage_head: int = 200
-@export_range(5, 200) var damage_body: int = 34
-@export_range(0, 200) var damage_limb: int = 16
+@export_range(5, 200) var damage_body: int = 50
+@export_range(0, 200) var damage_limb: int = 25
+## Share of damage kept by a round after killing or passing through a limb.
+@export_range(0.0, 1.0) var penetration_damage_scale: float = 0.5
 ## A hatchet blow and a shove.
 @export_range(5, 200) var damage_hatchet: int = 45
-## Stagger of a body hit (s); a head hit kills, a limb hit staggers a little.
-@export_range(0.0, 2.0) var stagger_body: float = 0.55
-@export_range(0.0, 2.0) var stagger_limb: float = 0.3
+## Target time-to-kill bands (seconds) verified by `tests/fight_table_test.gd`.
+@export_range(0.0, 2.0) var ttk_common_body_min_s: float = 0.10
+@export_range(0.0, 2.0) var ttk_common_body_max_s: float = 0.30
+@export_range(0.0, 2.0) var ttk_tough_body_min_s: float = 0.20
+@export_range(0.0, 2.0) var ttk_tough_body_max_s: float = 0.55
+@export_range(0.0, 3.0) var ttk_limb_max_s: float = 0.85
+
+@export_group("Reactions")
+## Stagger durations (s) and push distances (m) by hit zone.
+@export_range(0.0, 2.0) var stagger_body: float = 0.38
+@export_range(0.0, 2.0) var stagger_limb: float = 0.32
+@export_range(0.0, 2.0) var stagger_leg: float = 0.42
+@export_range(0.0, 2.0) var step_back_chest_m: float = 0.35
+@export_range(0.0, 2.0) var step_back_shoulder_m: float = 0.22
+@export_range(0.0, 120.0) var turn_shoulder_deg: float = 52.0
+@export_range(0.0, 2.0) var stumble_leg_m: float = 0.25
+## Throw distance (m) and fall time (s) for killing hits.
+@export_range(0.0, 3.0) var kill_throw_body_m: float = 0.90
+@export_range(0.0, 2.0) var kill_throw_head_m: float = 0.18
+@export_range(0.1, 2.0) var fall_body_seconds: float = 0.45
+@export_range(0.1, 2.0) var fall_head_seconds: float = 0.28
 
 @export_group("Zombies")
 @export_range(0.2, 3.0) var shamble_speed_min: float = 0.55
@@ -51,7 +72,10 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 @export_range(0.3, 2.0) var grab_reach: float = 0.95
 @export_range(1, 60) var max_zombies: int = 18
 ## Corpses left lying before the oldest one out of sight is taken away.
-@export_range(0, 40) var max_corpses: int = 10
+@export_range(0, 40) var max_corpses: int = 20
+## World decals/marks kept on surfaces and ground.
+@export_range(0, 128) var max_bullet_holes: int = 48
+@export_range(0, 256) var max_blood_stains: int = 96
 
 @export_group("Grab and bite")
 ## How long a grabbed person lives without help (s); every bite they took before shortens it.
@@ -104,6 +128,24 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 @export_range(0.0, 0.5) var grab_pull_seconds: float = 0.18
 ## Seconds of black before the end card.
 @export_range(0.0, 10.0) var death_fade_seconds: float = 3.5
+## Tiered trauma shake values (0..1), decay (1/s), max offset (m) and max roll (degrees).
+@export_range(0.0, 1.0) var trauma_shot: float = 0.18
+@export_range(0.0, 1.0) var trauma_hit: float = 0.34
+@export_range(0.0, 1.0) var trauma_kill: float = 0.58
+@export_range(0.0, 1.0) var trauma_head_kill: float = 0.82
+@export_range(0.1, 10.0) var trauma_decay: float = 2.4
+@export var shake_max_offset: Vector2 = Vector2(0.026, 0.020)
+@export_range(0.0, 8.0) var shake_max_roll_deg: float = 1.5
+## Hit-stop freeze on head kills (real seconds) and slowed simulation time scale.
+@export_range(0.0, 0.2) var hit_stop_head_seconds: float = 0.05
+@export_range(0.0, 1.0) var hit_stop_time_scale: float = 0.05
+## Low shot layer and kill confirmation loudness (dB).
+@export_range(-24.0, 12.0) var shot_body_db: float = -2.0
+@export_range(-24.0, 12.0) var kill_thump_db: float = -1.5
+@export_range(-24.0, 12.0) var head_crack_db: float = 0.5
+## Second-order view recoil spring.
+@export_range(20.0, 500.0) var recoil_spring_stiffness: float = 185.0
+@export_range(1.0, 60.0) var recoil_spring_damping: float = 19.0
 
 
 ## The tuned resource when it exists, else the defaults above.
@@ -127,3 +169,74 @@ func phase_at(seconds: float) -> int:
 ## How long a grab lasts for someone who was bitten `bites` times before.
 func grab_time_for(bites: int) -> float:
 	return maxf(grab_seconds_min, grab_seconds - grab_shorter_per_bite * float(bites))
+
+
+## Maximum hit points for a zombie kind (`&"common"` or `&"tough"`).
+func health_for_kind(kind: StringName) -> int:
+	return tough_health if kind == &"tough" else zombie_health
+
+
+## Target HP table for every zombie kind.
+func targets_table() -> Dictionary[StringName, int]:
+	return {&"common": zombie_health, &"tough": tough_health}
+
+
+## Weapon data table used by combat and `fight_table_test.gd`.
+func weapons_table() -> Dictionary[StringName, Dictionary]:
+	return {
+		&"pistol": {
+			"fire_interval": fire_interval,
+			"damage": {
+				&"head": damage_head,
+				&"chest": damage_body,
+				&"shoulder": damage_body,
+				&"leg": damage_limb,
+			},
+		},
+	}
+
+
+## Single unified hit-reaction table by body zone (`&"head"`, `&"chest"`, `&"shoulder"`, `&"leg"`).
+func reaction_table() -> Dictionary[StringName, Dictionary]:
+	return {
+		&"head": {"distance_m": kill_throw_head_m, "duration_s": fall_head_seconds, "impulse": 2.2, "yaw_deg": 0.0, "fold": 0.0, "dip_m": 0.0},
+		&"chest": {"distance_m": step_back_chest_m, "duration_s": stagger_body, "impulse": 1.15, "yaw_deg": 0.0, "fold": 1.0, "dip_m": 0.0},
+		&"shoulder": {"distance_m": step_back_shoulder_m, "duration_s": stagger_body, "impulse": 0.9, "yaw_deg": turn_shoulder_deg, "fold": 0.35, "dip_m": 0.0},
+		&"leg": {"distance_m": stumble_leg_m, "duration_s": stagger_leg, "impulse": 0.55, "yaw_deg": 12.0, "fold": 0.25, "dip_m": 0.11},
+	}
+
+
+## Rounds and time-to-kill (first shot at t = 0) for one weapon, target kind, and hit zone.
+func ttk_for(weapon_id: StringName, target_id: StringName, zone: StringName) -> Dictionary:
+	var weapons: Dictionary[StringName, Dictionary] = weapons_table()
+	var targets: Dictionary[StringName, int] = targets_table()
+	if not weapons.has(weapon_id) or not targets.has(target_id):
+		return {"hp": 0, "damage": 0, "rounds": 0, "seconds": 0.0}
+	var weapon: Dictionary = weapons[weapon_id]
+	var dmg_map: Dictionary = weapon["damage"]
+	var dmg: int = int(dmg_map.get(zone, 0))
+	var hp: int = targets[target_id]
+	var interval: float = float(weapon["fire_interval"])
+	var shots: int = ceili(float(hp) / float(maxi(dmg, 1))) if dmg > 0 else 999
+	return {"hp": hp, "damage": dmg, "rounds": shots, "seconds": float(maxi(shots - 1, 0)) * interval}
+
+
+## Problems found when checking every weapon/target/zone entry against the configured TTK band.
+func band_problems() -> PackedStringArray:
+	var problems: PackedStringArray = PackedStringArray()
+	for weapon_id: StringName in weapons_table():
+		for target_id: StringName in targets_table():
+			var head: Dictionary = ttk_for(weapon_id, target_id, &"head")
+			if int(head["rounds"]) != 1:
+				problems.append("%s/%s/head: %d rounds (expected 1)" % [weapon_id, target_id, int(head["rounds"])])
+			for body_zone: StringName in [&"chest", &"shoulder"]:
+				var body: Dictionary = ttk_for(weapon_id, target_id, body_zone)
+				var sec: float = float(body["seconds"])
+				var lo: float = ttk_tough_body_min_s if target_id == &"tough" else ttk_common_body_min_s
+				var hi: float = ttk_tough_body_max_s if target_id == &"tough" else ttk_common_body_max_s
+				if sec < lo - 0.001 or sec > hi + 0.001:
+					problems.append("%s/%s/%s: %.2f s (%d rounds) outside [%.2f, %.2f]" % [weapon_id, target_id, body_zone, sec, int(body["rounds"]), lo, hi])
+			var leg: Dictionary = ttk_for(weapon_id, target_id, &"leg")
+			if float(leg["seconds"]) > ttk_limb_max_s + 0.001:
+				problems.append("%s/%s/leg: %.2f s (%d rounds) above %.2f" % [weapon_id, target_id, float(leg["seconds"]), int(leg["rounds"]), ttk_limb_max_s])
+	return problems

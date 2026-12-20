@@ -115,6 +115,30 @@ func head_part_nodes() -> Array[MeshInstance3D]:
 	return out
 
 
+## Meshes removed when a head bursts (head, hair, hat, glasses), leaving the folded hood on the shoulders.
+func severable_head_nodes() -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	for key: String in _nodes:
+		if key == CharacterCatalog.KEY_HEAD or key.begins_with("hair/") or key.begins_with("hat/") \
+				or key.begins_with("glasses/"):
+			for node: Variant in _nodes[key]:
+				var mi: MeshInstance3D = node as MeshInstance3D
+				if mi != null:
+					out.append(mi)
+	return out
+
+
+## Restores visibility on head, hair, hat, and glasses nodes after a corpse is recycled.
+func restore_head_nodes(appearance: CharacterAppearance) -> void:
+	for key: String in _nodes:
+		if key.begins_with("hair/") or key.begins_with("hat/") or key.begins_with("glasses/"):
+			for node: Variant in _nodes[key]:
+				var mi: MeshInstance3D = node as MeshInstance3D
+				if mi != null:
+					mi.visible = true
+	_apply_head_visibility(catalog.hidden_head_nodes(appearance))
+
+
 ## Meshes of the upper-body garment (torso and sleeves), excluding the collar hood.
 func top_part_nodes() -> Array[MeshInstance3D]:
 	var out: Array[MeshInstance3D] = []

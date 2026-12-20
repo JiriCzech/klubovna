@@ -8,6 +8,8 @@ extends SkeletonModifier3D
 ## puts it right after the posture, so the spring bones, the hand rest and the item hold work on its pose.
 ## Turns are about the skeleton's own axes (X to the character's left, Y up, the face towards +Z).
 
+enum FallStyle { BACK, FACE, SIDE_LEFT, SIDE_RIGHT, DROP }
+
 const EASE_RATE: float = 9.0
 const SPRING_STIFFNESS: float = 150.0
 const SPRING_DAMPING: float = 7.0
@@ -37,6 +39,10 @@ var _torso: Vector3 = Vector3.ZERO
 var _torso_speed: Vector3 = Vector3.ZERO
 var _head: Vector3 = Vector3.ZERO
 var _head_speed: Vector3 = Vector3.ZERO
+var _fold: float = 0.0
+var _twist: float = 0.0
+var _stumble: float = 0.0
+var _stumble_side: float = 1.0
 var _time: float = 0.0
 var _bones: Dictionary[String, int] = {}
 
@@ -59,6 +65,25 @@ func impulse(world_direction: Vector3, strength: float, on_head: bool = false) -
 		_head_speed += axis * strength * 4.0
 
 
+## Zone-specific hit pose on top of the spring impulse (`&"head"`, `&"chest"`, `&"shoulder"`, `&"leg"`).
+func react_part(zone: StringName, world_direction: Vector3, side_sign: float = 1.0, strength: float = 1.0) -> void:
+	match zone:
+		&"head":
+			impulse(world_direction, 2.2 * strength, true)
+		&"chest":
+			_fold = 1.0
+			impulse(world_direction, 1.15 * strength, false)
+		&"shoulder":
+			_twist = clampf(side_sign, -1.0, 1.0)
+			impulse(world_direction, 0.9 * strength, false)
+		&"leg":
+			_stumble = 1.0
+			_stumble_side = -1.0 if side_sign < 0.0 else 1.0
+			impulse(world_direction, 0.55 * strength, false)
+		_:
+			impulse(world_direction, strength, false)
+
+
 ## Puts every weight at its value at once (a character placed already lying, a test).
 func snap() -> void:
 	_eased[&"shamble"] = shamble
@@ -67,6 +92,13 @@ func snap() -> void:
 	_eased[&"brace"] = brace
 	_eased[&"cower"] = cower
 	_eased[&"slack"] = slack
+	_torso = Vector3.ZERO
+	_torso_speed = Vector3.ZERO
+	_head = Vector3.ZERO
+	_head_speed = Vector3.ZERO
+	_fold = 0.0
+	_twist = 0.0
+	_stumble = 0.0
 
 
 func _skeleton_changed(_old_skeleton: Skeleton3D, _new_skeleton: Skeleton3D) -> void:
@@ -92,6 +124,9 @@ func _process_modification_with_delta(delta: float) -> void:
 	_eased[&"cower"] = lerpf(_eased[&"cower"], cower, blend)
 	_eased[&"slack"] = lerpf(_eased[&"slack"], slack, blend * 0.7)
 	_step_springs(delta)
+	_fold = maxf(_fold - 4.2 * delta, 0.0)
+	_twist = move_toward(_twist, 0.0, 4.6 * delta)
+	_stumble = maxf(_stumble - 3.8 * delta, 0.0)
 	var w_shamble: float = _eased[&"shamble"]
 	var w_reach: float = _eased[&"reach"]
 	var w_bite: float = _eased[&"bite"]
@@ -99,15 +134,19 @@ func _process_modification_with_delta(delta: float) -> void:
 	var w_cower: float = _eased[&"cower"]
 	var w_slack: float = _eased[&"slack"]
 	var idle: bool = w_shamble + w_reach + w_bite + w_brace + w_cower + w_slack < 0.002
-	if idle and _torso.length() < 0.001 and _head.length() < 0.001:
+	if idle and _torso.length() < 0.001 and _head.length() < 0.001 \
+			and _fold < 0.002 and absf(_twist) < 0.002 and _stumble < 0.002:
 		return
 	var to_skel: Transform3D = skel.global_transform.affine_inverse()
 
-	# The torso: a lean forward (the dead, reaching, biting) or back (bracing), and the hit springs.
+	# The torso: a lean forward (the dead, reaching, biting, gut fold) or back (bracing), twist, and hit springs.
 	var sway: float = sin(_time * 1.7 + quirk * 2.0)
-	var lean: float = w_shamble * (0.20 + 0.04 * sway) + w_reach * 0.22 + w_bite * 0.18 - w_brace * 0.22 - w_slack * 0.1
+	var lean: float = w_shamble * (0.20 + 0.04 * sway) + w_reach * 0.22 + w_bite * 0.18 - w_brace * 0.22 - w_slack * 0.1 + _fold * 0.42
 	_turn(skel, "Spine", Vector3.RIGHT, lean * 0.4)
 	_turn(skel, "Chest", Vector3.RIGHT, lean * 0.6)
+	if absf(_twist) > 0.002:
+		_turn(skel, "Spine", Vector3.UP, _twist * 0.20)
+		_turn(skel, "Chest", Vector3.UP, _twist * 0.30)
 	if w_shamble > 0.001:
 		_turn(skel, "Chest", Vector3.BACK, w_shamble * 0.10 * quirk * sway)
 	if _torso.length() > 0.0001:
@@ -167,6 +206,15 @@ func _process_modification_with_delta(delta: float) -> void:
 			_turn(skel, "Neck", _head.normalized(), _head.length() * 0.4)
 			_turn(skel, "Head", _head.normalized(), _head.length() * 0.6)
 
+	# Leg stumble: knee buckle on the hit side and pelvis dip.
+	if _stumble > 0.002:
+		var leg_side: String = "Left" if _stumble_side >= 0.0 else "Right"
+		_turn(skel, leg_side + "UpperLeg", Vector3.RIGHT, -0.52 * _stumble)
+		_turn(skel, leg_side + "LowerLeg", Vector3.RIGHT, 0.78 * _stumble)
+		var hips_bone: int = _bone(skel, "Hips")
+		if hips_bone >= 0:
+			skel.set_bone_pose_position(hips_bone, skel.get_bone_pose_position(hips_bone) + Vector3.DOWN * 0.11 * _stumble)
+
 	# Dead: the legs give way.
 	if w_slack > 0.001:
 		for side: String in ["Left", "Right"]:
@@ -211,13 +259,31 @@ func _turn(skel: Skeleton3D, bone_name: String, axis: Vector3, angle: float) -> 
 	skel.set_bone_pose_rotation(bone, (local_turn * skel.get_bone_pose_rotation(bone)).normalized())
 
 
-## The rig's transform while falling dead: turned about the feet by `amount` (0 standing, 1 lying) towards
-## `fall_direction` (world, horizontal), lifted a little so the body lies on the ground and not in it.
-static func fall_transform(standing: Transform3D, fall_direction: Vector3, amount: float) -> Transform3D:
-	var flat: Vector3 = Vector3(fall_direction.x, 0.0, fall_direction.z)
-	if flat.length() < 0.001:
-		flat = -standing.basis.z
-	var axis: Vector3 = Vector3.UP.cross(flat.normalized()).normalized()
-	var eased: float = amount * amount * (3.0 - 2.0 * amount)
-	var turn: Basis = Basis(axis, eased * deg_to_rad(86.0))
-	return Transform3D(turn * standing.basis, standing.origin + Vector3.UP * 0.1 * eased)
+## The rig's transform while falling dead: turned about the feet by `amount` (0 standing, 1 lying) according to
+## `style` (`FallStyle.BACK`, `FACE`, `SIDE_LEFT`, `SIDE_RIGHT`, or fast-drop `DROP` for head kills).
+static func fall_transform(standing: Transform3D, fall_direction: Vector3, amount: float, style: int = 0) -> Transform3D:
+	var t: float = clampf(amount, 0.0, 1.0)
+	var eased: float = (1.0 - pow(1.0 - t, 2.2)) if style == FallStyle.DROP else (t * t * (3.0 - 2.0 * t))
+	var turn: Basis = Basis.IDENTITY
+	var lift: float = 0.10
+	match style:
+		FallStyle.FACE:
+			turn = Basis(Vector3.UP, deg_to_rad(10.0) * eased) * Basis(Vector3.RIGHT, eased * deg_to_rad(85.0))
+			lift = 0.11
+		FallStyle.SIDE_LEFT:
+			turn = Basis(Vector3.UP, deg_to_rad(28.0) * eased) * Basis(Vector3.BACK, eased * deg_to_rad(86.0))
+			lift = 0.11
+		FallStyle.SIDE_RIGHT:
+			turn = Basis(Vector3.UP, deg_to_rad(-28.0) * eased) * Basis(Vector3.BACK, -eased * deg_to_rad(86.0))
+			lift = 0.11
+		FallStyle.DROP:
+			turn = Basis(Vector3.RIGHT, -eased * deg_to_rad(84.0))
+			lift = 0.09
+		_:
+			var flat: Vector3 = Vector3(fall_direction.x, 0.0, fall_direction.z)
+			if flat.length() < 0.001:
+				flat = -standing.basis.z
+			var axis: Vector3 = Vector3.UP.cross(flat.normalized()).normalized()
+			turn = Basis(axis, eased * deg_to_rad(86.0))
+			lift = 0.10
+	return Transform3D(turn * standing.basis, standing.origin + Vector3.UP * lift * eased)

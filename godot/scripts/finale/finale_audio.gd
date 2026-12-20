@@ -28,6 +28,27 @@ var _heart_left: float = 0.0
 var missing: PackedStringArray = PackedStringArray()
 
 
+func stop_all() -> void:
+	for player: AudioStreamPlayer3D in _pool_3d:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	for player: AudioStreamPlayer in _pool_2d:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	for sound_key: StringName in _loops:
+		var loop_player: AudioStreamPlayer = _loops[sound_key]
+		if is_instance_valid(loop_player):
+			loop_player.stop()
+			loop_player.stream = null
+	_streams.clear()
+
+
+func _exit_tree() -> void:
+	stop_all()
+
+
 func _ready() -> void:
 	for index: int in range(POOL_3D):
 		var player: AudioStreamPlayer3D = AudioStreamPlayer3D.new()

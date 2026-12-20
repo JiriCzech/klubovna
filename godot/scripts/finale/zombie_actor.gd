@@ -35,22 +35,25 @@ const VOICE_PITCH_MIN: float = 0.86
 const VOICE_PITCH_MAX: float = 1.10
 ## Hit boxes: bone -> [part, shape radius, share of the bone's length (0 = a ball on the joint)].
 const HIT_BOXES: Dictionary[String, Array] = {
-	"Head": [FinaleState.PART_HEAD, 0.115, 0.0],
-	"Chest": [FinaleState.PART_BODY, 0.17, 1.0],
-	"Spine": [FinaleState.PART_BODY, 0.16, 1.0],
-	"Hips": [FinaleState.PART_BODY, 0.165, 1.0],
-	"LeftUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0],
-	"RightUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0],
-	"LeftLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0],
-	"RightLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0],
-	"LeftUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0],
-	"RightUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0],
-	"LeftLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0],
-	"RightLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0],
+	"Head": [FinaleState.PART_HEAD, 0.115, 0.0, &"head", 0.0],
+	"Chest": [FinaleState.PART_BODY, 0.17, 1.0, &"chest", 0.0],
+	"Spine": [FinaleState.PART_BODY, 0.16, 1.0, &"chest", 0.0],
+	"Hips": [FinaleState.PART_BODY, 0.165, 1.0, &"chest", 0.0],
+	"LeftShoulder": [FinaleState.PART_BODY, 0.085, 1.0, &"shoulder", 1.0],
+	"RightShoulder": [FinaleState.PART_BODY, 0.085, 1.0, &"shoulder", -1.0],
+	"LeftUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0, &"shoulder", 1.0],
+	"RightUpperArm": [FinaleState.PART_LIMB, 0.065, 1.0, &"shoulder", -1.0],
+	"LeftLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0, &"shoulder", 1.0],
+	"RightLowerArm": [FinaleState.PART_LIMB, 0.055, 1.0, &"shoulder", -1.0],
+	"LeftUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0, &"leg", 1.0],
+	"RightUpperLeg": [FinaleState.PART_LIMB, 0.085, 1.0, &"leg", -1.0],
+	"LeftLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0, &"leg", 1.0],
+	"RightLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0, &"leg", -1.0],
 }
 
 ## The id of this zombie in `FinaleState`.
 var zombie_id: int = 0
+var kind: StringName = &"common"
 var appearance: CharacterAppearance = null
 var config: FinaleConfig = null
 var rig: CharacterRig = null
@@ -72,15 +75,23 @@ var _agent: NavigationAgent3D = null
 var _hitboxes: Array[Area3D] = []
 var _mode_left: float = 0.0
 var _push: Vector3 = Vector3.ZERO
+var _push_decel: float = 3.5
 var _yaw: float = 0.0
+var _yaw_kick_left: float = 0.0
+var _yaw_kick_rate: float = 0.0
 var _repath_left: float = 0.0
 var _fall_direction: Vector3 = Vector3.FORWARD
 var _fall: float = 0.0
+var _fall_duration: float = FALL_SECONDS
+var _fall_style: int = CharacterAction.FallStyle.BACK
+var _settle_left: float = 0.0
 var _hold_offset: Vector3 = Vector3.ZERO
 var _victim: Node3D = null
 var _groan_left: float = 0.0
 var _voice_pitch: float = 1.0
 var _last_voice: StringName = &""
+var _voice_player: AudioStreamPlayer3D = null
+var _voice_stream: AudioStream = null
 var _safe_velocity: Vector3 = Vector3.ZERO
 var _has_safe: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -180,32 +191,92 @@ func head_point() -> Vector3:
 	return _bone_world("Head", Vector3.UP * 1.55) + Vector3.UP * 0.07
 
 
-## A hit that `FinaleState` has already counted: the body's answer. `direction` is the way the bullet travelled.
-func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool) -> void:
+func fall_progress() -> float:
+	return _fall
+
+
+func fall_style() -> int:
+	return _fall_style
+
+
+func hitbox_rids() -> Array[RID]:
+	var rids: Array[RID] = []
+	for area: Area3D in _hitboxes:
+		if is_instance_valid(area):
+			rids.append(area.get_rid())
+	return rids
+
+
+## Cuts off this zombie's voice immediately if its pooled player is still playing its clip.
+func stop_voice() -> void:
+	if _voice_player != null and is_instance_valid(_voice_player) and _voice_player.playing and _voice_player.stream == _voice_stream:
+		_voice_player.stop()
+	_voice_player = null
+	_voice_stream = null
+
+
+## A hit that `FinaleState` or `NightYard` has already counted: the body's answer. `direction` is the way the bullet travelled.
+func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool, bone_name: String = "") -> void:
 	if not is_active():
 		return
+	var cfg: FinaleConfig = config if config != null else FinaleConfig.new()
 	var head: bool = part == FinaleState.PART_HEAD
-	if rig != null:
+	var resolved: Dictionary = _resolve_zone(part, bone_name, point)
+	var zone: StringName = resolved["zone"]
+	var side_sign: float = float(resolved["side"])
+	var table: Dictionary[StringName, Dictionary] = cfg.reaction_table()
+	var entry: Dictionary = table.get(zone, table[&"chest"])
+	if rig != null and not (killed and head):
 		CharacterWounds.add(rig, point, normal, CharacterWounds.Kind.CUT if part == FinaleState.PART_HATCHET else CharacterWounds.Kind.BULLET)
-	CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
 	if action != null:
-		action.impulse(direction, 1.6 if head else (1.0 if part != FinaleState.PART_LIMB else 0.5), head)
+		action.react_part(zone, direction, side_sign)
 	if killed:
-		# A head shot drops it without a sound of its own.
-		if not head and _rng.randf() < DEATH_CRY_CHANCE:
+		stop_voice()
+		if head and rig != null:
+			rig.set_head_gone(true)
+		elif not head and _rng.randf() < DEATH_CRY_CHANCE:
 			_voice(VOICE_DEATH, -2.0)
-		die(direction)
+		die(direction, head)
 		return
+	# Non-lethal hit: blood spray is fired here for legacy callers; `FightFeedback` fires its own richer burst when wired.
 	if _rng.randf() < HIT_CRY_CHANCE:
 		_voice(VOICE_HIT, -1.0)
 		_groan_left = maxf(_groan_left, 1.5)
+	var flat_dir: Vector3 = Vector3(direction.x, 0.0, direction.z)
+	if flat_dir.length() < 0.001:
+		flat_dir = -global_basis.z
+	flat_dir = flat_dir.normalized()
+	var dist: float = float(entry["distance_m"])
+	var duration: float = maxf(float(entry["duration_s"]), 0.08)
+	_push = flat_dir * (2.0 * dist / duration)
+	_push_decel = 2.0 * dist / (duration * duration)
+	if zone == &"shoulder":
+		var yaw_rad: float = deg_to_rad(float(entry["yaw_deg"])) * side_sign
+		_yaw_kick_left = 0.22
+		_yaw_kick_rate = yaw_rad / 0.22
 	if part == FinaleState.PART_LIMB:
-		_push = Vector3(direction.x, 0.0, direction.z).normalized() * 0.6
 		if mode != Mode.HOLD:
-			_set_mode(Mode.STAGGER, config.stagger_limb)
+			_set_mode(Mode.STAGGER, duration)
 		return
-	_push = Vector3(direction.x, 0.0, direction.z).normalized() * 1.4
-	_set_mode(Mode.STAGGER, config.stagger_body)
+	_set_mode(Mode.STAGGER, duration)
+
+
+func _resolve_zone(part: StringName, bone_name: String, world_point: Vector3) -> Dictionary:
+	if part == FinaleState.PART_HEAD:
+		return {"zone": &"head", "side": 0.0}
+	if not bone_name.is_empty() and HIT_BOXES.has(bone_name):
+		var cfg_row: Array = HIT_BOXES[bone_name]
+		var z: StringName = cfg_row[3]
+		var s: float = float(cfg_row[4])
+		if bone_name == "Chest":
+			var local_x: float = (global_transform.affine_inverse() * world_point).x
+			if absf(local_x) > 0.115:
+				return {"zone": &"shoulder", "side": signf(local_x)}
+		return {"zone": z, "side": s}
+	if part == FinaleState.PART_LIMB:
+		var local_pt: Vector3 = global_transform.affine_inverse() * world_point
+		return {"zone": &"leg" if local_pt.y < 0.85 else &"shoulder", "side": 1.0 if local_pt.x >= 0.0 else -1.0}
+	return {"zone": &"chest", "side": 0.0}
 
 
 ## Takes hold of `victim` (the state said yes): stands in front of them, `distance` away, and bites.
@@ -224,6 +295,7 @@ func let_go(shoved: bool) -> void:
 		return
 	if shoved:
 		_push = _hold_offset.normalized() * 1.6
+		_push_decel = 3.5
 		_set_mode(Mode.STAGGER, 0.8)
 	else:
 		_set_mode(Mode.RECOVER, 0.5)
@@ -235,13 +307,39 @@ func feed() -> void:
 		_set_mode(Mode.FEED, _rng.randf_range(3.0, 6.0))
 
 
-## Falls dead towards `direction` (world).
-func die(direction: Vector3) -> void:
+## Falls dead towards `direction` (world). `head_kill` picks the fast drop and short throw.
+func die(direction: Vector3, head_kill: bool = false) -> void:
 	if mode == Mode.DOWN:
 		return
+	stop_voice()
+	var cfg: FinaleConfig = config if config != null else FinaleConfig.new()
 	_victim = null
-	_fall_direction = direction
+	var flat_dir: Vector3 = Vector3(direction.x, 0.0, direction.z)
+	if flat_dir.length() < 0.001:
+		flat_dir = -global_basis.z
+	flat_dir = flat_dir.normalized()
+	_fall_direction = flat_dir
 	_fall = 0.0
+	_settle_left = 0.25
+	_yaw_kick_left = 0.0
+	var local_dir: Vector3 = global_basis.inverse() * flat_dir
+	var throw_m: float = cfg.kill_throw_body_m
+	if head_kill:
+		_fall_style = CharacterAction.FallStyle.DROP
+		_fall_duration = maxf(cfg.fall_head_seconds, 0.08)
+		throw_m = cfg.kill_throw_head_m
+	else:
+		_fall_duration = maxf(cfg.fall_body_seconds, 0.08)
+		if local_dir.z < -0.35:
+			_fall_style = CharacterAction.FallStyle.BACK
+		elif local_dir.z > 0.35:
+			_fall_style = CharacterAction.FallStyle.FACE
+		elif local_dir.x >= 0.0:
+			_fall_style = CharacterAction.FallStyle.SIDE_LEFT
+		else:
+			_fall_style = CharacterAction.FallStyle.SIDE_RIGHT
+	_push = flat_dir * (2.0 * throw_m / _fall_duration)
+	_push_decel = 2.0 * throw_m / (_fall_duration * _fall_duration)
 	_set_mode(Mode.DOWN)
 	collision_layer = 0
 	collision_mask = ClubhouseRoom.PHYSICS_WORLD
@@ -256,18 +354,26 @@ func die(direction: Vector3) -> void:
 	if audio != null:
 		audio.play_at(&"body_fall", global_position, -4.0, _rng.randf_range(0.9, 1.1))
 	rig.set_animation_speed(1.0)
-	rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.3)
-	CharacterWounds.stain(get_parent(), global_position + direction.normalized() * 0.6, _rng.randf_range(0.7, 1.1))
+	rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.25)
+	CharacterWounds.stain(get_parent(), global_position + flat_dir * (throw_m * 0.75 + 0.25), _rng.randf_range(0.75, 1.15), cfg.max_blood_stains)
 	fell.emit(self)
 
 
 ## Starts lying where a friend fell and gets up as one of the dead, turning over `RISE_SECONDS`.
 func rise(fall_direction: Vector3) -> void:
+	set_physics_process(true)
 	_fall_direction = fall_direction
+	_fall_style = CharacterAction.FallStyle.BACK
+	_fall_duration = FALL_SECONDS
 	_fall = 1.0
+	_push = Vector3.ZERO
 	decay = 0.0
-	CharacterZombie.apply(rig, 0.0, look_seed)
+	if rig != null:
+		rig.set_head_gone(false)
+		rig.set_animation_speed(1.0)
+		CharacterZombie.apply(rig, 0.0, look_seed)
 	if action != null:
+		action.active = true
 		action.slack = 1.0
 		action.shamble = 0.0
 		action.snap()
@@ -277,12 +383,23 @@ func rise(fall_direction: Vector3) -> void:
 
 ## Ready to be used again for a new zombie (the director's pool).
 func recycle() -> void:
+	set_physics_process(true)
+	stop_voice()
 	mode = Mode.IDLE
 	target = null
 	target_id = 0
 	_victim = null
 	lure = Vector3.INF
 	_fall = 0.0
+	_fall_style = CharacterAction.FallStyle.BACK
+	_fall_duration = FALL_SECONDS
+	_push = Vector3.ZERO
+	_push_decel = 3.5
+	_yaw_kick_left = 0.0
+	_settle_left = 0.0
+	if rig != null:
+		rig.set_head_gone(false)
+		rig.set_animation_speed(1.0)
 	_apply_fall()
 	collision_layer = FinaleArena.PHYSICS_ZOMBIE
 	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
@@ -290,6 +407,7 @@ func recycle() -> void:
 		area.collision_layer = FinaleArena.PHYSICS_HITBOX
 	_agent.avoidance_enabled = true
 	if action != null:
+		action.active = true
 		action.slack = 0.0
 		action.shamble = 0.65
 		action.snap()
@@ -308,6 +426,11 @@ func _set_mode(new_mode: Mode, seconds: float = 0.0) -> void:
 func _physics_process(delta: float) -> void:
 	_mode_left -= delta
 	var wish: Vector3 = Vector3.ZERO
+	if _yaw_kick_left > 0.0:
+		var step: float = minf(delta, _yaw_kick_left)
+		_yaw_kick_left -= step
+		_yaw += _yaw_kick_rate * step
+		rotation = Vector3(0.0, _yaw, 0.0)
 	match mode:
 		Mode.IDLE:
 			pass
@@ -320,7 +443,7 @@ func _physics_process(delta: float) -> void:
 				_set_mode(Mode.CHASE)
 		Mode.STAGGER:
 			wish = _push
-			_push = _push.move_toward(Vector3.ZERO, 3.5 * delta)
+			_push = _push.move_toward(Vector3.ZERO, _push_decel * delta)
 			if _mode_left <= 0.0:
 				_set_mode(Mode.CHASE)
 		Mode.HOLD:
@@ -335,8 +458,19 @@ func _physics_process(delta: float) -> void:
 				_set_mode(Mode.CHASE)
 		Mode.DOWN:
 			if _fall < 1.0:
-				_fall = minf(_fall + delta / FALL_SECONDS, 1.0)
+				_fall = minf(_fall + delta / maxf(_fall_duration, 0.08), 1.0)
 				_apply_fall()
+			wish = _push
+			_push = _push.move_toward(Vector3.ZERO, _push_decel * delta)
+			if _fall >= 1.0 and _push.length_squared() <= 0.0004 and is_on_floor():
+				_settle_left -= delta
+				if _settle_left <= 0.0:
+					if rig != null:
+						rig.set_animation_speed(0.0)
+					if action != null:
+						action.active = false
+					set_physics_process(false)
+					return
 		Mode.RISE:
 			var progress: float = clampf(1.0 - _mode_left / RISE_SECONDS, 0.0, 1.0)
 			_fall = 1.0 - smoothstep(0.35, 1.0, progress)
@@ -431,7 +565,8 @@ func bite_now() -> void:
 
 func _move(wish: Vector3, delta: float) -> void:
 	if mode == Mode.DOWN or mode == Mode.RISE:
-		velocity = Vector3(0.0, velocity.y - GRAVITY * delta, 0.0) if not is_on_floor() else Vector3.ZERO
+		var vert_down: float = 0.0 if is_on_floor() else velocity.y - GRAVITY * delta
+		velocity = Vector3(wish.x, vert_down, wish.z)
 		move_and_slide()
 		return
 	var horizontal: Vector3 = wish
@@ -481,14 +616,17 @@ func _voice(sounds: Array[StringName], volume_db: float) -> void:
 	if sounds[index] == _last_voice:
 		index = (index + 1) % sounds.size()
 	_last_voice = sounds[index]
-	audio.play_at(_last_voice, global_position + Vector3.UP * 1.5, volume_db, _voice_pitch * _rng.randf_range(0.96, 1.04))
+	var player: AudioStreamPlayer3D = audio.play_at(_last_voice, global_position + Vector3.UP * 1.5, volume_db, _voice_pitch * _rng.randf_range(0.96, 1.04))
+	if player != null:
+		_voice_player = player
+		_voice_stream = player.stream
 
 
 func _apply_fall() -> void:
 	if rig == null:
 		return
 	var local_direction: Vector3 = global_basis.inverse() * _fall_direction
-	rig.transform = CharacterAction.fall_transform(Transform3D.IDENTITY, local_direction, _fall)
+	rig.transform = CharacterAction.fall_transform(Transform3D.IDENTITY, local_direction, _fall, _fall_style)
 
 
 func _bone_world(bone_name: String, fallback: Vector3) -> Vector3:
@@ -523,6 +661,8 @@ func _build_hitboxes() -> void:
 		area.set_meta(&"actor", self)
 		area.set_meta(&"part", cfg[0])
 		area.set_meta(&"bone", bone_name)
+		area.set_meta(&"zone", cfg[3])
+		area.set_meta(&"side", cfg[4])
 		holder.add_child(area)
 		var shape: CollisionShape3D = CollisionShape3D.new()
 		var radius: float = float(cfg[1])

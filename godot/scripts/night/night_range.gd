@@ -9,7 +9,7 @@ extends Node
 ## way to the player. The arena's `lane_east` spawn points (x 18) have no such way: they lie on a bank beside the
 ## walkable part of the lane (faillog 2026-12-11, 2026-12-13).
 ## Bodies kept for the range and how many of them are up at once.
-const BODIES: int = 18
+const BODIES: int = 34
 const UP_AT_ONCE: int = 14
 ## Seconds between two that set off.
 const SEND_GAP: float = 0.9
@@ -137,7 +137,7 @@ func _process(delta: float) -> void:
 	if from == Vector3.INF:
 		return
 	var seen: bool = _yard.entry_seen(_player.active_camera(), _yard.arena.on_navigation(from))
-	if _yard.send_body(from, here, _rng.randf() < RUNNER_SHARE) != null:
+	if _yard.send_body(from, here, _rng.randf() < RUNNER_SHARE, _player.active_camera()) != null:
 		sent += 1
 		if seen:
 			seen_starts += 1

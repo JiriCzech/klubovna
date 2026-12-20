@@ -1766,7 +1766,48 @@ func _run_range_test() -> void:
 		await _seconds(0.5)
 		if target.is_active() or _yard.kills != kills + 1:
 			problems.append("the rounds aimed at the head did not put it down (last hit '%s', %d kills)" % [_gun.last_hit, _yard.kills - kills])
+		if _gun.last_hit == String(FinaleState.PART_HEAD) and not target.rig.is_head_gone():
+			problems.append("the head kill did not burst the head")
+		if CharacterWounds.active_stain_count() < 1:
+			problems.append("no blood stain was left on the snow after a kill")
 		await _shot("r04_down", true)
+	# Penetration check: two zombies lined up; a head shot kills the front one and hits the rear one at half damage.
+	var aim_fwd: Vector3 = Vector3(NightRange.FACING.x, 0.0, NightRange.FACING.z).normalized()
+	var z_front: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 3.0, _player.global_position, false)
+	var z_rear: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 4.5, _player.global_position, false)
+	if z_front != null and z_rear != null:
+		z_front.speed = 0.0
+		z_rear.speed = 0.0
+		z_front.place(_player.global_position + aim_fwd * 3.0, -aim_fwd)
+		z_rear.place(_player.global_position + aim_fwd * 4.5, -aim_fwd)
+		await _frames(4)
+		var front_head: Vector3 = z_front.head_point()
+		var eye_pos: Vector3 = _player.eye_position()
+		var ray_dir: Vector3 = (front_head - eye_pos).normalized()
+		var rear_target: Vector3 = front_head + ray_dir * 1.15
+		var rear_chest_y: float = z_rear.chest_point().y - z_rear.global_position.y
+		z_rear.place(Vector3(rear_target.x, rear_target.y - rear_chest_y, rear_target.z), -aim_fwd)
+		_test_aim = true
+		_player.look_at_point(front_head)
+		await _frames(6)
+		var pen_before: int = _gun.penetrations
+		primary_click()
+		_test_aim = false
+		await _frames(1)
+		await _shot("r07_flash_and_corpse", true)
+		await _seconds(0.35)
+		if _gun.penetrations <= pen_before:
+			problems.append("penetration: shot through front zombie did not hit rear zombie (%d -> %d)" % [pen_before, _gun.penetrations])
+		print("RANGE_PENETRATION front_active=%s front_head_gone=%s rear_active=%s rear_head_gone=%s penetrations=%d" % [
+				z_front.is_active(), z_front.rig.is_head_gone(), z_rear.is_active(), z_rear.rig.is_head_gone(), _gun.penetrations])
+	# World bullet hole check (aim at ground in front).
+	var holes_before: int = _gun.bullet_holes_placed
+	_player.look_at_point(_player.global_position + aim_fwd * 4.0 + Vector3.DOWN * 0.1)
+	await _frames(3)
+	primary_click()
+	await _frames(2)
+	if _gun.bullet_holes_placed <= holes_before:
+		problems.append("world shot left no bullet hole (%d -> %d)" % [holes_before, _gun.bullet_holes_placed])
 	# The magazine is shot empty, the gun clicks, the reload fills it and the spare rounds stay full.
 	var guard: int = 0
 	while _gun.rounds > 0 and guard < 40:
@@ -1821,7 +1862,8 @@ func _run_range_test() -> void:
 		problems.append("only %d entry places lie on the walkable ground" % _yard.entry_points().size())
 	print("RANGE_ENTRIES %d places, %d off the ground, %d set off in view, %d times no hidden place" % [_yard.entry_points().size(),
 			_yard.entries_off, _range.seen_starts, _yard.entries_seen])
-	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d, tracers %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots, _gun.tracers])
+	print("RANGE_REPORT sent %d, up %d, kills %d, shots %d, tracers %d, stains %d, holes %d, pen %d" % [_range.sent, _range.up().size(), _yard.kills, _gun.shots, _gun.tracers,
+			CharacterWounds.active_stain_count(), _gun.bullet_holes_placed, _gun.penetrations])
 	if problems.is_empty():
 		print("RANGE_OK")
 	else:

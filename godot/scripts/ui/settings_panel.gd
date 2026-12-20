@@ -6,11 +6,14 @@ extends PanelContainer
 signal closed
 signal quality_changed(preset: int)
 
-const LABEL_WIDTH: float = 210.0
+const LABEL_WIDTH: float = 220.0
+const LEVEL_STEPS: PackedFloat32Array = [0.0, 0.5, 1.0]
 
 var _display_row: HBoxContainer = null
 var _fps_row: HBoxContainer = null
 var _quality_row: HBoxContainer = null
+var _shake_row: HBoxContainer = null
+var _hit_stop_row: HBoxContainer = null
 var _back: Button = null
 
 
@@ -18,7 +21,7 @@ func _init() -> void:
 	theme = UiKit.theme()
 	add_theme_stylebox_override("panel", UiKit.panel_style())
 	var column: VBoxContainer = VBoxContainer.new()
-	column.add_theme_constant_override("separation", 18)
+	column.add_theme_constant_override("separation", 13)
 	add_child(column)
 
 	var title: Label = Label.new()
@@ -66,6 +69,16 @@ func _init() -> void:
 		GameSettings.set_value(GameSettings.KEY_MOUSE, value))
 	column.add_child(_row("Citlivost myši", mouse))
 
+	_shake_row = UiKit.segmented(
+			PackedStringArray(["Vypnuto", "Jemné", "Plné"]), _level_index(GameSettings.screen_shake()),
+			func(index: int) -> void: _change(GameSettings.KEY_SHAKE, LEVEL_STEPS[index]))
+	column.add_child(_row("Otřesy kamery", _shake_row))
+
+	_hit_stop_row = UiKit.segmented(
+			PackedStringArray(["Vypnuto", "Jemné", "Plné"]), _level_index(GameSettings.hit_stop()),
+			func(index: int) -> void: _change(GameSettings.KEY_HIT_STOP, LEVEL_STEPS[index]))
+	column.add_child(_row("Zastavení při zásahu", _hit_stop_row))
+
 	var footer: HBoxContainer = HBoxContainer.new()
 	footer.alignment = BoxContainer.ALIGNMENT_END
 	column.add_child(footer)
@@ -111,8 +124,18 @@ func _set_quality(index: int) -> void:
 func _refresh() -> void:
 	UiKit.select_segment(_display_row, int(GameSettings.fullscreen()))
 	UiKit.select_segment(_fps_row, int(GameSettings.show_fps()))
+	UiKit.select_segment(_shake_row, _level_index(GameSettings.screen_shake()))
+	UiKit.select_segment(_hit_stop_row, _level_index(GameSettings.hit_stop()))
 	if is_visible_in_tree():
 		UiKit.select_segment(_quality_row, int(QualitySettings.load_preset()))
+
+
+static func _level_index(value: float) -> int:
+	if value <= 0.01:
+		return 0
+	if value < 0.75:
+		return 1
+	return 2
 
 
 static func _mouse_text(value: float) -> String:

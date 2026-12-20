@@ -8,6 +8,8 @@ const KEY_FULLSCREEN: String = "fullscreen"
 const KEY_VSYNC: String = "vsync"
 const KEY_SHOW_FPS: String = "show_fps"
 const KEY_MOUSE: String = "mouse_sensitivity"
+const KEY_SHAKE: String = "screen_shake"
+const KEY_HIT_STOP: String = "hit_stop"
 const MOUSE_MIN: float = 0.2
 const MOUSE_MAX: float = 3.0
 const WINDOWED_SIZE: Vector2i = Vector2i(1600, 900)
@@ -25,6 +27,8 @@ static func defaults() -> Dictionary:
 		KEY_VSYNC: true,
 		KEY_SHOW_FPS: false,
 		KEY_MOUSE: 1.0,
+		KEY_SHAKE: 1.0,
+		KEY_HIT_STOP: 1.0,
 	}
 
 
@@ -42,6 +46,14 @@ static func show_fps() -> bool:
 
 static func mouse_sensitivity() -> float:
 	return clampf(float(_value(KEY_MOUSE)), MOUSE_MIN, MOUSE_MAX)
+
+
+static func screen_shake() -> float:
+	return clampf(float(_value(KEY_SHAKE)), 0.0, 1.0)
+
+
+static func hit_stop() -> float:
+	return clampf(float(_value(KEY_HIT_STOP)), 0.0, 1.0)
 
 
 static func set_value(key: String, value: Variant) -> void:

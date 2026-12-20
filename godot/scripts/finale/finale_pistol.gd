@@ -14,12 +14,25 @@ const FLASH_COLOR: Color = Color(1.0, 0.78, 0.45)
 const SLIDE_BACK_SECONDS: float = 0.035
 const SLIDE_RETURN_SECONDS: float = 0.07
 const KICK_DECAY: float = 11.0
+const KICK_SPRING_STIFFNESS: float = 280.0
+const KICK_SPRING_DAMPING: float = 22.0
+const MAX_CASINGS: int = 16
 const CASING_LIFETIME: float = 9.0
 
 static var _meshes: Dictionary[String, Mesh] = {}
 static var _info: Dictionary = {}
+static var _flash_mat_cache: StandardMaterial3D = null
+static var _flash_mesh_cache: ArrayMesh = null
+static var _casing_mat_cache: StandardMaterial3D = null
 
-## Recoil now (0..1, decays): the holder adds `kick_transform()` to where it holds the gun.
+
+static func clear_caches() -> void:
+	_meshes.clear()
+	_flash_mat_cache = null
+	_flash_mesh_cache = null
+	_casing_mat_cache = null
+
+## Recoil now (0..1.4, synced from the gun spring): the holder adds `kick_transform()` to where it holds the gun.
 var kick: float = 0.0
 var muzzle: Node3D = null
 var locked_back: bool = false
@@ -31,7 +44,13 @@ var _slide: MeshInstance3D = null
 var _mag: MeshInstance3D = null
 var _flash_light: OmniLight3D = null
 var _flash_sprite: MeshInstance3D = null
+var _smoke: GPUParticles3D = null
 var _flash_left: float = 0.0
+var _kick_pos: float = 0.0
+var _kick_vel: float = 0.0
+var _roll_pos: float = 0.0
+var _roll_vel: float = 0.0
+var _casings: Array[RigidBody3D] = []
 var _slide_tween: Tween = null
 var _eject: Vector3 = Vector3(0.016, 0.06, -0.03)
 var _slide_travel: float = 0.028
@@ -97,18 +116,28 @@ func _ready() -> void:
 	muzzle.add_child(_flash_light)
 	_flash_sprite = MeshInstance3D.new()
 	_flash_sprite.name = "Flash"
-	var quad: QuadMesh = QuadMesh.new()
-	quad.size = Vector2(0.09, 0.09)
-	quad.material = _flash_material()
-	_flash_sprite.mesh = quad
+	_flash_sprite.mesh = _build_flash_mesh()
 	_flash_sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_flash_sprite.position = Vector3(0.0, 0.0, -0.06)
+	_flash_sprite.position = Vector3(0.0, 0.0, -0.015)
 	_flash_sprite.visible = false
 	muzzle.add_child(_flash_sprite)
+	_smoke = _build_smoke()
+	muzzle.add_child(_smoke)
 
 
 func _process(delta: float) -> void:
-	kick = maxf(kick - KICK_DECAY * delta * maxf(kick, 0.15), 0.0)
+	var dt: float = minf(delta, 0.033)
+	_kick_vel += (-KICK_SPRING_STIFFNESS * _kick_pos - KICK_SPRING_DAMPING * _kick_vel) * dt
+	_kick_pos = clampf(_kick_pos + _kick_vel * dt, -0.25, 1.4)
+	_roll_vel += (-KICK_SPRING_STIFFNESS * 0.85 * _roll_pos - KICK_SPRING_DAMPING * 0.9 * _roll_vel) * dt
+	_roll_pos = clampf(_roll_pos + _roll_vel * dt, -0.8, 0.8)
+	if absf(_kick_pos) < 0.001 and absf(_kick_vel) < 0.01:
+		_kick_pos = 0.0
+		_kick_vel = 0.0
+	if absf(_roll_pos) < 0.001 and absf(_roll_vel) < 0.01:
+		_roll_pos = 0.0
+		_roll_vel = 0.0
+	kick = clampf(_kick_pos, 0.0, 1.4)
 	if _flash_left > 0.0:
 		_flash_left -= delta
 		if _flash_left <= 0.0:
@@ -116,24 +145,29 @@ func _process(delta: float) -> void:
 			_flash_sprite.visible = false
 
 
-## Where the holder should move the gun now: back and up by the recoil (in the item's own space).
+## Where the holder should move the gun now: back, up, and rolled by the damped gun spring.
 func kick_transform() -> Transform3D:
-	var amount: float = kick * kick
-	return Transform3D(Basis(Vector3.RIGHT, deg_to_rad(14.0) * amount), Vector3(0.0, 0.012 * amount, 0.05 * amount))
+	var kick_basis: Basis = Basis(Vector3.RIGHT, deg_to_rad(18.0) * _kick_pos) * Basis(Vector3.BACK, deg_to_rad(5.0) * _roll_pos)
+	return Transform3D(kick_basis, Vector3(0.0, 0.018 * maxf(_kick_pos, -0.1), 0.062 * maxf(_kick_pos, -0.12)))
 
 
 func muzzle_world() -> Vector3:
 	return muzzle.global_position if muzzle != null else global_position
 
 
-## A round goes: the flash, the slide, the casing, the kick. `last` locks the slide back.
+## A round goes: the flash, the smoke wisp, the slide, the casing, the spring kick. `last` locks the slide back.
 func fire(last: bool) -> void:
-	kick = 1.0
+	_kick_vel = clampf(_kick_vel + 21.0, -28.0, 28.0)
+	_roll_vel = clampf(_roll_vel + randf_range(-11.0, 11.0), -22.0, 22.0)
+	kick = clampf(_kick_pos, 0.0, 1.4)
 	_flash_left = FLASH_SECONDS
 	_flash_light.visible = true
 	_flash_sprite.visible = true
 	_flash_sprite.rotation = Vector3(0.0, 0.0, randf() * TAU)
-	_flash_sprite.scale = Vector3.ONE * randf_range(0.8, 1.25)
+	_flash_sprite.scale = Vector3.ONE * randf_range(0.85, 1.25)
+	if _smoke != null:
+		_smoke.restart()
+		_smoke.emitting = true
 	if _slide_tween != null and _slide_tween.is_valid():
 		_slide_tween.kill()
 	_slide_tween = create_tween()
@@ -146,7 +180,7 @@ func fire(last: bool) -> void:
 
 ## The trigger on an empty magazine: only the click and a small twitch.
 func click() -> void:
-	kick = maxf(kick, 0.12)
+	_kick_vel = clampf(_kick_vel + 2.5, -10.0, 10.0)
 
 
 ## The magazine out and a new one in over `seconds`; the slide goes forward at the end if it was locked.
@@ -178,6 +212,10 @@ func _throw_casing() -> void:
 	var parent: Node = _world_parent()
 	if parent == null:
 		return
+	while _casings.size() >= MAX_CASINGS:
+		var old: RigidBody3D = _casings.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
 	var body: RigidBody3D = RigidBody3D.new()
 	body.name = "Casing"
 	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
@@ -193,11 +231,15 @@ func _throw_casing() -> void:
 	shape.shape = capsule
 	body.add_child(shape)
 	var visual: MeshInstance3D = make_item("Item_Casing")
+	visual.layers = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | 4
+	visual.material_override = _casing_material()
+	visual.scale = Vector3.ONE * 1.45
 	body.add_child(visual)
 	parent.add_child(body)
 	body.global_transform = Transform3D(global_basis.orthonormalized(), to_global(_eject))
-	body.linear_velocity = (global_basis.x * randf_range(1.6, 2.4) + global_basis.y * randf_range(1.2, 1.8) + global_basis.z * 0.4)
+	body.linear_velocity = (global_basis.x * randf_range(1.15, 1.55) + global_basis.y * randf_range(1.45, 1.85) - global_basis.z * randf_range(0.65, 1.05))
 	body.angular_velocity = Vector3(randf_range(-30.0, 30.0), randf_range(-30.0, 30.0), randf_range(-30.0, 30.0))
+	_casings.append(body)
 	var landed: Array[bool] = [false]
 	body.body_entered.connect(func(_other: Node) -> void:
 		if not landed[0]:
@@ -208,6 +250,7 @@ func _throw_casing() -> void:
 	var timer: SceneTreeTimer = get_tree().create_timer(CASING_LIFETIME)
 	timer.timeout.connect(func() -> void:
 		if is_instance_valid(body):
+			_casings.erase(body)
 			body.queue_free())
 
 
@@ -219,25 +262,124 @@ func _world_parent() -> Node:
 	return node
 
 
+func _build_smoke() -> GPUParticles3D:
+	var smoke: GPUParticles3D = GPUParticles3D.new()
+	smoke.name = "MuzzleSmoke"
+	smoke.amount = 5
+	smoke.lifetime = 0.55
+	smoke.one_shot = true
+	smoke.explosiveness = 0.90
+	smoke.emitting = false
+	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var process: ParticleProcessMaterial = ParticleProcessMaterial.new()
+	process.direction = Vector3(0.0, 0.4, -1.0).normalized()
+	process.spread = 28.0
+	process.initial_velocity_min = 0.25
+	process.initial_velocity_max = 0.70
+	process.gravity = Vector3(0.0, 0.9, 0.0)
+	process.damping_min = 0.8
+	process.damping_max = 1.4
+	process.scale_min = 0.7
+	process.scale_max = 1.5
+	var fade: Gradient = Gradient.new()
+	fade.set_color(0, Color(1.0, 1.0, 1.0, 0.9))
+	fade.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	var fade_tex: GradientTexture1D = GradientTexture1D.new()
+	fade_tex.gradient = fade
+	process.color_ramp = fade_tex
+	smoke.process_material = process
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.11, 0.11)
+	var puff: Gradient = Gradient.new()
+	puff.set_color(0, Color(1.0, 1.0, 1.0, 0.9))
+	puff.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	puff.add_point(0.45, Color(1.0, 1.0, 1.0, 0.45))
+	var puff_tex: GradientTexture2D = GradientTexture2D.new()
+	puff_tex.gradient = puff
+	puff_tex.fill = GradientTexture2D.FILL_RADIAL
+	puff_tex.fill_from = Vector2(0.5, 0.5)
+	puff_tex.fill_to = Vector2(1.0, 0.5)
+	puff_tex.width = 32
+	puff_tex.height = 32
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(0.62, 0.66, 0.74, 0.24)
+	mat.albedo_texture = puff_tex
+	quad.material = mat
+	smoke.draw_pass_1 = quad
+	return smoke
+
+
+static func _casing_material() -> StandardMaterial3D:
+	if _casing_mat_cache == null:
+		_casing_mat_cache = StandardMaterial3D.new()
+		_casing_mat_cache.albedo_color = Color(0.92, 0.72, 0.30)
+		_casing_mat_cache.metallic = 0.35
+		_casing_mat_cache.roughness = 0.32
+		_casing_mat_cache.emission_enabled = true
+		_casing_mat_cache.emission = Color(0.85, 0.58, 0.18)
+		_casing_mat_cache.emission_energy_multiplier = 0.35
+	return _casing_mat_cache
+
+
+static func _build_flash_mesh() -> ArrayMesh:
+	if _flash_mesh_cache != null:
+		return _flash_mesh_cache
+	var mat: StandardMaterial3D = _flash_material()
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_material(mat)
+	# Front four-spike cross star plane (at z = -0.025).
+	_add_flash_quad(st, Vector3(-0.075, -0.075, -0.025), Vector3(0.075, -0.075, -0.025),
+			Vector3(0.075, 0.075, -0.025), Vector3(-0.075, 0.075, -0.025))
+	# Two crossed axial flame jets reaching forward (-Z) from the barrel mouth.
+	_add_flash_quad(st, Vector3(-0.038, 0.0, 0.0), Vector3(0.038, 0.0, 0.0),
+			Vector3(0.016, 0.0, -0.115), Vector3(-0.016, 0.0, -0.115))
+	_add_flash_quad(st, Vector3(0.0, -0.038, 0.0), Vector3(0.0, 0.038, 0.0),
+			Vector3(0.0, 0.016, -0.115), Vector3(0.0, -0.016, -0.115))
+	_flash_mesh_cache = st.commit()
+	return _flash_mesh_cache
+
+
+static func _add_flash_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(a)
+	st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(b)
+	st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(c)
+	st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(a)
+	st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(c)
+	st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(d)
+
+
 static func _flash_material() -> StandardMaterial3D:
-	var star: Gradient = Gradient.new()
-	star.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
-	star.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
-	star.add_point(0.25, Color(1.0, 0.85, 0.6, 0.85))
-	var texture: GradientTexture2D = GradientTexture2D.new()
-	texture.gradient = star
-	texture.fill = GradientTexture2D.FILL_RADIAL
-	texture.fill_from = Vector2(0.5, 0.5)
-	texture.fill_to = Vector2(1.0, 0.5)
-	texture.width = 64
-	texture.height = 64
+	if _flash_mat_cache != null:
+		return _flash_mat_cache
+	var size: int = 64
+	var image: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var half: float = float(size) * 0.5
+	for y: int in range(size):
+		for x: int in range(size):
+			var u: float = (float(x) + 0.5 - half) / half
+			var v: float = (float(y) + 0.5 - half) / half
+			var r: float = Vector2(u, v).length()
+			var angle: float = atan2(v, u)
+			var spikes: float = pow(absf(cos(angle * 2.0)), 4.0) * 0.65 + pow(absf(sin(angle * 4.0)), 6.0) * 0.32
+			var reach: float = 0.28 + spikes * 0.68
+			var alpha: float = clampf(1.0 - r / maxf(reach, 0.05), 0.0, 1.0)
+			alpha = alpha * alpha
+			var hot: float = clampf(1.0 - r / 0.32, 0.0, 1.0)
+			var col: Color = Color(1.0, lerpf(0.55, 0.98, hot), lerpf(0.18, 0.85, hot), alpha)
+			image.set_pixel(x, y, col)
+	image.generate_mipmaps()
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.albedo_color = Color(2.2, 1.5, 0.75)
-	mat.albedo_texture = texture
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = Color(2.4, 1.65, 0.85)
+	mat.albedo_texture = ImageTexture.create_from_image(image)
 	mat.disable_fog = true
-	mat.no_depth_test = false
+	_flash_mat_cache = mat
 	return mat

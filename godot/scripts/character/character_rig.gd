@@ -61,6 +61,8 @@ var _item_hold: CharacterItemHold = null
 var _action: CharacterAction = null
 var _head_hidden: bool = false
 var _body_hidden: bool = false
+var _head_gone: bool = false
+var _neck_stump: MeshInstance3D = null
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
@@ -290,6 +292,73 @@ func set_head_hidden(hidden: bool) -> void:
 func set_body_hidden(hidden: bool) -> void:
 	_body_hidden = hidden
 	_apply_head_hidden()
+
+
+## Hides the head and what is worn on it when a head shot bursts the head, showing a neck stump cap.
+func set_head_gone(gone: bool) -> void:
+	if _head_gone == gone:
+		return
+	_head_gone = gone
+	if gone:
+		CharacterWounds.clear_head(self)
+		var to_hide: Array[MeshInstance3D] = []
+		if _assembler != null:
+			to_hide = _assembler.severable_head_nodes()
+		else:
+			for baked: MeshInstance3D in [_head_mesh, _cap_mesh, _hair_mesh, _beanie_mesh, _glasses_mesh]:
+				if baked != null:
+					to_hide.append(baked)
+		for mi: MeshInstance3D in to_hide:
+			mi.visible = false
+		_ensure_neck_stump()
+		if _neck_stump != null:
+			_neck_stump.visible = true
+	else:
+		if _neck_stump != null:
+			_neck_stump.visible = false
+		if _assembler != null:
+			_assembler.restore_head_nodes(appearance if appearance != null else CharacterAppearance.new())
+		elif appearance != null:
+			if _head_mesh != null:
+				_head_mesh.visible = true
+			_apply_baked(appearance)
+		_apply_head_hidden()
+
+
+func is_head_gone() -> bool:
+	return _head_gone
+
+
+func _ensure_neck_stump() -> void:
+	if _neck_stump != null or _skeleton == null:
+		return
+	var neck_idx: int = _skeleton.find_bone("Neck")
+	if neck_idx < 0:
+		neck_idx = _skeleton.find_bone("Head")
+	if neck_idx < 0:
+		return
+	var holder: BoneAttachment3D = BoneAttachment3D.new()
+	holder.name = "NeckStumpAttachment"
+	holder.bone_idx = neck_idx
+	_skeleton.add_child(holder)
+	var stump: MeshInstance3D = MeshInstance3D.new()
+	stump.name = "NeckStump"
+	var sphere: SphereMesh = SphereMesh.new()
+	sphere.radius = 0.068
+	sphere.height = 0.055
+	sphere.radial_segments = 10
+	sphere.rings = 5
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.28, 0.025, 0.02)
+	mat.roughness = 0.45
+	mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+	sphere.material = mat
+	stump.mesh = sphere
+	stump.position = Vector3(0.0, 0.055, 0.0)
+	var ref_body: MeshInstance3D = _skeleton.get_node_or_null("Char_Body") as MeshInstance3D
+	stump.layers = ref_body.layers if ref_body != null else ClubhouseRoom.LAYER_DYNAMIC
+	holder.add_child(stump)
+	_neck_stump = stump
 
 
 func _apply_head_hidden() -> void:

@@ -52,6 +52,8 @@ var dark_msec: int = 0
 ## The same by part, for the test's report.
 var dark_parts: String = ""
 var banging: bool = false
+## Optional shared combat feedback bundle (wired by `NightGun`).
+var feedback: FightFeedback = null
 
 var _room: ClubhouseRoom = null
 var _config: FinaleConfig = null
@@ -356,26 +358,35 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 
 ## A round (or a blow) lands on one of the dead out here: the body answers, and falls when it has had enough.
 ## True when it died.
-func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Vector3, direction: Vector3) -> bool:
+func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Vector3, direction: Vector3,
+		damage_scale: float = 1.0, bone_name: String = "") -> bool:
 	if actor == null or not actor.is_active() or _config == null:
 		return false
-	var damage: int = _config.damage_body
+	var base_damage: int = _config.damage_body
 	if part == FinaleState.PART_HEAD:
-		damage = _config.damage_head
+		base_damage = _config.damage_head
 	elif part == FinaleState.PART_LIMB:
-		damage = _config.damage_limb
+		base_damage = _config.damage_limb
+	var damage: int = maxi(roundi(float(base_damage) * damage_scale), 1)
 	var key: int = actor.get_instance_id()
-	var left: int = int(_health.get(key, _config.zombie_health)) - damage
+	var left: int = int(_health.get(key, _config.health_for_kind(actor.kind))) - damage
 	_health[key] = left
 	var killed: bool = left <= 0
-	actor.take_hit(part, point, normal, direction, killed)
+	var head: bool = part == FinaleState.PART_HEAD
+	actor.take_hit(part, point, normal, direction, killed, bone_name)
 	if killed:
 		_fell_at[key] = Time.get_ticks_msec()
 		kills += 1
-	if _audio != null:
-		var sound: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if part == FinaleState.PART_HEAD \
-				else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
-		_audio.play_at(sound, point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
+	if feedback != null:
+		var tier: FightFeedback.Tier = FightFeedback.Tier.HEAD_KILL if (killed and head) \
+				else (FightFeedback.Tier.KILL if killed else FightFeedback.Tier.HIT)
+		feedback.fire(tier, point, normal, direction, head)
+	else:
+		CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
+		if _audio != null:
+			var sound: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if head \
+					else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
+			_audio.play_at(sound, point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
 	return killed
 
 
@@ -435,26 +446,42 @@ func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
 
 
 ## One body of the horde comes from `from` and goes for `point` (the range's stream). It is a body that is not out
-## yet, or the one that was shot down longest ago (and has lain for `CORPSE_MSEC`); null when there is none.
-func send_body(from: Vector3, point: Vector3, running: bool) -> ZombieActor:
+## yet, or the one that was shot down longest ago (keeping up to `max_corpses` lying when possible, preferring
+## corpses out of the camera's view); null when there is none.
+func send_body(from: Vector3, point: Vector3, running: bool, camera: Camera3D = null) -> ZombieActor:
 	if not _dark:
 		return null
 	if horde.size() < _horde_wanted:
 		_make_horde_body()
 	var pick: ZombieActor = null
-	var oldest: int = 0
+	var oldest_unseen: ZombieActor = null
+	var oldest_unseen_at: int = 0
+	var oldest_any: ZombieActor = null
+	var oldest_any_at: int = 0
+	var down_count: int = 0
 	for actor: ZombieActor in horde:
 		if not actor.visible:
 			pick = actor
-			oldest = 0
 			break
 		if actor.is_down():
+			down_count += 1
 			var at: int = int(_fell_at.get(actor.get_instance_id(), 0))
-			if pick == null or at < oldest:
-				pick = actor
-				oldest = at
-	if pick == null or (pick.visible and Time.get_ticks_msec() - oldest < CORPSE_MSEC):
-		return null
+			if oldest_any == null or at < oldest_any_at:
+				oldest_any = actor
+				oldest_any_at = at
+			if camera == null or not camera.is_position_in_frustum(actor.global_position + Vector3.UP * 0.25):
+				if oldest_unseen == null or at < oldest_unseen_at:
+					oldest_unseen = actor
+					oldest_unseen_at = at
+	if pick == null:
+		var max_corpses: int = _config.max_corpses if _config != null else 20
+		var chosen: ZombieActor = oldest_unseen if oldest_unseen != null else oldest_any
+		var chosen_at: int = oldest_unseen_at if oldest_unseen != null else oldest_any_at
+		if chosen == null:
+			return null
+		if down_count <= max_corpses and Time.get_ticks_msec() - chosen_at < CORPSE_MSEC:
+			return null
+		pick = chosen
 	var start: Vector3 = arena.on_navigation(_ground(from))
 	if pick.visible:
 		CharacterWounds.clear(pick.rig)          # it comes again as somebody new

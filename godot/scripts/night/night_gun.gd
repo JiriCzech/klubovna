@@ -66,8 +66,12 @@ var spare: int = 0
 var shots: int = 0
 var last_hit: String = ""
 var dry_clicks: int = 0
-## Tracers drawn (for the test).
+## Tracers drawn, penetrations landed, and bullet holes placed (for tests).
 var tracers: int = 0
+var penetrations: int = 0
+var bullet_holes_placed: int = 0
+## Shared combat feedback bundle (trauma shake, hit-stop, kill audio, blood).
+var feedback: FightFeedback = null
 
 var _player: PlayerController = null
 var _yard: NightYard = null
@@ -86,11 +90,13 @@ var _take_t: float = -1.0
 var _take_from: Transform3D = Transform3D.IDENTITY
 var _fire_left: float = 0.0
 var _reload_left: float = 0.0
-var _recoil_return: float = 0.0
-var _shake: float = 0.0
+var _recoil_offset: Vector2 = Vector2.ZERO
+var _recoil_vel: Vector2 = Vector2.ZERO
 var _lowered: float = 0.0
 var _busy: bool = false
 var _bob_time: float = 0.0
+var _bullet_holes: Array[MeshInstance3D] = []
+var _hole_mesh_cache: QuadMesh = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -102,6 +108,12 @@ func setup(player: PlayerController, yard: NightYard) -> void:
 	_audio = FinaleAudio.new()
 	_audio.name = "GunAudio"
 	add_child(_audio)
+	feedback = FightFeedback.new()
+	feedback.name = "FightFeedback"
+	add_child(feedback)
+	feedback.setup(_player, _audio, _config, self)
+	if _yard != null:
+		_yard.feedback = feedback
 	var cracks: AudioStreamRandomizer = AudioStreamRandomizer.new()
 	cracks.playback_mode = AudioStreamRandomizer.PLAYBACK_RANDOM_NO_REPEATS
 	for sound: String in SHOT_CRACKS:
@@ -109,7 +121,7 @@ func setup(player: PlayerController, yard: NightYard) -> void:
 		if crack != null:
 			cracks.add_stream(-1, crack)
 	_shot_sound = _layer("Shot", cracks if cracks.streams_count > 0 else _sound(SHOT_FALLBACK), CRACK_DB, 6)
-	_body_sound = _layer("ShotBody", _sound(SHOT_DIR + "shot_body.ogg"), BODY_DB, 4)
+	_body_sound = _layer("ShotBody", _sound(SHOT_DIR + "shot_body.ogg"), _config.shot_body_db, 4)
 	_tail_sound = _layer("ShotTail", _sound(SHOT_DIR + "shot_tail_out.ogg"), TAIL_DB, 6)
 
 
@@ -194,6 +206,7 @@ func fire() -> bool:
 	_shot_sound.pitch_scale = pitch * _rng.randf_range(0.97, 1.03)
 	_shot_sound.play()
 	if _body_sound.stream != null:
+		_body_sound.volume_db = _config.shot_body_db
 		_body_sound.pitch_scale = pitch * _rng.randf_range(0.94, 1.0)
 		_body_sound.play()
 	if out and _tail_sound.stream != null:
@@ -208,10 +221,14 @@ func fire() -> bool:
 	_shoot_ray(camera.global_position, aim)
 	bloom = minf(bloom + BLOOM_PER_SHOT, 1.0)
 	_punch = FOV_PUNCH
-	var kick: float = deg_to_rad(_config.recoil_pitch_deg) * _rng.randf_range(0.85, 1.15) * lerpf(1.0, AIM_KICK_SCALE, _aim)
-	_player.add_look(deg_to_rad(_rng.randf_range(-_config.recoil_yaw_deg, _config.recoil_yaw_deg)), kick)
-	_recoil_return += kick * _config.recoil_recovery
-	_shake = maxf(_shake, _config.shake_shot)
+	var scale_aim: float = lerpf(1.0, AIM_KICK_SCALE, _aim)
+	var kick_pitch: float = deg_to_rad(_config.recoil_pitch_deg) * _rng.randf_range(0.88, 1.12) * scale_aim
+	var kick_yaw: float = deg_to_rad(_rng.randf_range(-_config.recoil_yaw_deg, _config.recoil_yaw_deg)) * scale_aim
+	# Small permanent climb plus spring velocity impulse so the view kicks smoothly and settles back.
+	_player.add_look(kick_yaw * 0.25, kick_pitch * (1.0 - _config.recoil_recovery) * 0.35)
+	_recoil_vel += Vector2(kick_yaw, kick_pitch * _config.recoil_recovery) * 21.0
+	if feedback != null:
+		feedback.fire(FightFeedback.Tier.SHOT)
 	fired.emit(camera.global_position, aim)
 	return true
 
@@ -249,30 +266,99 @@ func look_scale() -> float:
 
 func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
 	last_hit = ""
-	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + aim * _config.range_m)
-	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD | FinaleArena.PHYSICS_HITBOX
-	query.collide_with_areas = true
-	query.exclude = [_player.get_rid()]
-	var hit: Dictionary = _player.get_world_3d().direct_space_state.intersect_ray(query)
-	_tracer(_pistol.muzzle_world(), hit["position"] if not hit.is_empty() else origin + aim * _config.range_m)
-	if hit.is_empty():
-		return
-	var collider: Object = hit["collider"]
-	if collider is Area3D and (collider as Area3D).has_meta(&"actor"):
-		var actor: ZombieActor = (collider as Area3D).get_meta(&"actor") as ZombieActor
-		var part: StringName = (collider as Area3D).get_meta(&"part")
-		last_hit = String(part)
-		hit_flash = 1.0
-		hit_head = part == FinaleState.PART_HEAD
-		if _yard != null:
-			_yard.hit_figure(actor, part, hit["position"], hit["normal"], aim)
-		return
-	last_hit = "world"
-	# Out in the open a round that lands on something lying flat lands in snow.
-	var snow: bool = outside() and (hit["normal"] as Vector3).y > SNOW_NORMAL_Y
-	_puff(hit["position"], hit["normal"], snow)
-	if snow:
-		_audio.play_at(&"hit_ground", hit["position"], -4.0, _rng.randf_range(0.9, 1.15), 3.0)
+	var end: Vector3 = origin + aim * _config.range_m
+	var seg_origin: Vector3 = origin
+	var trace_end: Vector3 = end
+	var damage_scale: float = 1.0
+	var exclude: Array[RID] = [_player.get_rid()]
+	var space: PhysicsDirectSpaceState3D = _player.get_world_3d().direct_space_state
+	for seg_index: int in range(3):
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(seg_origin, end)
+		query.collision_mask = ClubhouseRoom.PHYSICS_WORLD | FinaleArena.PHYSICS_HITBOX
+		query.collide_with_areas = true
+		query.exclude = exclude
+		var hit: Dictionary = space.intersect_ray(query)
+		if hit.is_empty():
+			trace_end = end
+			break
+		var hit_pos: Vector3 = hit["position"]
+		var hit_normal: Vector3 = hit["normal"]
+		trace_end = hit_pos
+		var collider: Object = hit["collider"]
+		if collider is Area3D and (collider as Area3D).has_meta(&"actor"):
+			var area: Area3D = collider as Area3D
+			var actor: ZombieActor = area.get_meta(&"actor") as ZombieActor
+			var part: StringName = area.get_meta(&"part")
+			var bone_name: String = String(area.get_meta(&"bone", ""))
+			if seg_index == 0:
+				last_hit = String(part)
+				hit_flash = 1.0
+				hit_head = part == FinaleState.PART_HEAD
+			else:
+				penetrations += 1
+			var killed: bool = false
+			if _yard != null:
+				killed = _yard.hit_figure(actor, part, hit_pos, hit_normal, aim, damage_scale, bone_name)
+			if actor != null:
+				exclude.append_array(actor.hitbox_rids())
+			# A killing round or limb hit passes through into the next target at reduced damage.
+			if killed or part == FinaleState.PART_LIMB:
+				damage_scale *= _config.penetration_damage_scale
+				seg_origin = hit_pos + aim * 0.03
+				continue
+			break
+		if seg_index == 0:
+			last_hit = "world"
+		var snow: bool = outside() and hit_normal.y > SNOW_NORMAL_Y
+		_puff(hit_pos, hit_normal, snow)
+		_bullet_hole(hit_pos, hit_normal, snow)
+		if snow:
+			_audio.play_at(&"hit_ground", hit_pos, -4.0, _rng.randf_range(0.9, 1.15), 3.0)
+		break
+	_tracer(_pistol.muzzle_world(), trace_end)
+
+
+## Leaves a small dark bullet mark on wood/stone/snow, ring-buffered up to `max_bullet_holes`.
+func _bullet_hole(point: Vector3, normal: Vector3, snow: bool) -> void:
+	var limit: int = maxi(_config.max_bullet_holes, 1)
+	while _bullet_holes.size() >= limit:
+		var old: MeshInstance3D = _bullet_holes.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+	var hole: MeshInstance3D = MeshInstance3D.new()
+	hole.name = "BulletHole"
+	hole.mesh = _get_hole_mesh()
+	hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	hole.layers = ClubhouseRoom.LAYER_STATIC | NightYard.LAYER_YARD | NightYard.LAYER_YARD_WORLD
+	add_child(hole)
+	var up: Vector3 = normal.normalized() if normal.length() > 0.001 else Vector3.UP
+	var side: Vector3 = up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
+	var s: float = 1.6 if snow else 1.0
+	hole.global_transform = Transform3D(Basis(side, up, side.cross(up)).rotated(up, _rng.randf() * TAU).scaled(Vector3.ONE * s),
+			point + up * 0.012)
+	_bullet_holes.append(hole)
+	bullet_holes_placed += 1
+
+
+func _get_hole_mesh() -> QuadMesh:
+	if _hole_mesh_cache == null:
+		var size: int = 16
+		var img: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+		var half: float = float(size) * 0.5
+		for y: int in range(size):
+			for x: int in range(size):
+				var r: float = Vector2((float(x) + 0.5 - half) / half, (float(y) + 0.5 - half) / half).length()
+				var a: float = clampf(1.0 - smoothstep(0.45, 0.95, r), 0.0, 1.0)
+				img.set_pixel(x, y, Color(0.06, 0.055, 0.06, a * 0.85))
+		_hole_mesh_cache = QuadMesh.new()
+		_hole_mesh_cache.size = Vector2(0.048, 0.048)
+		_hole_mesh_cache.orientation = PlaneMesh.FACE_Y
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_texture = ImageTexture.create_from_image(img)
+		_hole_mesh_cache.material = mat
+	return _hole_mesh_cache
 
 
 ## A short bright streak along the round's way (from a little ahead of the muzzle), gone in a blink.
@@ -358,20 +444,24 @@ func _process(delta: float) -> void:
 		_take_t += delta / TAKE_SECONDS
 		if _take_t >= 1.0:
 			_take_t = -1.0
-	# The view comes back down after the kick, and shakes a little with it.
-	if _recoil_return > 0.0001:
-		var back: float = minf(_recoil_return, _recoil_return * 9.0 * delta + 0.0004)
-		_player.add_look(0.0, -back)
-		_recoil_return -= back
+	# Second-order damped recoil spring on the view angle; camera shake itself lives in `FightFeedback`.
+	if _recoil_offset.length_squared() > 0.00000001 or _recoil_vel.length_squared() > 0.00001:
+		var old_offset: Vector2 = _recoil_offset
+		var rem: float = minf(delta, 0.05)
+		var stiffness: float = _config.recoil_spring_stiffness
+		var damping: float = _config.recoil_spring_damping
+		while rem > 0.0:
+			var dt: float = minf(rem, 0.016)
+			rem -= dt
+			var acc: Vector2 = -stiffness * _recoil_offset - damping * _recoil_vel
+			_recoil_vel += acc * dt
+			_recoil_offset += _recoil_vel * dt
+		if _recoil_offset.length() < 0.0001 and _recoil_vel.length() < 0.001:
+			_recoil_offset = Vector2.ZERO
+			_recoil_vel = Vector2.ZERO
+		var step: Vector2 = _recoil_offset - old_offset
+		_player.add_look(step.x, step.y)
 	var camera: Camera3D = _player.active_camera()
-	if _shake > 0.0005:
-		camera.h_offset = _rng.randf_range(-1.0, 1.0) * _shake
-		camera.v_offset = _rng.randf_range(-1.0, 1.0) * _shake
-		_shake *= exp(-11.0 * delta)
-	elif camera.h_offset != 0.0 or camera.v_offset != 0.0:
-		camera.h_offset = 0.0
-		camera.v_offset = 0.0
-		_shake = 0.0
 	bloom *= exp(-BLOOM_CLOSE * delta)
 	hit_flash = maxf(hit_flash - delta / HIT_FLASH_SECONDS, 0.0)
 	_aim = move_toward(_aim, 1.0 if aiming and not _busy and _take_t < 0.0 and _reload_left <= 0.0 else 0.0, delta * AIM_SPEED)

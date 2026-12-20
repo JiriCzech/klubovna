@@ -31,13 +31,18 @@ var _fps_time: float = 0.0
 var _fps_frames: int = 0
 var _minimized_since_msec: int = -1     # -1: the window is not minimized
 var _minimized_failed: bool = false
+var _hit_stop_until_usec: int = 0
+var _pre_hit_stop_scale: float = 1.0
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest=") or arg.begins_with("--phone-test=") or arg.begins_with("--arrival-test=") \
-				or arg.begins_with("--out=") or arg.begins_with("--baked=") or arg.begins_with("--finale-test=") or arg.begins_with("--finale-look="):
+				or arg.begins_with("--out=") or arg.begins_with("--baked=") or arg.begins_with("--finale-test=") \
+				or arg.begins_with("--finale-look=") or arg.begins_with("--range-test=") or arg.begins_with("--turn-test=") \
+				or arg.begins_with("--police-test=") or arg.begins_with("--night-props-test=") or arg.begins_with("--station-test=") \
+				or arg.begins_with("--devices-test="):
 			testing = true
 		elif arg.begins_with("--shots="):
 			taking_shots = true
@@ -56,6 +61,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _hit_stop_until_usec > 0 and Time.get_ticks_usec() >= _hit_stop_until_usec:
+		clear_hit_stop()
 	if testing or taking_shots:
 		_watch_test_window()
 	if not _fps.visible:
@@ -66,6 +73,32 @@ func _process(delta: float) -> void:
 		_fps.text = "%d FPS" % roundi(float(_fps_frames) / _fps_time)
 		_fps_time = 0.0
 		_fps_frames = 0
+
+
+## Single owner of `Engine.time_scale` for impact hit-stops: keeps the slowest scale until the latest
+## real-time deadline and restores the pre-hit scale on expiry or scene change.
+func hit_stop(duration_sec: float, slow_scale: float = 0.05) -> void:
+	var scaled: float = duration_sec * GameSettings.hit_stop()
+	if scaled <= 0.001 or not is_inside_tree():
+		return
+	if _hit_stop_until_usec == 0:
+		_pre_hit_stop_scale = Engine.time_scale
+	_hit_stop_until_usec = maxi(_hit_stop_until_usec, Time.get_ticks_usec() + ceili(scaled * 1000000.0))
+	Engine.time_scale = minf(Engine.time_scale, clampf(slow_scale, 0.0, 1.0))
+
+
+func clear_hit_stop() -> void:
+	if _hit_stop_until_usec > 0:
+		Engine.time_scale = _pre_hit_stop_scale
+		_hit_stop_until_usec = 0
+
+
+func hit_stop_active() -> bool:
+	return _hit_stop_until_usec > 0
+
+
+func _exit_tree() -> void:
+	clear_hit_stop()
 
 
 ## Ends a test whose window has stayed minimized for MINIMIZED_FAIL_MSEC, with the reason, instead of
@@ -115,6 +148,7 @@ func set_ui_base(base: Vector2i = UI_BASE) -> void:
 
 ## Changes the scene behind a fade to black, with a loading note while the next scene builds.
 func go_to(scene_path: String) -> void:
+	clear_hit_stop()
 	if _changing:
 		return
 	if testing:
@@ -137,6 +171,7 @@ func go_to(scene_path: String) -> void:
 
 
 func quit_game() -> void:
+	clear_hit_stop()
 	if _changing or testing:
 		get_tree().quit()
 		return

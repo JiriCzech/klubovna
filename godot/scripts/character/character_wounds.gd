@@ -9,7 +9,7 @@ extends RefCounted
 enum Kind { BULLET, BITE, CUT }
 
 const MAX_PER_RIG: int = 16
-const MAX_STAINS: int = 40
+const MAX_STAINS: int = 96
 const TEXTURE_SIZE: int = 64
 const SIZES: Dictionary[int, float] = {Kind.BULLET: 0.075, Kind.BITE: 0.15, Kind.CUT: 0.17}
 const BLOOD_DARK: Color = Color(0.20, 0.012, 0.01)
@@ -17,9 +17,11 @@ const BLOOD_RED: Color = Color(0.42, 0.02, 0.015)
 
 static var _textures: Dictionary[int, Texture2D] = {}
 static var _stain_texture: Texture2D = null
+static var _stain_mesh: QuadMesh = null
 static var _drop_mesh: QuadMesh = null
 static var _mist_mesh: QuadMesh = null
-static var _stains: Array[Decal] = []
+static var _chunk_mesh: QuadMesh = null
+static var _stains: Array[Node3D] = []
 
 
 ## Takes every wound off `rig` (a body that is used again for somebody new).
@@ -29,6 +31,21 @@ static func clear(rig: CharacterRig) -> void:
 		return
 	for child: Node in skel.get_children():
 		if child is BoneAttachment3D and String(child.name).begins_with("Wounds_"):
+			for decal: Node in child.get_children():
+				decal.queue_free()
+
+
+## Removes wound decals attached to the head, jaw, or eyes (called when a head shot bursts the head).
+static func clear_head(rig: CharacterRig) -> void:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return
+	for child: Node in skel.get_children():
+		if not (child is BoneAttachment3D):
+			continue
+		var holder_name: String = String(child.name)
+		if holder_name == "Wounds_Head" or holder_name.begins_with("Wounds_LeftEye") \
+				or holder_name.begins_with("Wounds_RightEye") or holder_name.begins_with("Wounds_Jaw"):
 			for decal: Node in child.get_children():
 				decal.queue_free()
 
@@ -120,25 +137,81 @@ static func spray(parent: Node, point: Vector3, direction: Vector3, amount: int,
 		cloud.emitting = true
 
 
-## A stain on the ground (the snow, the floor) at a world point, `size` metres across. The oldest goes when there
-## are too many.
-static func stain(parent: Node, point: Vector3, size: float) -> void:
+## Dense crimson mist, blood spray, and flying dark-red pieces for a bursting head kill.
+static func head_burst(parent: Node, point: Vector3, direction: Vector3) -> void:
 	if parent == null or not parent.is_inside_tree():
 		return
-	while _stains.size() >= MAX_STAINS:
-		var old: Decal = _stains.pop_front()
+	var dir: Vector3 = direction.normalized() if direction.length() > 0.001 else Vector3.UP
+	var drops: GPUParticles3D = _burst(_drops(), 34, 0.95, dir, 1.8, 4.6, 46.0, 10.5)
+	parent.add_child(drops)
+	drops.global_position = point
+	drops.emitting = true
+	var cloud: GPUParticles3D = _burst(_mist(), 18, 0.85, dir, 0.45, 1.65, 68.0, 0.5)
+	parent.add_child(cloud)
+	cloud.global_position = point
+	cloud.emitting = true
+	var chunk_dir: Vector3 = (dir * 0.65 + Vector3.UP * 0.35).normalized()
+	var chunks: GPUParticles3D = _burst(_chunks(), 6, 1.05, chunk_dir, 2.0, 4.4, 48.0, 12.5)
+	parent.add_child(chunks)
+	chunks.global_position = point
+	chunks.emitting = true
+
+
+## A persistent blood stain quad on the ground/snow (unshaded so it stays visible over `exterior_night`'s emission).
+## The oldest valid stain goes when `max_stains` is reached.
+static func stain(parent: Node, point: Vector3, size: float, max_stains: int = MAX_STAINS) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	var limit: int = maxi(max_stains, 1)
+	while _stains.size() >= limit:
+		var old: Node3D = _stains.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
-	var decal: Decal = Decal.new()
-	if _stain_texture == null:
-		_stain_texture = _draw_texture(-1)
-	decal.texture_albedo = _stain_texture
-	decal.size = Vector3(size, 1.2, size)
-	decal.cull_mask = ClubhouseRoom.LAYER_STATIC
-	decal.modulate = Color(1.0, 1.0, 1.0, randf_range(0.75, 1.0))
-	parent.add_child(decal)
-	decal.global_transform = Transform3D(Basis(Vector3.UP, randf() * TAU), point + Vector3.UP * 0.4)
-	_stains.append(decal)
+	var ground_pos: Vector3 = point
+	var ground_normal: Vector3 = Vector3.UP
+	var world_3d: World3D = (parent as Node3D).get_world_3d() if parent is Node3D else null
+	if world_3d != null:
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+				point + Vector3.UP * 0.8, point + Vector3.DOWN * 1.4)
+		query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+		var hit: Dictionary = world_3d.direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			ground_pos = hit["position"]
+			ground_normal = (hit["normal"] as Vector3).normalized()
+	var patch: MeshInstance3D = MeshInstance3D.new()
+	patch.name = "BloodStain"
+	patch.mesh = _get_stain_mesh()
+	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	patch.layers = ClubhouseRoom.LAYER_STATIC | 4 | 8
+	parent.add_child(patch)
+	var up: Vector3 = ground_normal if ground_normal.length() > 0.01 else Vector3.UP
+	var side: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+	var basis: Basis = Basis(side, up, side.cross(up)).rotated(up, randf() * TAU)
+	patch.global_transform = Transform3D(basis.scaled(Vector3(size, size, size)), ground_pos + up * 0.018)
+	_stains.append(patch)
+
+
+## Frees all ground blood stains and static caches (used by tests before quitting).
+static func clear_all_stains() -> void:
+	for node: Node3D in _stains:
+		if is_instance_valid(node):
+			node.free()
+	_stains.clear()
+	_textures.clear()
+	_stain_texture = null
+	_stain_mesh = null
+	_drop_mesh = null
+	_mist_mesh = null
+	_chunk_mesh = null
+
+
+## Number of valid blood stains currently in the tree.
+static func active_stain_count() -> int:
+	var total: int = 0
+	for node: Node3D in _stains:
+		if is_instance_valid(node) and node.is_inside_tree():
+			total += 1
+	return total
 
 
 static func texture(kind: Kind) -> Texture2D:
@@ -195,6 +268,31 @@ static func _mist() -> QuadMesh:
 		var mat: StandardMaterial3D = _particle_material(Color(BLOOD_RED, 0.45))
 		_mist_mesh.material = mat
 	return _mist_mesh
+
+
+static func _chunks() -> QuadMesh:
+	if _chunk_mesh == null:
+		_chunk_mesh = QuadMesh.new()
+		_chunk_mesh.size = Vector2.ONE * 0.055
+		_chunk_mesh.material = _particle_material(Color(0.24, 0.015, 0.012, 0.96))
+	return _chunk_mesh
+
+
+static func _get_stain_mesh() -> QuadMesh:
+	if _stain_mesh == null:
+		if _stain_texture == null:
+			_stain_texture = _draw_texture(-1)
+		_stain_mesh = QuadMesh.new()
+		_stain_mesh.size = Vector2.ONE
+		_stain_mesh.orientation = PlaneMesh.FACE_Y
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(0.78, 0.72, 0.72, 0.90)
+		mat.albedo_texture = _stain_texture
+		mat.disable_fog = false
+		_stain_mesh.material = mat
+	return _stain_mesh
 
 
 static func _particle_material(color: Color) -> StandardMaterial3D:
