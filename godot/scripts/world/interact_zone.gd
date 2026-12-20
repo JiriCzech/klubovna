@@ -19,6 +19,7 @@ const KIND_DUSTY_RECORD: StringName = &"dusty_record"
 const KIND_GRAMOPHONE: StringName = &"gramophone"
 const KIND_CRATE: StringName = &"crate"                 # grandpa's crate by the north wall
 const KIND_DOOR: StringName = &"door"                   # the front door from inside: locked when the night turns
+const KIND_GATE: StringName = &"gate"                   # the yard fence gate during the evening
 const KIND_BOARDING: StringName = &"boarding"           # id: "front_window" or "window"; live while that window is boarded up
 
 var kind: StringName = &""

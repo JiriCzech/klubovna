@@ -310,18 +310,18 @@ def _door(kit: Kit) -> None:
 # The end of the evening: grandpa's crate with the crowbar on it, and the boards for the windows
 # ----------------------------------------------------------------------------------------------
 
-# The crate stands by the north wall between the plant and the shelf (`along` = its middle, `gap` off the wall).
+# The crate stands by the north wall between the tea corner and the shelf (`along` = its middle, `gap` off the wall).
 # `size`: width and depth of the body; `skid`: the runners under it; `walls`: height of the plank walls; the lid is
 # a skirt (`lid_skirt`) under a top of planks (`lid_top`), `lid_over` wider than the body all round.
-CRATE = {"wall": "north", "along": -2.05, "gap": 0.03, "size": (0.92, 0.48), "skid": 0.025, "walls": 0.33,
+CRATE = {"wall": "north", "along": -2.15, "gap": 0.03, "size": (0.92, 0.48), "skid": 0.025, "walls": 0.33,
          "lid_skirt": 0.055, "lid_top": 0.022, "lid_over": 0.012, "strap": 0.004}
 CRATE_GREEN: Color = (0.40, 0.46, 0.25)          # old army paint, flat: the wood's grain is too dark in that corner
 STEEL: Color = (0.55, 0.56, 0.58)
 ROPE: Color = (0.72, 0.62, 0.44)
-# Boards lean on the east wall between the stove's hearth and the side table: (x along the wall, the foot's distance
+# Boards lean on the north wall between the games shelf and the arcade: (x along the wall, the foot's distance
 # from the wall, length, how far the board lies off the wall). Seven, in layers: four go on the front window and
 # three on the east one, and the game takes them from the top of the pile.
-BOARDS = {"wall": "east", "along": -2.40,
+BOARDS = {"wall": "north", "along": 2.10,
           "boards": [(-0.085, 0.30, 1.92, 0.004), (0.075, 0.31, 1.98, 0.004), (-0.02, 0.345, 1.90, 0.034), (0.13, 0.35, 1.95, 0.034),
                      (-0.07, 0.385, 1.93, 0.064), (0.06, 0.39, 1.97, 0.064), (0.0, 0.43, 1.91, 0.094)]}
 # One straight board for the windows (the game stretches it to the window's width) and the hammer for the hand.

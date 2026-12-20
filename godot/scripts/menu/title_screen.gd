@@ -11,7 +11,7 @@ extends Control
 ##   ... -- --autotest=<dir>  goes straight into the clubhouse, which then runs its own test
 
 const VERSION_TEXT: String = "verze 0.1"
-## From the yard's west side, low, inside the fence (Godot coordinates: the house's south wall faces +Z at z 3.86, the
+## From the yard's west side, low, inside the fence (Godot coordinates: the house's south wall faces +Z at z 4.5, the
 ## fence runs along z 11): the house, its porch and the lit front window right of the middle, the menu over the dark
 ## forest on the left.
 const VIEW_EYE: Vector3 = Vector3(-5.6, 1.1, 10.3)

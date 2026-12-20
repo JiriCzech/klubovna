@@ -13,9 +13,13 @@ from typing import Any, Dict, List, Sequence, Tuple
 Color = Tuple[float, float, float]
 
 # --- Room -------------------------------------------------------------------------------------
-HALF_X = 3.4
-HALF_Y = 3.7
+# 7.8 x 8.4 m inside (the user, 2026-12-20: the clubhouse as a believable building; it was 6.8 x 7.4 m).
+HALF_X = 3.9
+HALF_Y = 4.2
 HEIGHT = 2.7
+# The outer walls are this thick: every reveal (door, windows) runs through it, and the log walls of the arena
+# (`arena_engine`) end at its outer face.
+WALL_THICKNESS = 0.30
 PLANK_TILE = 2.4            # metres covered by one plank texture tile
 WOOD_TILE = 1.0             # metres covered by the furniture grain texture
 WALLPAPER_TILE = 1.0        # metres covered by one wallpaper tile
@@ -23,7 +27,7 @@ FABRIC_TILE = 0.25          # metres covered by one fabric weave tile
 WAINSCOT_Z = 1.0            # wood panelling up to here, wallpaper above
 SKIRTING = (0.09, 0.018)    # the skirting board along the floor: height, depth off the wall
 RAIL = (0.055, 0.03)        # the rail on top of the panelling, its middle at WAINSCOT_Z: height, depth off the wall
-BEAM_Y = (-2.4, 0.0, 2.4)
+BEAM_Y = (-2.8, 0.0, 2.8)
 BEAM_SIZE = (0.16, 0.20)    # width (Y), height (Z)
 POST = 0.12
 
@@ -119,10 +123,10 @@ GAME_SIDES: List[Color] = [                 # colour of the box sides, one per c
 # Framed posters: wall, position along the wall (x for north/south, y for east/west), centre height, width, tilt.
 POSTER_ASPECT = POSTER_CELL[1] / POSTER_CELL[0]
 POSTERS: List[Dict[str, Any]] = [
-    {"rect": "poster_2", "wall": "north", "along": -2.45, "z": 1.74, "width": 0.50, "tilt": 0.6},
+    {"rect": "poster_2", "wall": "north", "along": -2.55, "z": 1.74, "width": 0.50, "tilt": 0.6},
     {"rect": "poster_0", "wall": "west", "along": -0.80, "z": 1.76, "width": 0.52, "tilt": -0.5},
     {"rect": "poster_1", "wall": "west", "along": -1.58, "z": 1.68, "width": 0.44, "tilt": 0.8},
-    {"rect": "poster_5", "wall": "south", "along": -2.92, "z": 1.76, "width": 0.52, "tilt": -0.4},    # west of the door
+    {"rect": "poster_5", "wall": "south", "along": -3.18, "z": 1.76, "width": 0.52, "tilt": -0.4},    # west of the door
     {"rect": "poster_7", "wall": "east", "along": -0.75, "z": 1.86, "width": 0.56, "tilt": 0.4},
 ]
 
@@ -144,31 +148,43 @@ DESK = {"center_y": 1.05, "width": 1.50, "depth": 0.62, "top_z": 0.74,
 # The PC's monitor: a 4:3 CRT. The screen (`screen` w x h, its middle `screen_z` above the desk top) shows
 # the game's live picture; the bezel is `bezel` (w, depth, h) with its middle `bezel_z` above the desk top.
 PC_MONITOR = {"screen": (0.36, 0.27), "screen_z": 0.30, "bezel": (0.46, 0.10, 0.40), "bezel_z": 0.29}
-ARCADE = {"center_x": 2.92, "width": 0.66}                                         # north wall, east corner
+ARCADE = {"center_x": HALF_X - 0.48, "width": 0.66}                                # north wall, east corner
 # A small round side table at the south end of the couch; the vase stands on it.
-SIDE_TABLE = {"position": (3.02, -1.98), "radius": 0.24, "height": 0.56}
-# A big plant in a terracotta pot in the north-west corner.
-PLANT = {"position": (-2.92, 3.22), "pot_radius": 0.25, "pot_height": 0.46, "height": 1.62}
+SIDE_TABLE = {"position": (HALF_X - 0.38, -1.98), "radius": 0.24, "height": 0.56}
+# A big plant in a terracotta pot by the west wall, between the desk and the tea corner (the north-west corner
+# itself is the counter's).
+PLANT = {"position": (-HALF_X + 0.48, 2.22), "pot_radius": 0.25, "pot_height": 0.46, "height": 1.62}
 COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
 # South wall. The leaf (a loose prop) hangs on the west jamb, `gap` clear of the linings, its room side
 # `inset` behind the wall, and opens into the room by `open_deg`. Outside: a porch of boards (width, depth,
-# height), then snow up to the night picture, `outside` metres beyond the linings.
-DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02, "reveal": 0.16, "leaf": 0.045, "gap": 0.003, "inset": 0.01,
-        "open_deg": 90.0, "porch": (1.70, 1.30, 2.35), "outside": 2.6}
+# height), open at the sides behind a railing (`rail_z`: the top of its hand rail), with `step_treads` treads of
+# `step_run` each down to the ground (`EXTERIOR["ground_z"]`); then snow up to the night picture, `outside` metres
+# beyond the linings.
+DOOR = {"center_x": -2.0, "width": 0.92, "height": 2.02, "reveal": WALL_THICKNESS, "leaf": 0.045, "gap": 0.003, "inset": 0.01,
+        "open_deg": 90.0, "porch": (1.70, 1.30, 2.35), "rail_z": 0.92, "step_treads": 1, "step_run": 0.30, "outside": 2.6}
 # East wall. The sill stands `sill_out` proud of the wall; the curtain rod hangs `rod_out` from the wall,
 # `rod_rise` above the window. A curtain is `curtain_open` wide when drawn back and starts `curtain_side`
 # beyond the window edge.
-WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": 0.16,
+WINDOW = {"center_y": 1.45, "width": 1.30, "sill_z": 1.05, "top_z": 2.10, "reveal": WALL_THICKNESS,
           "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.14, "curtain_side": 0.26, "curtain_open": 0.38}
 # South wall, right of the porch: the front window, wider than the east one, so the view from the yard (the title
 # screen) sees into the room. Its curtains are loose props the game draws, as the east window's. The rod hangs
 # low enough to stay clear of the fairy lights, whose lowest bulbs hang at about 2.28 m.
-FRONT_WINDOW = {"center_x": 0.45, "width": 1.70, "sill_z": 1.05, "top_z": 2.14, "reveal": 0.16,
+FRONT_WINDOW = {"center_x": 0.45, "width": 1.70, "sill_z": 1.05, "top_z": 2.14, "reveal": WALL_THICKNESS,
                 "sill_out": 0.045, "rod_out": 0.10, "rod_rise": 0.10, "curtain_side": 0.24, "curtain_open": 0.34}
 # Under the table: a woven wool rug, laid a little askew. Long side east-west.
 RUG = {"center": (0.04, -0.03), "size": (3.10, 2.70), "rot_z_deg": 2.5, "thickness": 0.012, "fringe": (0.70, 0.63, 0.50)}
-RUG_SMALL = {"center": (2.12, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
-FLOOR_LAMP = {"position": (3.04, 0.40), "height": 1.52, "energy": 0.35}
+RUG_SMALL = {"center": (HALF_X - 1.28, -0.75), "size": (0.80, 1.50), "thickness": 0.010}    # in front of the couch
+FLOOR_LAMP = {"position": (HALF_X - 0.36, 0.40), "height": 1.52, "energy": 0.35}
+
+# --- The entry and the tea corner (the rebuild of 2026-12-20; both on the west wall) --------------
+# South end, beside the door: a shoe bench under the coat rack, and north of them a slatted screen standing off the
+# wall (`y`: its middle line, `length` from the wall) between the entry and the room.
+BENCH = {"center_y": -HALF_Y + 0.95, "width": 1.10, "depth": 0.36, "height": 0.44}
+COAT_RACK = {"center_y": -HALF_Y + 0.95, "width": 1.30, "z": 1.66}
+SCREEN = {"y": -HALF_Y + 1.75, "length": 1.10, "thickness": 0.05, "height": 1.90}
+# North end, in the corner: the counter with the sink and the cabinet for the tea above it.
+COUNTER = {"center_y": HALF_Y - 0.78, "width": 1.50, "depth": 0.60, "top_z": 0.88}
 
 # --- Chest of drawers with the gramophone (west wall, under the posters) -------------------------
 # The chest's frame is `wall_matrix("west", center_y)`: x along the wall (towards north), -y into the room,
@@ -209,7 +225,7 @@ SOCKETS: List[Dict[str, Any]] = [
     {"id": "neon", "wall": "north", "along": -1.42, "z": 0.30},
     {"id": "pc", "wall": "west", "along": 0.42, "z": 0.24, "fixed": True},
     # The arcade's cable runs east from under it to the cabinet, so its pulled plug lies west of it (`lie_along`).
-    {"id": "arcade", "wall": "north", "along": 2.42, "z": 0.30, "lie_along": -0.075},
+    {"id": "arcade", "wall": "north", "along": ARCADE["center_x"] - 0.50, "z": 0.30, "lie_along": -0.075},
 ]
 # How far along the wall from its socket a pulled plug lies (default; a socket may set "lie_along").
 PLUG_LIE_ALONG = 0.075
@@ -225,18 +241,32 @@ PULL_CORD = {"length": 0.20, "pull": 0.035}
 # The ground is flat (at `ground_z`, just under the floor) inside `flat_radius` and around the cottage and the
 # village. The fence runs north-south at `fence_x` and east-west at `fence_y`, with a gate in line with the door.
 EXTERIOR = {
-    "ground_radius": 160.0, "ground_z": -0.03, "flat_radius": 13.0,
+    # The house stands on a stone plinth: the snow lies `-ground_z` under the floor.
+    "ground_radius": 160.0, "ground_z": -0.24, "flat_radius": 13.0,
     "fence_x": 9.0, "fence_y": -11.0, "fence_north": 12.0, "fence_west": -10.0, "gate": (-2.0, 1.8),
     "lane_y": -16.5, "lamp_post": (-0.4, -12.0), "lamp_post_height": 3.9, "meter_box": (-0.62, -11.22),
-    "snowman": (6.0, 2.6), "woodshed": (7.2, 5.6), "sled": (-1.3, -6.2),
+    "snowman": (6.0, 2.6), "woodshed": (7.2, 5.6), "sled": (-0.8, -6.9),
+    # The outhouse stands in the yard's north-east corner, its door towards the house (west).
+    "outhouse": (6.8, 8.8), "outhouse_size": (1.15, 1.25, 2.20),
     "cottage": (36.0, 9.0), "village": (-6.0, -82.0), "village_hill": 11.0,
 }
 # Snow falls in these boxes (min x, min y, max x, max y): east of the window and south of the door.
-SNOWFALL = [(4.2, -4.0, 16.0, 9.0), (-8.0, -15.0, 4.0, -5.4)]
+SNOWFALL = [(4.8, -4.0, 16.0, 9.0), (-8.0, -15.0, 4.0, -6.0)]
 
-# Wood stove in the south-east corner, turned to face the middle of the room.
+# The hatch to the attic in the ceiling, between the middle beam and the north one (its middle, its size along x and y).
+ATTIC_HATCH = {"position": (-1.4, 1.45), "size": (0.72, 0.84)}
+# A chair at the desk, pushed aside to its south end (the player stands in front of the monitor).
+PC_CHAIR = {"position": (-HALF_X + 0.94, DESK["center_y"] - 0.62), "rot_z_deg": -118.0}
+
+# The masonry chimney: a square pillar in the south-east corner from the floor through the ceiling and the roof
+# (`arena_engine` builds the same stack above the ceiling). `size`: its side; `chamfer`: how much of each side the
+# face towards the room cuts off (the stove's flue enters that face square on); `flue_z`: where the flue enters.
+CHIMNEY = {"size": 0.64, "chamfer": 0.30, "flue_z": 1.86}
+CHIMNEY_CENTER = (HALF_X - CHIMNEY["size"] * 0.5, -HALF_Y + CHIMNEY["size"] * 0.5)
+
+# Wood stove in the south-east corner in front of the chimney, turned to face the middle of the room.
 STOVE = {
-    "position": (2.78, -3.08), "rot_z_deg": -135.0, "hearth": 1.14,
+    "position": (HALF_X - 0.92, -HALF_Y + 0.92), "rot_z_deg": -135.0, "hearth": 1.56, "hearth_tiles": 4,
     # The body in the stove's own frame (x across, -y = front, z up from the hearth): outer size, the heights of
     # its parts, the wall thickness, and the door opening (half width, bottom, top).
     # 0.82 m to the top plate: a stove you bend to, not kneel at (the user, 2026-12-10: the 0.64 m one was too low).
@@ -268,25 +298,35 @@ MOON_LIGHT = {"strength": 0.22, "direction": (-0.80, -0.22, -0.56)}      # W/m2 
 
 # --- Camera shots for the look check (Blender coordinates) --------------------------------------
 SHOTS: List[Dict[str, Any]] = [
-    {"name": "01_from_door", "eye": (-1.95, -3.30, 1.62), "target": (0.5, 0.5, 1.0), "fov": 74.0},
+    {"name": "01_from_door", "eye": (-1.95, -HALF_Y + 0.40, 1.62), "target": (0.5, 0.5, 1.0), "fov": 74.0},
     {"name": "02_seat_south", "eye": (0.0, -0.93, 1.19), "target": (0.0, 1.0, 0.90), "fov": 72.0},
     {"name": "03_table_top", "eye": (0.32, -0.70, 1.34), "target": (0.0, 0.02, 0.70), "fov": 55.0},
-    {"name": "04_games_shelf", "eye": (-0.75, -0.55, 1.50), "target": (0.35, 3.7, 1.15), "fov": 62.0},
-    {"name": "05_desk_wall", "eye": (1.3, -0.6, 1.50), "target": (-3.4, 0.9, 1.1), "fov": 62.0},
-    {"name": "06_stove_corner", "eye": (-0.5, 0.35, 1.50), "target": (3.0, -3.0, 0.75), "fov": 62.0},
-    {"name": "07_window_couch", "eye": (-0.2, 1.1, 1.50), "target": (3.4, 0.2, 1.10), "fov": 66.0},
-    {"name": "08_overview", "eye": (-3.05, -3.35, 2.30), "target": (0.9, 0.5, 0.8), "fov": 80.0},
-    {"name": "09_shelf_close", "eye": (0.0, 1.70, 1.20), "target": (0.0, 3.5, 0.84), "fov": 55.0},
-    {"name": "10_stove_close", "eye": (1.95, -2.55, 0.62), "target": (2.78, -3.08, 0.47), "fov": 40.0},
-    {"name": "11_pc_desk", "eye": (-1.55, 0.55, 1.45), "target": (-3.25, 1.10, 0.80), "fov": 60.0},
-    {"name": "12_plant_corner", "eye": (-1.10, 1.20, 1.50), "target": (-3.00, 3.20, 0.85), "fov": 62.0},
-    {"name": "13_side_table", "eye": (1.60, -0.95, 1.30), "target": (3.05, -2.00, 0.55), "fov": 60.0},
-    {"name": "14_komoda", "eye": (-1.45, -0.75, 1.40), "target": (-3.20, -1.15, 0.72), "fov": 58.0},
-    {"name": "15_window_view", "eye": (1.55, 1.05, 1.55), "target": (8.0, 3.0, 1.55), "fov": 70.0},
-    {"name": "16_switch_door", "eye": (-0.6, -1.6, 1.45), "target": (-1.75, -3.7, 0.80), "fov": 62.0},
+    {"name": "04_games_shelf", "eye": (-0.75, -0.55, 1.50), "target": (0.35, HALF_Y, 1.15), "fov": 62.0},
+    {"name": "05_desk_wall", "eye": (1.3, -0.6, 1.50), "target": (-HALF_X, 0.9, 1.1), "fov": 62.0},
+    {"name": "06_stove_corner", "eye": (-0.5, 0.35, 1.50), "target": (HALF_X - 0.6, -HALF_Y + 0.7, 0.95), "fov": 62.0},
+    {"name": "07_window_couch", "eye": (-0.2, 1.1, 1.50), "target": (HALF_X, 0.2, 1.10), "fov": 66.0},
+    {"name": "08_overview", "eye": (-HALF_X + 1.45, -HALF_Y + 0.35, 2.30), "target": (0.9, 0.5, 0.8), "fov": 80.0},
+    {"name": "09_shelf_close", "eye": (0.0, HALF_Y - 2.0, 1.20), "target": (0.0, HALF_Y - 0.2, 0.84), "fov": 55.0},
+    {"name": "10_stove_close", "eye": (STOVE["position"][0] - 0.83, STOVE["position"][1] + 0.53, 0.62),
+     "target": (STOVE["position"][0], STOVE["position"][1], 0.47), "fov": 40.0},
+    {"name": "11_pc_desk", "eye": (-HALF_X + 1.85, 0.55, 1.45), "target": (-HALF_X + 0.15, 1.10, 0.80), "fov": 60.0},
+    {"name": "12_plant_corner", "eye": (-HALF_X + 2.30, 1.30, 1.50), "target": (PLANT["position"][0], PLANT["position"][1], 0.85), "fov": 62.0},
+    {"name": "13_side_table", "eye": (HALF_X - 1.80, -0.95, 1.30), "target": (HALF_X - 0.35, -2.00, 0.55), "fov": 60.0},
+    {"name": "14_komoda", "eye": (-HALF_X + 1.95, -0.75, 1.40), "target": (-HALF_X + 0.20, -1.15, 0.72), "fov": 58.0},
+    {"name": "15_window_view", "eye": (HALF_X - 1.85, 1.05, 1.55), "target": (HALF_X + 4.6, 3.0, 1.55), "fov": 70.0},
+    {"name": "16_switch_door", "eye": (-0.6, -HALF_Y + 2.1, 1.45), "target": (-1.75, -HALF_Y, 0.80), "fov": 62.0},
+    # The rebuild of 2026-12-20: the chimney with the flue, the entry, the tea corner.
+    {"name": "17_chimney", "eye": (HALF_X - 2.6, -HALF_Y + 2.2, 1.55), "target": (HALF_X - 0.45, -HALF_Y + 0.45, 1.55), "fov": 62.0},
+    {"name": "18_entry", "eye": (-HALF_X + 2.9, -HALF_Y + 2.6, 1.55), "target": (-HALF_X + 0.3, -HALF_Y + 0.9, 0.95), "fov": 66.0},
+    {"name": "19_tea_corner", "eye": (-HALF_X + 2.6, HALF_Y - 2.6, 1.55), "target": (-HALF_X + 0.3, HALF_Y - 0.8, 1.10), "fov": 62.0},
+    {"name": "20_hearth", "eye": (HALF_X - 2.5, -HALF_Y + 3.0, 1.35), "target": (HALF_X - 0.3, -HALF_Y + 1.0, 0.60), "fov": 62.0},
+    {"name": "21_hatch", "eye": (-0.2, 0.2, 1.25), "target": (ATTIC_HATCH["position"][0], ATTIC_HATCH["position"][1], HEIGHT), "fov": 60.0},
+    {"name": "22_coat_rack", "eye": (-HALF_X + 2.1, -HALF_Y + 1.0, 1.50), "target": (-HALF_X, -HALF_Y + 0.95, 1.15), "fov": 66.0},
+    {"name": "23_tea_close", "eye": (-HALF_X + 2.0, HALF_Y - 0.85, 1.50), "target": (-HALF_X, HALF_Y - 0.78, 1.15), "fov": 62.0},
+    {"name": "24_boots", "eye": (-HALF_X + 1.6, -HALF_Y + 1.5, 1.30), "target": (-HALF_X + 0.6, -HALF_Y + 0.1, 0.25), "fov": 60.0},
 ]
 
-SPAWN = {"position": (-2.0, -2.9, 0.0), "facing": (0.5, 1.0, 0.0)}
+SPAWN = {"position": (DOOR["center_x"], -HALF_Y + 0.8, 0.0), "facing": (0.5, 1.0, 0.0)}
 
 
 def to_godot(p: Sequence[float]) -> List[float]:
@@ -311,6 +351,19 @@ def wall_rot_z(wall: str) -> float:
 
 def wall_normal(wall: str) -> Tuple[float, float, float]:
     return {"north": (0.0, -1.0, 0.0), "south": (0.0, 1.0, 0.0), "east": (-1.0, 0.0, 0.0), "west": (1.0, 0.0, 0.0)}[wall]
+
+
+def chimney_outline() -> List[Tuple[float, float]]:
+    """The chimney's faces towards the room as a line of (x, y) points, left to right as the room sees them: its
+    north face from the east wall, the slanted face, its west face down to the south wall."""
+    s, c = CHIMNEY["size"], CHIMNEY["chamfer"]
+    return [(HALF_X, -HALF_Y + s), (HALF_X - s + c, -HALF_Y + s), (HALF_X - s, -HALF_Y + s - c), (HALF_X - s, -HALF_Y)]
+
+
+def chimney_face() -> Tuple[float, float]:
+    """The middle of the chimney's slanted face (x, y): the stove's flue enters there."""
+    s, c = CHIMNEY["size"], CHIMNEY["chamfer"]
+    return (HALF_X - s + c * 0.5, -HALF_Y + s - c * 0.5)
 
 
 def seat_position(name: str) -> Tuple[float, float, float]:
@@ -411,7 +464,7 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
         pos = seat_position(name)
         seats.append({"id": name, "position": to_godot(pos), "facing": to_godot((-pos[0], -pos[1], 0.0))})
     return {
-        "room": {"half_x": HALF_X, "half_z": HALF_Y, "height": HEIGHT},
+        "room": {"half_x": HALF_X, "half_z": HALF_Y, "height": HEIGHT, "wall": WALL_THICKNESS},
         "table": {"center": to_godot((0.0, 0.0, TABLE_TOP_Z)), "radius": TABLE_RADIUS},
         "seats": seats,
         "spawn": {"position": to_godot(SPAWN["position"]), "facing": to_godot(SPAWN["facing"])},
@@ -440,6 +493,8 @@ def export_dict(fill_lights: List[Dict[str, Any]], lightmap: Dict[str, Any], loo
             "center": to_godot(wall_point("south", DOOR["center_x"], 0.0, 0.0)),
             "inward": to_godot(wall_normal("south")), "width": DOOR["width"], "height": DOOR["height"],
             "open_deg": DOOR["open_deg"], "porch_depth": DOOR["reveal"] + DOOR["porch"][1],
+            "porch_width": DOOR["porch"][0], "steps_run": DOOR["step_run"] * (DOOR["step_treads"] + 1),
+            "ground_y": EXTERIOR["ground_z"],
             "mesh": loose["door"]["mesh"], "transform": matrix_to_godot(loose["door"]["matrix"]),
         },
         "window": {

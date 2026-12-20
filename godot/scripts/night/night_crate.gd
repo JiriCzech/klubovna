@@ -1,28 +1,44 @@
 class_name NightCrate
 extends Node3D
-## Grandpa's crate on the night the evening turns (plan_konec_vecera, step K4): pried open with the crowbar by
-## holding the key (the lid creaks up a little, then gives), and what lies in it: two pistols, two magazines and a
-## torch. The player takes one pistol; the rest waits for the friends.
+## Grandpa's crate on the night the evening turns (plan_konec_vecera, step K4; the opening redone on the user's
+## wish of 2026-12-14): a padlock hangs on it. Three blows of the crowbar aimed at the lock knock it off, then the
+## lid is taken by the hand and pulled up with the mouse (let go too early, it falls shut). In it lie two
+## pistols, two magazines and a torch. The player takes one pistol; the rest waits for the friends.
 
 signal opened
 signal gun_taken
+## The padlock is knocked off.
+signal lock_broke
 
-const TEXT_PRY: String = "Drž: vypáčit"
-const INFO_CROWBAR: String = "Chce to páčidlo"
+const TEXT_STRIKE: String = "Urazit zámek"
+const TEXT_LIFT: String = "Zvednout víko (drž a táhni nahoru)"
+## The lid stands this far over the body's front (props.py, `CRATE["lid_over"]`); the model's own padlock lies
+## within this distance of where the lock hangs.
+const LID_OVER: float = 0.012
+const MODEL_LOCK_REACH: float = 0.075
+const INFO_CROWBAR: String = "Zamčeno. Chce to páčidlo"
 const TEXT_TAKE: String = "Vzít pistoli"
-## Seconds of holding that open it, and how fast a let-go lid sinks back (share per second).
-const PRY_SEC: float = 2.4
-const RELAX_PER_SEC: float = 0.9
-## The lid while it is pried (degrees at full progress, and its shake) and thrown open (it leans on the wall).
-const PRY_DEG: float = 9.0
-const SHAKE_DEG: float = 1.3
+## Blows that knock the lock off, seconds between two, and how far beside the lock the view's ray may pass (m).
+const LOCK_BLOWS: int = 3
+const BLOW_GAP: float = 0.45
+const LOCK_AIM: float = 0.13
+const LOCK_DROP_SEC: float = 0.4
+## The lid: its rattle at a blow (degrees), how much a pixel of the mouse lifts it (share of the way), from where
+## it swings open by itself, how fast a let-go lid falls (share per second), and thrown open (it leans on the wall).
+const JOLT_DEG: float = 1.6
+const LIFT_PER_PIXEL: float = 0.0022
+const LIFT_OPEN_AT: float = 0.62
+const LID_FALL_PER_SEC: float = 2.6
 const OPEN_DEG: float = 74.0
 const OPEN_SEC: float = 0.45
+const BLOW_SOUNDS: PackedStringArray = ["res://assets/sounds/night/hammer_blow_1.wav"]
+const MISS_SOUNDS: PackedStringArray = ["res://assets/sounds/night/board_place.wav"]
+const DROP_SOUNDS: PackedStringArray = ["res://assets/sounds/night/nail_home.wav"]
 const SOUND_DIR: String = "res://assets/sounds/police/"
 const PRY_SOUNDS: PackedStringArray = ["res://assets/sounds/police/crate_pry.ogg", "res://assets/sounds/lid_open.wav"]
 const LID_SOUNDS: PackedStringArray = ["res://assets/sounds/police/crate_lid.ogg", "res://assets/sounds/lid_close.wav"]
 
-## 0..1 while it is pried.
+## 0..1: half for the lock (a third a blow), half for the lid's way up.
 var progress: float = 0.0
 var is_open: bool = false
 var gun_there: bool = false
@@ -40,6 +56,30 @@ var _size: Vector3 = Vector3.ONE
 var _frame: Basis = Basis.IDENTITY
 var _contents: Node3D = null
 var _gun: Node3D = null
+## The padlock: blows landed on it and beside it, and whether it is off; the lid is held by the hand.
+var lock_blows: int = 0
+var misses: int = 0
+var lock_off: bool = false
+var lifting: bool = false
+## Surfaces of the crate's model that were its own padlock and are hidden (1 is right; 0 means two locks show).
+var model_lock_hidden: int = 0
+var _lock: Node3D = null
+var _lock_rest: Transform3D = Transform3D.IDENTITY
+var _lock_swing: float = 0.0
+var _lock_floor_drop: float = 0.0
+var _out_local: Vector3 = Vector3.BACK
+var _drop_t: float = -1.0
+var _drop_from: Transform3D = Transform3D.IDENTITY
+var _sparks: CPUParticles3D = null
+var _blow_left: float = 0.0
+var _jolt: float = 0.0
+var _lift: float = 0.0
+var _dropped_from: float = 0.0
+var _open_from: float = 0.0
+var _filled: bool = false
+var _blow_sound: AudioStreamPlayer3D = null
+var _miss_sound: AudioStreamPlayer3D = null
+var _drop_sound: AudioStreamPlayer3D = null
 var _pry_sound: AudioStreamPlayer3D = null
 var _lid_sound: AudioStreamPlayer3D = null
 
@@ -62,6 +102,10 @@ func setup(room: ClubhouseRoom) -> bool:
 	global_position = _centre
 	_pry_sound = _speaker(PRY_SOUNDS, -4.0)
 	_lid_sound = _speaker(LID_SOUNDS, 0.0)
+	_blow_sound = _speaker(BLOW_SOUNDS, 1.0)
+	_miss_sound = _speaker(MISS_SOUNDS, -3.0)
+	_drop_sound = _speaker(DROP_SOUNDS, -6.0)
+	_build_lock(room)
 	return true
 
 
@@ -74,35 +118,82 @@ func lid_deg() -> float:
 	return _lid_deg
 
 
-## The key is held on the crate with the crowbar in the hand. True at the moment it gives.
-func pry(delta: float) -> bool:
-	if is_open:
+## Where the padlock hangs (world): the blows must be aimed at it.
+func lock_point() -> Vector3:
+	return _lock.global_position if _lock != null else _centre
+
+
+## A blow of the crowbar along the view's ray. On the lock it counts (the third one knocks it off); beside it
+## the crowbar only thuds on the wood. True when it landed on the lock. Nothing while the last blow still rings.
+func strike(origin: Vector3, direction: Vector3) -> bool:
+	if lock_off or is_open or _blow_left > 0.0:
 		return false
-	if not _pry_sound.playing:
+	_blow_left = BLOW_GAP
+	_jolt = 1.0
+	var to_lock: Vector3 = lock_point() - origin
+	var beside: float = (to_lock - direction.normalized() * to_lock.dot(direction.normalized())).length()
+	if beside > LOCK_AIM or to_lock.dot(direction) <= 0.0:
+		misses += 1
+		_miss_sound.pitch_scale = randf_range(0.9, 1.05)
+		_miss_sound.play()
+		return false
+	lock_blows += 1
+	progress = 0.5 * float(lock_blows) / float(LOCK_BLOWS)
+	_blow_sound.pitch_scale = randf_range(0.78, 0.9) + 0.06 * float(lock_blows)
+	_blow_sound.play()
+	sounds_played[&"blow"] = int(sounds_played.get(&"blow", 0)) + 1
+	_sparks.restart()
+	_sparks.emitting = true
+	# The lock is knocked askew a little more with each blow, and off with the last.
+	_lock_swing = 1.0
+	if lock_blows >= LOCK_BLOWS:
+		lock_off = true
+		_drop_t = 0.0
+		_drop_from = _lock.transform
+		lock_broke.emit()
+	return true
+
+
+## The lid is taken hold of (the lock must be off). From now on `lift_by` raises it until `end_lift`.
+func begin_lift() -> bool:
+	if not lock_off or is_open:
+		return false
+	if not _filled:
+		_filled = true
+		_fill()
+	lifting = true
+	return true
+
+
+## The hand goes up by `pixels` of the mouse (down when negative): the lid follows. Past `LIFT_OPEN_AT` it
+## swings open by itself. True at the moment it does.
+func lift_by(pixels: float) -> bool:
+	if not lifting or is_open:
+		return false
+	_lift = clampf(_lift + pixels * LIFT_PER_PIXEL, 0.0, 1.0)
+	progress = 0.5 + 0.5 * _lift
+	if absf(pixels) > 0.5 and not _pry_sound.playing:
 		_pry_sound.pitch_scale = randf_range(0.92, 1.05)
 		_pry_sound.play()
 		sounds_played[&"pry"] = int(sounds_played.get(&"pry", 0)) + 1
-	progress = minf(progress + delta / PRY_SEC, 1.0)
-	if progress < 1.0:
+	if _lift < LIFT_OPEN_AT:
 		return false
+	lifting = false
 	is_open = true
 	gun_there = true
+	progress = 1.0
+	_open_from = _lid_deg
 	_open_t = 0.0
 	_pry_sound.stop()
 	_lid_sound.play()
 	sounds_played[&"lid"] = int(sounds_played.get(&"lid", 0)) + 1
-	_fill()
 	opened.emit()
 	return true
 
 
-## The key was let go: the lid sinks back.
-func relax(delta: float) -> void:
-	if is_open or progress <= 0.0:
-		return
-	progress = maxf(progress - delta * RELAX_PER_SEC, 0.0)
-	if _pry_sound.playing:
-		_pry_sound.stop()
+## The lid is let go: it falls shut again unless it is already open.
+func end_lift() -> void:
+	lifting = false
 
 
 ## The player takes a pistol out: where it lay (world), so the hand can come from there.
@@ -125,18 +216,156 @@ func _process(delta: float) -> void:
 	if _lid == null:
 		return
 	_time += delta
+	_blow_left = maxf(_blow_left - delta, 0.0)
+	_jolt = maxf(_jolt - delta * 5.0, 0.0)
+	_tick_lock(delta)
+	if not lifting and not is_open and _lift > 0.0:
+		# Let go: the lid falls shut, with a thud when it had been up a good way.
+		var was: float = _lift
+		_lift = maxf(_lift - delta * LID_FALL_PER_SEC, 0.0)
+		if _lift <= 0.0 and was > 0.0 and _dropped_from > 0.12:
+			_miss_sound.pitch_scale = 0.75
+			_miss_sound.play()
+		if _lift <= 0.0:
+			_dropped_from = 0.0
+			_pry_sound.stop()
+		progress = 0.5 + 0.5 * _lift
+	elif lifting:
+		_dropped_from = maxf(_dropped_from, _lift)
 	var angle: float = 0.0
 	if _open_t >= 0.0:
 		_open_t = minf(_open_t + delta / OPEN_SEC, 1.0)
 		# Thrown open: past the end and back, once.
 		var t: float = _open_t
-		angle = lerpf(PRY_DEG, OPEN_DEG, 1.0 - pow(1.0 - t, 3.0)) + sin(t * PI) * 5.0 * (1.0 - t)
-	elif progress > 0.0:
-		angle = PRY_DEG * smoothstep(0.0, 1.0, progress) + sin(_time * 31.0) * SHAKE_DEG * progress
+		angle = lerpf(_open_from, OPEN_DEG, 1.0 - pow(1.0 - t, 3.0)) + sin(t * PI) * 5.0 * (1.0 - t)
+	elif _lift > 0.0:
+		angle = OPEN_DEG * _lift
+	elif _jolt > 0.0:
+		# A blow on the lock rattles the lid.
+		angle = absf(sin(_time * 38.0)) * JOLT_DEG * _jolt
 	if is_equal_approx(angle, _lid_deg):
 		return
 	_lid_deg = angle
 	_lid.transform = _lid_rest * Transform3D(Basis(Vector3.RIGHT, deg_to_rad(angle) * _lid_sign), Vector3.ZERO)
+
+
+## The padlock: knocked askew by each blow, and after the last one it drops to the floor and lies there.
+func _tick_lock(delta: float) -> void:
+	if _lock == null:
+		return
+	if _drop_t >= 0.0:
+		if _drop_t >= 1.0:
+			return
+		_drop_t = minf(_drop_t + delta / LOCK_DROP_SEC, 1.0)
+		var fall: float = _drop_t * _drop_t
+		var down: float = _lock_floor_drop * fall
+		_lock.transform = Transform3D(_drop_from.basis * Basis(Vector3.RIGHT, 1.4 * _drop_t) * Basis(Vector3.FORWARD, 0.9 * _drop_t),
+				_drop_from.origin + Vector3.DOWN * down + _out_local * 0.16 * _drop_t)
+		if _drop_t >= 1.0:
+			_drop_sound.play()
+		return
+	_lock_swing = maxf(_lock_swing - delta * 3.0, 0.0)
+	var askew: float = 0.16 * float(lock_blows) + sin(_time * 24.0) * 0.35 * _lock_swing
+	_lock.transform = Transform3D(_lock_rest.basis * Basis(Vector3.FORWARD, askew), _lock_rest.origin)
+
+
+## The crate's model carries a small padlock of its own (blender/scripts/room_engine/props.py, `_crate`), which
+## cannot fall off: every surface of the model that lies wholly round `at` is made unseen, so that the one lock
+## on the crate is the one that is knocked off. How many surfaces went.
+func _hide_model_lock(crate: Node3D, at: Vector3) -> int:
+	if crate == null:
+		return 0
+	var unseen: StandardMaterial3D = StandardMaterial3D.new()
+	unseen.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	unseen.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	unseen.albedo_color = Color(0.0, 0.0, 0.0, 0.0)
+	var hidden: int = 0
+	for node: Node in crate.find_children("*", "MeshInstance3D", true, false):
+		var visual: MeshInstance3D = node as MeshInstance3D
+		if visual.mesh == null:
+			continue
+		for surface: int in range(visual.mesh.get_surface_count()):
+			var vertices: PackedVector3Array = visual.mesh.surface_get_arrays(surface)[Mesh.ARRAY_VERTEX]
+			var all_near: bool = not vertices.is_empty()
+			for vertex: Vector3 in vertices:
+				if (visual.global_transform * vertex).distance_to(at) > MODEL_LOCK_REACH:
+					all_near = false
+					break
+			if all_near:
+				visual.set_surface_override_material(surface, unseen)
+				hidden += 1
+	return hidden
+
+
+## The padlock on the crate's front (the side away from the lid's hinges), hanging in the model's staple: a body
+## and a shackle, and the sparks a blow strikes from it.
+func _build_lock(room: ClubhouseRoom) -> void:
+	var hinge: Vector3 = _lid.global_position
+	var out: Vector3 = Vector3(_centre.x - hinge.x, 0.0, _centre.z - hinge.z)
+	if out.length() < 0.01:
+		out = _frame.z
+	out = out.normalized()
+	# The crate's box is the lid's, which stands `LID_OVER` over the body's front; the lid's hinges lie at the
+	# body's top. The lock hangs in the staple the model has there, where the model's own padlock was.
+	var reach: float = absf(out.dot(_frame.x)) * _size.x * 0.5 + absf(out.dot(_frame.z)) * _size.z * 0.5 - LID_OVER
+	_lock = Node3D.new()
+	_lock.name = "Padlock"
+	add_child(_lock)
+	_lock.global_transform = Transform3D(Basis.looking_at(-out, Vector3.UP),
+			Vector3(_centre.x, _lid.global_position.y - 0.055, _centre.z) + out * (reach + 0.02))
+	model_lock_hidden = _hide_model_lock(room.fixture("crate"), _lock.global_position)
+	_lock_rest = _lock.transform
+	_out_local = global_transform.basis.inverse() * out
+	_lock_floor_drop = maxf(_lock.global_position.y - (_centre.y - _size.y * 0.5) - 0.03, 0.0)
+	var steel: StandardMaterial3D = StandardMaterial3D.new()
+	steel.albedo_color = Color(0.34, 0.35, 0.38)
+	steel.metallic = 0.25
+	steel.roughness = 0.5
+	var brass: StandardMaterial3D = StandardMaterial3D.new()
+	brass.albedo_color = Color(0.72, 0.56, 0.22)
+	brass.metallic = 0.25
+	brass.roughness = 0.45
+	brass.emission_enabled = true
+	brass.emission = Color(0.72, 0.56, 0.22)
+	brass.emission_energy_multiplier = 0.2
+	var body: MeshInstance3D = MeshInstance3D.new()
+	var body_mesh: BoxMesh = BoxMesh.new()
+	body_mesh.size = Vector3(0.062, 0.054, 0.024)
+	body_mesh.material = brass
+	body.mesh = body_mesh
+	body.position = Vector3(0.0, -0.03, 0.0)
+	_lock.add_child(body)
+	var shackle: MeshInstance3D = MeshInstance3D.new()
+	var ring: TorusMesh = TorusMesh.new()
+	ring.inner_radius = 0.013
+	ring.outer_radius = 0.022
+	ring.material = steel
+	shackle.mesh = ring
+	shackle.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+	shackle.position = Vector3(0.0, 0.008, 0.0)
+	_lock.add_child(shackle)
+	_sparks = CPUParticles3D.new()
+	_sparks.name = "Sparks"
+	_sparks.amount = 18
+	_sparks.lifetime = 0.35
+	_sparks.one_shot = true
+	_sparks.explosiveness = 1.0
+	_sparks.emitting = false
+	_sparks.direction = Vector3(0.0, 0.4, 1.0)
+	_sparks.spread = 60.0
+	_sparks.initial_velocity_min = 1.0
+	_sparks.initial_velocity_max = 3.2
+	_sparks.gravity = Vector3(0.0, -7.0, 0.0)
+	var spark: QuadMesh = QuadMesh.new()
+	spark.size = Vector2(0.012, 0.012)
+	var glow: StandardMaterial3D = StandardMaterial3D.new()
+	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glow.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	glow.albedo_color = Color(1.0, 0.78, 0.35)
+	spark.material = glow
+	_sparks.mesh = spark
+	add_child(_sparks)
+	_sparks.global_transform = Transform3D(Basis.looking_at(-out, Vector3.UP), _lock.global_position + out * 0.02)
 
 
 ## What lies in the crate, on its floor.

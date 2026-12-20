@@ -9,22 +9,28 @@ extends Node3D
 
 ## A render layer of its own for bodies out in the yard: the moon lights them, and not the people in the room.
 const LAYER_YARD: int = 4
+## A render layer for outdoor arena meshes so the porch lantern lights the outside world without bleeding indoors.
+const LAYER_YARD_WORLD: int = 8
 const FIGURE_SEEDS: Array[int] = [4069, 4131, 4193, 4255]
 const FIGURE_AGES: Array[int] = [25, 40, 60]
 const HIDDEN_AT: Vector3 = Vector3(0.0, -60.0, 0.0)
 ## The fuse box (`exterior.py` `_meter_box`): its top front, where the hands tear and the sparks fly.
-const FUSE_BOX: Vector3 = Vector3(-0.62, 1.12, 11.30)
+const FUSE_BOX: Vector3 = Vector3(-0.62, 0.91, 11.30)
 ## The figure at the fuse box stands beside it, just behind the fence, so the window sees it from the side.
 const FUSE_STAND: Vector3 = Vector3(-0.02, 0.0, 11.42)
-## The figures that come: where each starts on the lane and where it stops at the door.
+## The figures that come: where each starts on the lane and where it stops at the door (`stop`: x = to the side of
+## the door's middle, y = out from the wall's inner face, see `_walker_stop`).
 const WALKERS: Array[Dictionary] = [
-	{"from": Vector3(-3.4, 0.0, 15.2), "stop": Vector3(-2.18, 0.0, 4.50), "speed": 0.95, "wait": 2.6},
-	{"from": Vector3(-0.2, 0.0, 16.4), "stop": Vector3(-1.72, 0.0, 4.72), "speed": 0.80, "wait": 4.2},
-	{"from": Vector3(-5.6, 0.0, 16.8), "stop": Vector3(-2.05, 0.0, 5.55), "speed": 0.70, "wait": 6.0},
+	{"from": Vector3(-3.4, 0.0, 15.2), "stop": Vector2(-0.18, 0.80), "speed": 0.95, "wait": 2.6},
+	{"from": Vector3(-0.2, 0.0, 16.4), "stop": Vector2(0.28, 1.02), "speed": 0.80, "wait": 4.2},
+	{"from": Vector3(-5.6, 0.0, 16.8), "stop": Vector2(-0.05, 1.85), "speed": 0.70, "wait": 6.0},
 ]
 ## `ZombieActor` drops its lure 1.5 m before it, so a lure lies this far behind the stop along the walk.
 const LURE_PAST: float = 1.5
-const DOOR_FACE: Vector3 = Vector3(-2.0, 1.25, 3.72)
+## The door's leaf from outside, where the hands beat on it (`door_face`): this far out from the wall's inner
+## face, this high.
+const DOOR_FACE_OUT: float = 0.02
+const DOOR_FACE_HEIGHT: float = 1.25
 const GATE_OPEN_SEC: float = 1.6
 const SPARK_GAP: Vector2 = Vector2(0.7, 2.6)
 const SPARK_LIGHT_SEC: float = 0.14
@@ -51,8 +57,13 @@ var _room: ClubhouseRoom = null
 var _config: FinaleConfig = null
 var _catalog: CharacterCatalog = null
 var _audio: FinaleAudio = null
+var _arena_requested: bool = false
 var _preparing: bool = false
 var _dark: bool = false
+var _gate_body: StaticBody3D = null
+var _gate_zone: InteractZone = null
+var _gate_zone_rest: Transform3D = Transform3D.IDENTITY
+var _gate_hinge: Vector3 = Vector3.ZERO
 var _sent: bool = false
 var _sent_for: float = 0.0
 var _started: Array[bool] = []
@@ -68,6 +79,9 @@ var _bang_left: float = 0.0
 var _bangs: Array[AudioStream] = []
 ## The figure reaching in through a window, null before.
 var window_figure: ZombieActor = null
+## How far it was lifted to stand in the window (m), and the step it stands on.
+var window_lift: float = 0.0
+var _window_step: StaticBody3D = null
 ## The bodies that come running later (the ones that run the policeman down).
 var horde: Array[ZombieActor] = []
 var _horde_wanted: int = 0
@@ -97,8 +111,10 @@ const ENTRY_SNAP: float = 1.0
 const ENTRY_MIN_DISTANCE: float = 9.0
 const ENTRY_REACH: float = 2.0
 const ENTRY_CLEAR: float = 1.6
-## How far outside the wall the figure at a window stands.
-const WINDOW_STAND: float = 0.62
+## How far outside the window's glass the figure at a window stands (`window_stand` counts from the wall's inner face).
+const WINDOW_STAND_PAST_GLASS: float = 0.505
+## The chest of the one at the window is this far under the window's middle.
+const WINDOW_CHEST_BELOW: float = 0.22
 
 
 func setup(room: ClubhouseRoom) -> void:
@@ -106,17 +122,106 @@ func setup(room: ClubhouseRoom) -> void:
 	_rng.seed = 2611
 
 
+## Asks for the arena's model on a loader thread ahead of time, without making any zombies. Safe to call twice.
+func preload_arena() -> void:
+	if _arena_requested or not FinaleArena.assets_available():
+		return
+	_arena_requested = true
+	ResourceLoader.load_threaded_request(FinaleArena.ASSET_DIR + "arena.glb")
+
+
 ## Starts getting ready while the evening still runs. Safe to call twice.
 func prepare() -> void:
 	if _preparing or not FinaleArena.assets_available():
 		return
 	_preparing = true
-	ResourceLoader.load_threaded_request(FinaleArena.ASSET_DIR + "arena.glb")
+	preload_arena()
 	_config = FinaleConfig.load_default()
 	_catalog = CharacterCatalog.load_default()
 	_audio = FinaleAudio.new()
 	_audio.name = "Audio"
 	add_child(_audio)
+
+
+func has_arena() -> bool:
+	return arena != null
+
+
+func gate_position() -> Vector3:
+	return arena.point("gate_middle") if arena != null else Vector3.ZERO
+
+
+## Builds the outdoor yard for a quiet evening walk outside (lit village, porch light, closed gate, no wrecks).
+func ensure_evening_yard(stove_lit: bool, window_light: float, power_on: bool = true) -> bool:
+	if arena != null:
+		return true
+	if not FinaleArena.assets_available():
+		return false
+	preload_arena()
+	arena = FinaleArena.new()
+	arena.name = "Arena"
+	arena.gate_open = false
+	add_child(arena)
+	if not arena.setup(_room):
+		arena.queue_free()
+		arena = null
+		return false
+	arena.add_world_layer_bit(LAYER_YARD_WORLD)
+	arena.set_aftermath(false)
+	if arena.moon != null:
+		arena.moon.light_cull_mask = LAYER_YARD
+		arena.moon.light_energy = FinaleArena.MOON_ENERGY
+	for lamp_id: String in arena.lamps:
+		arena.lamps[lamp_id].light_cull_mask = (LAYER_YARD | LAYER_YARD_WORLD) if lamp_id == "porch" else LAYER_YARD
+	if _room.environment != null:
+		_room.environment.fog_depth_begin = INSIDE_FOG_BEGIN
+	_build_gate_controls()
+	sync_evening(stove_lit, window_light, power_on)
+	return true
+
+
+## Updates the quiet evening lights and chimney smoke in the already-loaded yard.
+func sync_evening(stove_lit: bool, window_light: float, power_on: bool) -> void:
+	if arena == null or _dark:
+		return
+	arena.set_house_smoke(stove_lit)
+	arena.set_window_light(window_light if power_on else 0.0)
+	arena.set_porch_light(1.0 if power_on else 0.0)
+	arena.set_street_power(1.0 if power_on else 0.0)
+
+
+## Turns the fence gate leaf and updates its interact zone and doorway-layer collider.
+func set_gate_open(amount: float, allow_solid: bool = true) -> void:
+	if arena == null:
+		return
+	arena.set_gate_open(amount)
+	var actual: float = arena.get_gate_open()
+	if _gate_zone != null:
+		var turned: Transform3D = Transform3D(Basis.IDENTITY, _gate_hinge) \
+				* Transform3D(Basis(Vector3.UP, deg_to_rad(FinaleArena.GATE_OPEN_DEG * actual)), Vector3.ZERO) \
+				* Transform3D(Basis.IDENTITY, -_gate_hinge)
+		_gate_zone.transform = turned * _gate_zone_rest
+	if _gate_body != null:
+		_gate_body.collision_layer = 0 if (actual >= 0.55 or not allow_solid) else ClubhouseRoom.PHYSICS_DOORWAY
+
+
+func _build_gate_controls() -> void:
+	var mid: Vector3 = arena.point("gate_middle")
+	_gate_hinge = arena.point("gate_hinge")
+	_gate_body = StaticBody3D.new()
+	_gate_body.name = "GateLeafBody"
+	_gate_body.collision_layer = ClubhouseRoom.PHYSICS_DOORWAY
+	_gate_body.collision_mask = 0
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(1.72, 1.20, 0.16)
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	shape.shape = box
+	shape.position = Vector3(mid.x, mid.y + 0.60, mid.z)
+	_gate_body.add_child(shape)
+	arena.add_child(_gate_body)
+	_gate_zone_rest = Transform3D(Basis.IDENTITY, Vector3(mid.x, mid.y + 0.62, mid.z))
+	_gate_zone = InteractZone.create(InteractZone.KIND_GATE, "", Vector3(1.72, 1.25, 0.46), _gate_zone_rest)
+	arena.add_child(_gate_zone)
 
 
 func is_ready() -> bool:
@@ -136,26 +241,25 @@ func go_dark(stove_lit: bool) -> void:
 	while figures.size() < WALKERS.size() + 1:
 		_make_figure()
 	var began: int = Time.get_ticks_msec()
+	var setup_msec: int = 0
+	if arena == null:
+		if not ensure_evening_yard(stove_lit, 0.0, false):
+			return
+		setup_msec = Time.get_ticks_msec() - began
 	_dark = true
-	arena = FinaleArena.new()
-	arena.name = "Arena"
-	arena.gate_open = false
-	add_child(arena)
-	arena.setup(_room)
-	var after_setup: int = Time.get_ticks_msec()
 	arena.set_street_power(0.0)
 	arena.set_porch_light(0.0)
 	arena.set_window_light(0.0)
 	arena.set_aftermath(false)
 	arena.set_house_smoke(stove_lit)
-	if arena.moon != null:
-		arena.moon.light_cull_mask = LAYER_YARD
-		arena.moon.light_energy = FinaleArena.MOON_ENERGY
+	_gate_amount = arena.get_gate_open()
+	if _gate_zone != null:
+		_gate_zone.collision_layer = 0
 	if _room.environment != null:
 		_room.environment.fog_depth_begin = INSIDE_FOG_BEGIN
 	var before_bake: int = Time.get_ticks_msec()
 	arena.bake_navigation()
-	dark_parts = "model and collision %d ms, navigation %d ms" % [after_setup - began, Time.get_ticks_msec() - before_bake]
+	dark_parts = "model and collision %d ms, navigation %d ms" % [setup_msec, Time.get_ticks_msec() - before_bake]
 	_build_sparks()
 	_build_sounds()
 	var tearer: ZombieActor = figures[0]
@@ -189,22 +293,65 @@ func answer_blow() -> void:
 		_bang_left = minf(_bang_left, _rng.randf_range(0.12, 0.3))
 
 
+## The middle of the door's leaf from outside, where the ones at the door beat on it.
+func door_face() -> Vector3:
+	return _room.door_outside(DOOR_FACE_OUT) + Vector3.UP * DOOR_FACE_HEIGHT
+
+
+## How far out from a wall's inner face its window's glass stands, and how far out the figure at it.
+func glass_depth() -> float:
+	return _room.glass_depth()
+
+
+func window_stand() -> float:
+	return _room.glass_depth() + WINDOW_STAND_PAST_GLASS
+
+
 ## A figure comes to a window from outside and reaches in through it: `centre` is the window's middle on the
 ## wall, `inward` points into the room. It is the last walker, taken from the door (nobody sees it go).
 func reach_through_window(centre: Vector3, inward: Vector3) -> void:
-	if not _dark or figures.is_empty():
+	if window_figure == null:
+		stand_at_window(centre, inward)
+	if window_figure == null or window_figure.action == null:
 		return
+	window_figure.action.reach = 1.0
+	window_figure.action.reach_point = centre + inward * 0.30 + Vector3.DOWN * 0.12
+
+
+## The figure comes to the window and stands at the glass, its hands up to the pane. The ground outside lies
+## lower than the room's floor: it stands on a step nobody sees, so that its chest is `WINDOW_CHEST_BELOW` under
+## the window's middle and the head and the arms fill the window. Null when there is nobody to send.
+func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
+	if not _dark or figures.is_empty():
+		return null
 	var index: int = WALKERS.size() - 1
 	var actor: ZombieActor = figures[index + 1]
 	if _started.size() > index:
 		_started[index] = true
 		_arrived[index] = true
 	actor.lure = Vector3.INF
-	_wake(actor, centre - inward * WINDOW_STAND, inward)
+	_wake(actor, centre - inward * window_stand(), inward)
+	window_lift = clampf(centre.y - WINDOW_CHEST_BELOW - actor.chest_point().y, 0.0, 1.0)
+	if window_lift > 0.02:
+		if _window_step == null:
+			_window_step = StaticBody3D.new()
+			_window_step.name = "WindowStep"
+			_window_step.collision_layer = ClubhouseRoom.PHYSICS_WORLD
+			_window_step.collision_mask = 0
+			var shape: CollisionShape3D = CollisionShape3D.new()
+			var box: BoxShape3D = BoxShape3D.new()
+			box.size = Vector3(1.0, 0.2, 0.7)
+			shape.shape = box
+			_window_step.add_child(shape)
+			add_child(_window_step)
+		_window_step.global_transform = Transform3D(Basis.looking_at(inward, Vector3.UP),
+				actor.global_position + Vector3.UP * (window_lift - 0.1))
+		actor.global_position += Vector3.UP * (window_lift + 0.01)
 	if actor.action != null:
-		actor.action.reach = 1.0
-		actor.action.reach_point = centre + inward * 0.30 + Vector3.DOWN * 0.12
+		actor.action.reach = 0.7
+		actor.action.reach_point = centre - inward * 0.30
 	window_figure = actor
+	return actor
 
 
 ## A round (or a blow) lands on one of the dead out here: the body answers, and falls when it has had enough.
@@ -410,6 +557,23 @@ static func mark_yard(node: Node) -> void:
 	_mark_yard(node)
 
 
+## Switches a body (or carried prop) between the room's dynamic lights and the moon/yard lamps.
+static func set_yard_lit(node: Node, outside: bool) -> void:
+	if node is VisualInstance3D:
+		var visual: VisualInstance3D = node
+		var next_layers: int = (visual.layers & ~ClubhouseRoom.LAYER_DYNAMIC) | LAYER_YARD if outside \
+				else (visual.layers & ~LAYER_YARD) | ClubhouseRoom.LAYER_DYNAMIC
+		if visual.layers != next_layers:
+			var was_visible: bool = visual.visible and visual.is_inside_tree()
+			if was_visible:
+				visual.visible = false
+			visual.layers = next_layers
+			if was_visible:
+				visual.visible = true
+	for child: Node in node.get_children():
+		set_yard_lit(child, outside)
+
+
 ## The figures at the door bang on it (or stop).
 func set_banging(on: bool) -> void:
 	banging = on
@@ -480,11 +644,11 @@ func _tick_walkers(delta: float) -> void:
 	_sent_for += delta
 	if _gate_amount < 1.0:
 		_gate_amount = minf(_gate_amount + delta / GATE_OPEN_SEC, 1.0)
-		arena.set_gate_open(smoothstep(0.0, 1.0, _gate_amount))
+		set_gate_open(smoothstep(0.0, 1.0, _gate_amount))
 	for index: int in range(WALKERS.size()):
 		var walker: Dictionary = WALKERS[index]
 		var actor: ZombieActor = figures[index + 1]
-		var stop: Vector3 = walker["stop"]
+		var stop: Vector3 = _walker_stop(walker)
 		if not _started[index]:
 			if _sent_for < float(walker["wait"]):
 				continue
@@ -501,12 +665,18 @@ func _tick_walkers(delta: float) -> void:
 			var flat: Vector2 = Vector2(actor.global_position.x - stop.x, actor.global_position.z - stop.z)
 			if flat.length() < 0.6 or actor.global_position.z < stop.z + 0.3:
 				_arrived[index] = true
-				actor.place(actor.global_position, DOOR_FACE - actor.global_position)
+				actor.place(actor.global_position, door_face() - actor.global_position)
 				if actor.action != null:
 					actor.action.reach = 1.0
-					actor.action.reach_point = DOOR_FACE + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
+					actor.action.reach_point = door_face() + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
 			else:
 				actor.hear(_past(actor.global_position, stop))
+
+
+## Where a walker stops at the door, on the floor's level.
+func _walker_stop(walker: Dictionary) -> Vector3:
+	var at: Vector2 = walker["stop"]
+	return _room.door_outside(at.y) + Vector3(at.x, 0.0, 0.0)
 
 
 ## A lure for a walk from `from` that ends at `stop` (see LURE_PAST).
@@ -573,7 +743,7 @@ func _build_sounds() -> void:
 	_bang_sound.max_distance = 30.0
 	_bang_sound.volume_db = 5.0
 	add_child(_bang_sound)
-	_bang_sound.global_position = DOOR_FACE
+	_bang_sound.global_position = door_face()
 	for path: String in BANG_FILES:
 		if ResourceLoader.exists(path):
 			_bangs.append(load(path) as AudioStream)

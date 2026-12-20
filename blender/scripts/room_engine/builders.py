@@ -131,19 +131,22 @@ def build_shell(kit: Kit) -> None:
         for sy in (-1.0, 1.0):
             kit.wood("Shell", (p, p, h), place((sx * (hx - p * 0.5), sy * (hy - p * 0.5), h * 0.5)), color=L.WOOD_TINT_BEAM, bevel=0.01)
     casing = door["width"] * 0.5 + 0.095        # outer edge of the door casing, from the door's centre
+    stack = L.CHIMNEY["size"]                   # the trim stops at the chimney in the south-east corner
     for z, height, depth in ((L.SKIRTING[0] * 0.5, L.SKIRTING[0], L.SKIRTING[1]), (L.WAINSCOT_Z, L.RAIL[0], L.RAIL[1]), (h - 0.035, 0.07, 0.018)):
         for sy in (-1.0, 1.0):
             if sy < 0.0 and z < door["height"]:
                 # South wall: the skirting and the rail stop at the door casing.
-                west, east = (-hx + p, door["center_x"] - casing), (door["center_x"] + casing, hx - p)
+                west, east = (-hx + p, door["center_x"] - casing), (door["center_x"] + casing, hx - stack)
                 kit.wood("Shell", (west[1] - west[0], depth, height), place(((west[0] + west[1]) * 0.5, sy * (hy - depth * 0.5), z)),
                          color=L.WOOD_TINT_TRIM, bevel=0.004)
                 _board(kit, own, (east[1] - east[0], depth, height), place(((east[0] + east[1]) * 0.5, sy * (hy - depth * 0.5), z)),
                        L.WOOD_TINT_TRIM, 0.004)
                 continue
-            kit.wood("Shell", (2.0 * hx - 2.0 * p, depth, height), place((0.0, sy * (hy - depth * 0.5), z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
+            x0, x1 = -hx + p, hx - (stack if sy < 0.0 else p)
+            kit.wood("Shell", (x1 - x0, depth, height), place(((x0 + x1) * 0.5, sy * (hy - depth * 0.5), z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
         for sx in (-1.0, 1.0):
-            kit.wood("Shell", (depth, 2.0 * hy - 2.0 * p, height), place((sx * (hx - depth * 0.5), 0.0, z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
+            y0, y1 = -hy + (stack if sx > 0.0 else p), hy - p
+            kit.wood("Shell", (depth, y1 - y0, height), place((sx * (hx - depth * 0.5), (y0 + y1) * 0.5, z)), color=L.WOOD_TINT_TRIM, bevel=0.004)
 
     # Door (south wall): casing, linings through the wall and a threshold. The leaf is a loose prop
     # (`props.py`) that the game opens. Outside: a porch of boards, open to the south.
@@ -175,18 +178,17 @@ def build_shell(kit: Kit) -> None:
 
 
 def build_porch(kit: Kit, frame: Matrix) -> None:
-    """Outside the door (`frame`: the door's wall frame, +Y outside): floor, sides and roof of boards, open
-    to the south; snow from there to the night picture. Seen only through the open door."""
+    """Outside the door (`frame`: the door's wall frame, +Y outside): floor and roof of boards on two posts, a
+    railing at each side, open to the south (the steps and the deck's edge: `arena_engine`); snow from there to the
+    night picture."""
     door = L.DOOR
     pw, pd, ph = door["porch"]
     t = L.PLANK_TILE
     x0, x1, y0, y1 = -pw * 0.5, pw * 0.5, door["reveal"], door["reveal"] + pd
     faces = [
-        # floor (boards run outwards), roof (boards run across), the two sides (boards stand upright)
+        # floor (boards run outwards), roof (boards run across)
         ([(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)], lambda c: (c[1] / t, c[0] / t), L.WOOD_TINT_DARK),
         ([(x0, y0, ph), (x0, y1, ph), (x1, y1, ph), (x1, y0, ph)], lambda c: (c[0] / t + 0.4, c[1] / t), L.WOOD_TINT_BEAM),
-        ([(x1, y1, 0.0), (x1, y0, 0.0), (x1, y0, ph), (x1, y1, ph)], lambda c: (c[2] / t + 0.2, c[1] / t), L.WAINSCOT_TINT),
-        ([(x0, y0, 0.0), (x0, y1, 0.0), (x0, y1, ph), (x0, y0, ph)], lambda c: (c[2] / t + 0.6, c[1] / t), L.WAINSCOT_TINT),
     ]
     for corners, uv, tint in faces:
         kit.add("Shell", mk.quad(corners, [uv(c) for c in corners]), frame, "M_WallPlanks", tint, smooth=False)
@@ -200,6 +202,20 @@ def build_porch(kit: Kit, frame: Matrix) -> None:
     _board(kit, rng, (pw, 0.10, 0.12), frame @ place((0.0, y1 - 0.05, ph - 0.06)), L.WOOD_TINT_BEAM, 0.008)
     for sx in (-1.0, 1.0):
         _board(kit, rng, (0.10, 0.10, ph - 0.12), frame @ place((sx * (pw * 0.5 - 0.05), y1 - 0.05, (ph - 0.12) * 0.5)), L.WOOD_TINT_BEAM, 0.008)
+    # The railing at each side, from a half post on the wall to the corner post: a hand rail, a foot rail and
+    # square balusters between them.
+    rail_z, foot_z = door["rail_z"], 0.12
+    r0, r1 = y0 + 0.07, y1 - 0.10
+    balusters = 7
+    for sx in (-1.0, 1.0):
+        x = sx * (pw * 0.5 - 0.05)
+        _board(kit, rng, (0.08, 0.07, rail_z + 0.02), frame @ place((x, y0 + 0.035, (rail_z + 0.02) * 0.5)), L.WOOD_TINT_BEAM, 0.006)
+        _board(kit, rng, (0.075, r1 - r0, 0.045), frame @ place((x, (r0 + r1) * 0.5, rail_z - 0.0225)), L.WOOD_TINT_BEAM, 0.008)
+        _board(kit, rng, (0.05, r1 - r0, 0.04), frame @ place((x, (r0 + r1) * 0.5, foot_z)), L.WOOD_TINT_BEAM, 0.006)
+        for i in range(balusters):
+            y = r0 + (r1 - r0) * (i + 0.5) / balusters
+            _board(kit, rng, (0.032, 0.032, rail_z - 0.045 - foot_z - 0.02), frame @ place((x, y, (rail_z - 0.045 + foot_z + 0.02) * 0.5)),
+                   L.WOOD_TINT_FRAME, 0.004)
     # Beyond the porch: the world outside (`exterior.py`).
 
 
@@ -1077,15 +1093,19 @@ def firebox_frame() -> Matrix:
 
 
 def build_stove(kit: Kit) -> None:
-    """Cast-iron wood stove with a hollow firebox on a stone hearth in the south-east corner, flue into the south
-    wall, a chopping block and a wood basket. Its door, the fire's parts and the split wood are props."""
+    """Cast-iron wood stove with a hollow firebox on a stone hearth in the south-east corner, its flue into the
+    chimney behind it (`build_chimney`), a chopping block and a wood basket. Its door, the fire's parts and the
+    split wood are props."""
     st = L.STOVE
     hx, hy = L.HALF_X, L.HALF_Y
-    # Hearth: 3 x 3 stone tiles in the corner.
-    tile = st["hearth"] / 3.0
-    for ix in range(3):
-        for iy in range(3):
-            grey = kit.rng.uniform(0.36, 0.48)
+    # Hearth: stone tiles in the corner. The first 3 x 3 keep the kit's random numbers (the hearth used to be that
+    # big); the tiles the bigger hearth added draw their own, so nothing built after the stove changes.
+    count = st["hearth_tiles"]
+    tile = st["hearth"] / count
+    added = random.Random(741)
+    for ix in range(count):
+        for iy in range(count):
+            grey = kit.rng.uniform(0.36, 0.48) if ix < 3 and iy < 3 else added.uniform(0.36, 0.48)
             kit.paint("Shell", mk.box(tile - 0.012, tile - 0.012, 0.03, 0.006, 2),
                       place((hx - tile * (ix + 0.5), -hy + tile * (iy + 0.5), 0.015)), (grey, grey * 0.97, grey * 0.92))
     kit.paint("Shell", mk.box(st["hearth"], st["hearth"], 0.016, 0.0), place((hx - st["hearth"] * 0.5, -hy + st["hearth"] * 0.5, 0.008)), (0.16, 0.15, 0.14))
@@ -1172,15 +1192,16 @@ def build_stove(kit: Kit) -> None:
     arc = [(-0.07 * math.cos(math.radians(a)), 0.0, 0.115 + 0.075 * math.sin(math.radians(a))) for a in range(0, 181, 20)]
     kit.paint("Detail", mk.tube(arc, 0.006, 6), kettle, (0.10, 0.10, 0.10), "M_Gloss")
 
-    # Flue: up from the back of the stove, then into the south wall.
-    back = base @ Vector((0.0, 0.13, 0.0))
-    px, py = back.x, back.y
-    run_z = 2.06
-    top_z = floor_z + body_top + plate
-    flue = [(px, py, top_z - 0.005), (px, py, run_z - 0.10), (px, py - 0.03, run_z - 0.035), (px, py - 0.10, run_z), (px, -hy + 0.005, run_z)]
-    kit.paint("Furniture", mk.tube(flue, 0.06, 14), IDENTITY, iron, "M_Iron")
-    kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), place((px, py, top_z + 0.015)), shade(iron, 1.5), "M_Iron")
-    kit.paint("Furniture", mk.cylinder(0.095, 0.02, 16, 0.004), place((px, -hy + 0.012, run_z), rot_x_deg=90.0), shade(iron, 1.5), "M_Iron")
+    # Flue, in the stove's frame (+y = its back, towards the corner): up from the back of the stove, an elbow, then
+    # straight into the chimney's face, which stands square to it.
+    face = L.chimney_face()
+    reach = math.hypot(face[0] - st["position"][0], face[1] - st["position"][1])      # stove's middle to that face
+    run = L.CHIMNEY["flue_z"] - floor_z
+    top = body_top + plate
+    flue = [(0.0, 0.13, top - 0.005), (0.0, 0.13, run - 0.10), (0.0, 0.16, run - 0.035), (0.0, 0.23, run), (0.0, reach + 0.01, run)]
+    kit.paint("Furniture", mk.tube(flue, 0.06, 14), base, iron, "M_Iron")
+    kit.paint("Furniture", mk.cylinder(0.075, 0.03, 14, 0.004), base @ place((0.0, 0.13, top + 0.015)), shade(iron, 1.5), "M_Iron")
+    kit.paint("Furniture", mk.cylinder(0.095, 0.02, 16, 0.004), base @ place((0.0, reach - 0.012, run), rot_x_deg=90.0), shade(iron, 1.5), "M_Iron")
 
     # The chopping block: a short thick log standing on the floor (the axe stuck in it is a loose prop).
     block = L.CHOPPING_BLOCK
@@ -1355,20 +1376,27 @@ def build_neon(kit: Kit) -> List[Dict[str, Any]]:
 
 
 def fairy_path() -> List[Vector]:
-    """Closed polyline around the room: hooks at regular spacing, the wire sags between them."""
-    x, y = L.HALF_X - L.FAIRY_INSET, L.HALF_Y - L.FAIRY_INSET
-    corners = [Vector((-x, -y, L.FAIRY_Z)), Vector((x, -y, L.FAIRY_Z)), Vector((x, y, L.FAIRY_Z)), Vector((-x, y, L.FAIRY_Z))]
+    """Closed polyline around the room: hooks at regular spacing, the wire sags between them. In the south-east
+    corner it goes round the chimney, the same distance off its three faces."""
+    inset = L.FAIRY_INSET
+    x, y = L.HALF_X - inset, L.HALF_Y - inset
+    s, c = L.CHIMNEY["size"], L.CHIMNEY["chamfer"]
+    turn = inset * (math.sqrt(2.0) - 1.0)           # where the line `inset` off the slanted face meets the other two
+    round_stack = [(L.HALF_X - s - inset, -y), (L.HALF_X - s - inset, -L.HALF_Y + s - c + turn),
+                   (L.HALF_X - s + c - turn, -L.HALF_Y + s + inset), (x, -L.HALF_Y + s + inset)]
+    corners = [Vector((-x, -y, L.FAIRY_Z))] + [Vector((px, py, L.FAIRY_Z)) for px, py in round_stack] + [Vector((x, y, L.FAIRY_Z)), Vector((-x, y, L.FAIRY_Z))]
     points: List[Vector] = []
-    for i in range(4):
-        a, b = corners[i], corners[(i + 1) % 4]
+    for i in range(len(corners)):
+        a, b = corners[i], corners[(i + 1) % len(corners)]
         spans = max(int(round((b - a).length / L.FAIRY_HOOK_SPACING)), 1)
-        for s in range(spans):
-            p0 = a.lerp(b, s / spans)
-            p1 = a.lerp(b, (s + 1) / spans)
+        sag = min(L.FAIRY_SAG, 0.12 * (b - a).length / spans)       # a short span hangs less
+        for span in range(spans):
+            p0 = a.lerp(b, span / spans)
+            p1 = a.lerp(b, (span + 1) / spans)
             for k in range(8):
                 t = k / 8.0
                 p = p0.lerp(p1, t)
-                p.z -= L.FAIRY_SAG * 4.0 * t * (1.0 - t)
+                p.z -= sag * 4.0 * t * (1.0 - t)
                 points.append(p)
     return points
 
@@ -1687,4 +1715,8 @@ def build_all(kit: Kit) -> Dict[str, Any]:
     build_sockets(kit, neon[0]["feed"])
     build_switch_plate(kit)
     build_front_window(kit)
+    # The rebuild of 2026-12-20 (chimney, hearth, entry, tea corner, attic hatch): `dressing.py`, which imports this
+    # module, so it is imported here.
+    from . import dressing
+    dressing.build_dressing(kit)
     return {"pc": pc, "arcade": arcade, "neon": neon, "bulbs": bulbs}

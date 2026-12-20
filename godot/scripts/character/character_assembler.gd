@@ -24,6 +24,8 @@ var _paths: Dictionary[String, String] = {}                 # file key -> part f
 var _nodes: Dictionary[String, Array] = {}                  # file key -> its MeshInstance3D nodes
 var _body_full_mesh: ArrayMesh = null
 var _region_mask: int = -1
+var _base_region_mask: int = 0
+var _neck_hidden: bool = false
 
 ## Filtered body meshes are the same for every character with that body and outfit: share them.
 static var _body_mesh_cache: Dictionary[String, ArrayMesh] = {}
@@ -90,7 +92,8 @@ func sync(appearance: CharacterAppearance) -> Dictionary[String, bool]:
 			if key == CharacterCatalog.KEY_HEAD:
 				changed["rests"] = true
 
-	var mask: int = catalog.hidden_region_mask(appearance)
+	_base_region_mask = catalog.hidden_region_mask(appearance)
+	var mask: int = _effective_region_mask()
 	if mask != _region_mask or changed["body"]:
 		_apply_region_mask(mask)
 		changed["meshes"] = true
@@ -101,14 +104,40 @@ func sync(appearance: CharacterAppearance) -> Dictionary[String, bool]:
 	return changed
 
 
-## Meshes of the head and of what is worn on it (hair, hat, glasses).
+## Meshes of the head and of what is worn on it (hair, hat, glasses, and the folded hood on top).
 func head_part_nodes() -> Array[MeshInstance3D]:
 	var out: Array[MeshInstance3D] = []
 	for key: String in _nodes:
-		if key == CharacterCatalog.KEY_HEAD or key.begins_with("hair/") or key.begins_with("hat/") or key.begins_with("glasses/"):
+		if key == CharacterCatalog.KEY_HEAD or key.begins_with("hair/") or key.begins_with("hat/") \
+				or key.begins_with("glasses/") or key == "top/hood":
 			for node: Variant in _nodes[key]:
 				out.append(node as MeshInstance3D)
 	return out
+
+
+## Meshes of the upper-body garment (torso and sleeves), excluding the collar hood.
+func top_part_nodes() -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	for key: String in _nodes:
+		if key.begins_with("top/") and key != "top/hood":
+			for node: Variant in _nodes[key]:
+				out.append(node as MeshInstance3D)
+	return out
+
+
+## Hides the body's neck skin region in first person (so no neck stump floats below the hidden head).
+## Returns true when the body mesh changed.
+func set_neck_hidden(hidden: bool) -> bool:
+	_neck_hidden = hidden
+	var mask: int = _effective_region_mask()
+	if mask == _region_mask:
+		return false
+	_apply_region_mask(mask)
+	return true
+
+
+func _effective_region_mask() -> int:
+	return _base_region_mask | (catalog.region_bit("neck") if _neck_hidden else 0)
 
 
 ## Names of the bones below `Head`. Their rest pose belongs to the head file, so body animations must

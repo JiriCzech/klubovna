@@ -64,9 +64,13 @@ FIRE_HOT: Color = (1.0, 0.72, 0.30)
 LANTERN: Color = (1.0, 0.74, 0.42)
 
 # --- The house from outside -----------------------------------------------------------------------------------------
-WALL = L.DOOR["reveal"]                       # the walls are as thick as the door's reveal
+WALL = L.WALL_THICKNESS
 OX, OY = L.HALF_X + WALL, L.HALF_Y + WALL     # outer faces of the walls
 LOG_R = 0.125
+# The logs lie inside the wall's thickness: their outer side stands LOG_OUT proud of the wall's outer face, so the
+# room's reveal boards end behind it. LOG_AXIS: a log's middle line from that face (inwards).
+LOG_OUT = 0.02
+LOG_AXIS = LOG_OUT - LOG_R
 LOG_STEP = 0.235
 EAVE_Z = 2.95
 PITCH = math.radians(36.0)
@@ -75,7 +79,8 @@ PORCH_X0 = L.DOOR["center_x"] - L.DOOR["porch"][0] * 0.5
 PORCH_X1 = L.DOOR["center_x"] + L.DOOR["porch"][0] * 0.5
 PORCH_Y1 = -OY - L.DOOR["porch"][1]           # the porch's open front
 PORCH_H = L.DOOR["porch"][2]
-CHIMNEY = (2.50, -2.70)
+CHIMNEY = L.CHIMNEY_CENTER                    # the stack stands on the room's chimney (`room_engine.builders.build_chimney`)
+CHIMNEY_SIDE = L.CHIMNEY["size"]
 
 # --- The road home and the arena's borders --------------------------------------------------------------------------
 ROAD = [(-2.0, -18.7), (-2.2, -25.0), (-2.6, -31.0), (-3.2, -38.0), (-3.9, -46.0), (-4.6, -55.0), (-5.3, -65.0), (-6.0, -76.0)]
@@ -118,6 +123,7 @@ class Record:
 
     def __init__(self) -> None:
         self.boxes: List[Dict[str, Any]] = []         # {center (x, y, z), size (sx, sy, sz), yaw_deg, who}
+        self.wedges: List[List[Tuple[float, float, float]]] = []      # convex colliders by their corners (ramps)
         self.cylinders: List[Dict[str, Any]] = []     # {center (x, y), radius, z0, z1}
         self.lamps: List[Dict[str, Any]] = []
         self.fires: List[Dict[str, Any]] = []
@@ -127,6 +133,9 @@ class Record:
 
     def box(self, center: Sequence[float], size: Sequence[float], yaw_deg: float = 0.0, who: str = "all") -> None:
         self.boxes.append({"center": tuple(center), "size": tuple(size), "yaw_deg": yaw_deg, "who": who})
+
+    def wedge(self, points: Sequence[Sequence[float]]) -> None:
+        self.wedges.append([(p[0], p[1], p[2]) for p in points])
 
     def wall(self, a: Tuple[float, float], b: Tuple[float, float], who: str = "all", height: float = 4.0, thick: float = 0.6) -> None:
         """A wall from `a` to `b` standing on the ground (which may rise along it): `height` above its highest
@@ -169,7 +178,7 @@ def _log_pieces(wall: str, gaps: Sequence[Tuple[float, float, float, float]]) ->
     horizontal = wall in ("south", "north")
     offset = 0.0 if wall in ("east", "west") else LOG_STEP * 0.5
     sign = -1.0 if wall in ("south", "west") else 1.0
-    face = (OY if horizontal else OX) + LOG_R * 0.3
+    face = (OY if horizontal else OX) + LOG_AXIS
     reach = (OX if horizontal else OY) + 0.28
     z = LOG_R * 0.85 + offset
     logs: List[Tuple[Vector, Vector]] = []
@@ -245,13 +254,20 @@ def _roof(kit: Kit, rng: random.Random) -> None:
 
 
 def _chimney(kit: Kit, rec: Record) -> None:
+    """The chimney's stack from the room's ceiling up through the roof: the same square the room's chimney stands on,
+    so the stove's flue, the pillar in the corner and the smoke are one thing. It stands near the eave, so it is tall:
+    its top reaches a line falling 10 degrees from the ridge, the rule of thumb for a chimney to draw."""
     x, y = CHIMNEY
-    roof_here = _ridge_z() - abs(x) * math.tan(PITCH)
-    top = _ridge_z() + 0.75
-    bottom = roof_here - 0.5
-    kit.add(HOUSE, mk.box(0.62, 0.62, top - bottom, 0.02), place((x, y, (top + bottom) * 0.5)), MAT, STONE, smooth=False)
-    kit.add(HOUSE, mk.box(0.72, 0.72, 0.08, 0.02), place((x, y, top + 0.04)), MAT, (0.30, 0.29, 0.29), smooth=False)
-    kit.add(HOUSE, mk.box(0.66, 0.66, 0.06, 0.03), place((x, y, top + 0.10)), MAT, SNOW, smooth=False)
+    side = CHIMNEY_SIDE
+    # The stack must stand inside the walls and under the roof it comes out of.
+    assert abs(x) + side * 0.5 <= L.HALF_X + 1e-6 and abs(y) + side * 0.5 <= L.HALF_Y + 1e-6, "the chimney stands outside the room"
+    roof_here = _ridge_z() - (abs(x) - side * 0.5) * math.tan(PITCH)       # the roof at the stack's uphill side
+    top = max(_ridge_z() - abs(x) * math.tan(math.radians(10.0)) + 0.15, roof_here + 1.0)
+    bottom = L.HEIGHT
+    assert bottom < roof_here < top, "the chimney does not come out of the roof"
+    kit.add(HOUSE, mk.box(side, side, top - bottom, 0.02), place((x, y, (top + bottom) * 0.5)), MAT, STONE, smooth=False)
+    kit.add(HOUSE, mk.box(side + 0.10, side + 0.10, 0.08, 0.02), place((x, y, top + 0.04)), MAT, (0.30, 0.29, 0.29), smooth=False)
+    kit.add(HOUSE, mk.box(side + 0.04, side + 0.04, 0.06, 0.03), place((x, y, top + 0.10)), MAT, SNOW, smooth=False)
     rec.chimneys.append((x, y, top + 0.2))
 
 
@@ -260,7 +276,7 @@ def _window_outside(kit: Kit) -> None:
     win = L.WINDOW
     y0, y1 = win["center_y"] - win["width"] * 0.5, win["center_y"] + win["width"] * 0.5
     z0, z1 = win["sill_z"], win["top_z"]
-    x = OX + LOG_R * 0.3 + LOG_R + 0.01
+    x = OX + LOG_OUT + 0.01
     trim = (0.30, 0.22, 0.15)
     for yy in (y0 - 0.06, y1 + 0.06):
         kit.add(HOUSE, mk.box(0.06, 0.12, z1 - z0 + 0.24, 0.006), place((x, yy, (z0 + z1) * 0.5)), MAT, trim, smooth=False)
@@ -282,23 +298,26 @@ def _window_outside(kit: Kit) -> None:
 
 
 def _window_casing(kit: Kit, frame: Matrix, width: float, sill_z: float, top_z: float) -> None:
-    """Closes the wall round a window's opening. The logs are left out in whole courses, so the hole in them is taller
-    and rougher than the window, and the room's walls are one-sided: without this the room showed under the sill and
-    the snow between the two sills (the user, 2026-12-10). Four dark boards through the wall's thickness, from the
-    room's outer face (local y 0, `frame`: x along the wall, +y outwards) to just inside the logs' outer side, lapping
-    over the logs' cut ends, and the sill board carried in to the room's own sill."""
+    """The frame round a window's opening in the log wall (`frame`: x along the wall, +y outwards, local y 0 = the
+    wall's outer face). The logs are left out in whole courses, so the hole in them is taller and rougher than the
+    window, and the room's walls are one-sided: without this the room showed under the sill and the snow between the
+    two sills (the user, 2026-12-10). Four dark boards round the room's reveal boards, from just behind the room's
+    wall to just inside the logs' outer side, lapping over the logs' cut ends, and the sill board carried out under
+    the outer sill."""
     half = width * 0.5
-    depth = LOG_R * 0.3 + LOG_R - 0.005          # to just inside the logs' outer side
+    inner = -WALL + 0.02                         # behind the room's wall, whose quads face the room only
+    outer = LOG_OUT - 0.005                      # just inside the logs' outer side
+    depth, mid_y = outer - inner, (outer + inner) * 0.5
     lap = 0.30                                   # more than a course of logs (LOG_STEP), so no gap is left
     wood = (0.20, 0.14, 0.10)
     span_z = (top_z + 0.03 + lap) - (sill_z - 0.035 - lap)
     mid_z = ((top_z + 0.03 + lap) + (sill_z - 0.035 - lap)) * 0.5
     for sx in (-1.0, 1.0):                       # the jambs, outside the room's reveal boards
-        kit.add(HOUSE, mk.box(0.12, depth, span_z, 0.0), frame @ place((sx * (half + 0.03 + 0.06), depth * 0.5, mid_z)), MAT, wood, smooth=False)
-    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, depth * 0.5, sill_z - 0.035 - lap * 0.5)), MAT, wood, smooth=False)
-    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, depth * 0.5, top_z + 0.03 + lap * 0.5)), MAT, wood, smooth=False)
+        kit.add(HOUSE, mk.box(0.12, depth, span_z, 0.0), frame @ place((sx * (half + 0.03 + 0.06), mid_y, mid_z)), MAT, wood, smooth=False)
+    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, mid_y, sill_z - 0.035 - lap * 0.5)), MAT, wood, smooth=False)
+    kit.add(HOUSE, mk.box(width + 0.30, depth, lap, 0.0), frame @ place((0.0, mid_y, top_z + 0.03 + lap * 0.5)), MAT, wood, smooth=False)
     # The sill board from the room's sill out under the snow-capped outer sill.
-    kit.add(HOUSE, mk.box(width + 0.06, depth + 0.06, 0.035, 0.0), frame @ place((0.0, (depth + 0.06) * 0.5, sill_z - 0.0175)), MAT,
+    kit.add(HOUSE, mk.box(width + 0.06, outer + 0.06, 0.035, 0.0), frame @ place((0.0, (outer + 0.06) * 0.5, sill_z - 0.0175)), MAT,
             (0.30, 0.22, 0.15), smooth=False)
 
 
@@ -309,7 +328,7 @@ def _front_window_outside(kit: Kit) -> None:
     cx = fw["center_x"]
     x0, x1 = cx - fw["width"] * 0.5, cx + fw["width"] * 0.5
     z0, z1 = fw["sill_z"], fw["top_z"]
-    y = -(OY + LOG_R * 0.3 + LOG_R + 0.01)
+    y = -(OY + LOG_OUT + 0.01)
     trim = (0.30, 0.22, 0.15)
     for xx in (x0 - 0.06, x1 + 0.06):
         kit.add(HOUSE, mk.box(0.12, 0.06, z1 - z0 + 0.24, 0.006), place((xx, y, (z0 + z1) * 0.5)), MAT, trim, smooth=False)
@@ -322,15 +341,40 @@ def _front_window_outside(kit: Kit) -> None:
 
 
 def _porch_outside(kit: Kit, rec: Record) -> None:
-    """The porch's outer side walls and its roof from above, a lantern under its beam."""
+    """The open porch from outside: the boards round the deck's edge, the step down to the snow with its ramp for
+    the feet, the railings' colliders, the roof from above and a lantern under its beam (the floor, the posts and the
+    railing itself: `room_engine.builders.build_porch`)."""
     y0, y1 = -OY, PORCH_Y1
-    for x, sign in ((PORCH_X0 - 0.035, -1.0), (PORCH_X1 + 0.035, 1.0)):
-        for i in range(6):
-            yy = y0 + (y1 - y0) * (i + 0.5) / 6.0
-            kit.add(HOUSE, mk.box(0.05, abs(y1 - y0) / 6.0 - 0.004, PORCH_H + 0.05, 0.004), place((x, yy, (PORCH_H + 0.05) * 0.5)), MAT,
-                    LOG if i % 2 else LOG_DARK, smooth=False)
-        # Colliders: the room's porch sides are one-sided quads facing in.
-        rec.box((x, (y0 + y1) * 0.5, PORCH_H * 0.5), (0.10, abs(y1 - y0), PORCH_H + 0.1))
+    ground = L.EXTERIOR["ground_z"]
+    depth = abs(y1 - y0)
+    skirt_top, skirt_bottom = -0.006, ground - 0.12
+    skirt = (skirt_top - skirt_bottom, (skirt_top + skirt_bottom) * 0.5)
+    for x, sign in ((PORCH_X0, 1.0), (PORCH_X1, -1.0)):
+        # The railing's collider (the room's own is a mesh of thin boards), down to the snow beside the deck.
+        rec.box((x + sign * 0.05, (y0 + y1) * 0.5, (1.0 + ground - 0.1) * 0.5), (0.10, depth, 1.0 - ground + 0.1))
+        # Boards close the space under the deck; a fascia board closes the roof's side.
+        kit.add(HOUSE, mk.box(0.035, depth, skirt[0], 0.004), place((x + sign * 0.018, (y0 + y1) * 0.5, skirt[1])), MAT, LOG_DARK, smooth=False)
+        kit.add(HOUSE, mk.box(0.04, depth + 0.06, 0.20, 0.004), place((x + sign * 0.02, (y0 + y1) * 0.5 - 0.03, PORCH_H + 0.07)), MAT, LOG_DARK,
+                smooth=False)
+    kit.add(HOUSE, mk.box(PORCH_X1 - PORCH_X0, 0.035, skirt[0], 0.004), place(((PORCH_X0 + PORCH_X1) * 0.5, y1 + 0.018, skirt[1])), MAT, LOG_DARK,
+            smooth=False)
+    # The steps between the corner posts: each tread a board on a closed block, snow left lying at its ends.
+    treads, run = L.DOOR["step_treads"], L.DOOR["step_run"]
+    rise = -ground / (treads + 1)
+    sx0, sx1 = PORCH_X0 + 0.12, PORCH_X1 - 0.12
+    for k in range(1, treads + 1):
+        top = -k * rise
+        ym = y1 - (k - 0.5) * run
+        kit.add(HOUSE, mk.box(sx1 - sx0, run + 0.02, 0.045, 0.006), place(((sx0 + sx1) * 0.5, ym, top - 0.0225)), MAT, ex.BOARDS, smooth=False)
+        block = (top - 0.045) - (ground - 0.10)
+        kit.add(HOUSE, mk.box(sx1 - sx0 - 0.08, run - 0.03, block, 0.004), place(((sx0 + sx1) * 0.5, ym + 0.005, ground - 0.10 + block * 0.5)), MAT,
+                LOG_DARK, smooth=False)
+        for side in (-1.0, 1.0):
+            kit.add(HOUSE, mk.box((sx1 - sx0) * 0.20, run - 0.03, 0.035, 0.012), place(((sx0 + sx1) * 0.5 + side * (sx1 - sx0) * 0.39, ym, top + 0.012)),
+                    MAT, SNOW, smooth=False)
+    # The player has no step-up: a ramp from the deck's edge to the snow carries every pair of feet over the steps.
+    reach = (treads + 1) * run
+    rec.wedge([(x, y, z) for x in (PORCH_X0, PORCH_X1) for y, z in ((y1 + 0.04, 0.0), (y1 - reach - 0.06, ground - 0.012), (y1 + 0.04, ground - 0.12))])
     # The wall's outer face inside the porch, beside and above the doorway (the room build leaves it open: the
     # porch was only ever seen from inside). Upright boards; colliders through the wall's thickness.
     door = L.DOOR
@@ -364,22 +408,24 @@ def _porch_outside(kit: Kit, rec: Record) -> None:
 
 def _woodpile(kit: Kit, rng: random.Random, rec: Record) -> None:
     """Split logs stacked against the west wall under the eave, a tarp of snow on top."""
-    x = -OX - LOG_R - 0.42
+    x = -OX - LOG_OUT - 0.35
     y0, y1 = -1.2, 1.6
     rows = 6
+    base = L.EXTERIOR["ground_z"] + 0.13          # the middle of the lowest row: the logs lie a little in the snow
     for row in range(rows):
         y = y0 + (0.12 if row % 2 else 0.0)
         while y < y1:
             spin = Matrix.Rotation(math.radians(rng.uniform(0.0, 60.0)), 4, "Z")          # about the log's own axis
-            kit.add(HOUSE, mk.cylinder(0.10, 0.62, 6), place((x, y, 0.10 + row * 0.19), rot_y_deg=90.0) @ spin, MAT,
+            kit.add(HOUSE, mk.cylinder(0.10, 0.62, 6), place((x, y, base + row * 0.19), rot_y_deg=90.0) @ spin, MAT,
                     (0.60, 0.45, 0.30) if rng.random() < 0.6 else (0.48, 0.35, 0.24), smooth=False)
             y += 0.22
-    kit.add(HOUSE, mk.box(0.72, y1 - y0 + 0.2, 0.10, 0.05), place((x, (y0 + y1) * 0.5, 0.10 + rows * 0.19)), MAT, SNOW, smooth=False)
-    rec.box((x, (y0 + y1) * 0.5, 0.6), (0.8, y1 - y0 + 0.3, 1.3))
+    kit.add(HOUSE, mk.box(0.72, y1 - y0 + 0.2, 0.10, 0.05), place((x, (y0 + y1) * 0.5, base + rows * 0.19)), MAT, SNOW, smooth=False)
+    rec.box((x, (y0 + y1) * 0.5, base + 0.5), (0.8, y1 - y0 + 0.3, 1.3))
 
 
 def _snow_against_walls(kit: Kit, rng: random.Random) -> None:
-    """Snow piled against the foot of the walls hides where the logs meet the ground."""
+    """Snow piled against the foot of the walls, on the ground under the plinth; every third drift is left out, so the
+    plinth's stones show between them (the random numbers are drawn all the same)."""
     for wall in ("north", "east", "west", "south"):
         horizontal = wall in ("north", "south")
         sign = -1.0 if wall in ("south", "west") else 1.0
@@ -389,12 +435,50 @@ def _snow_against_walls(kit: Kit, rng: random.Random) -> None:
             a = -length * 0.5 + length * (i + 0.5) / steps
             if wall == "south" and PORCH_X0 - 0.2 < a < PORCH_X1 + 0.2:
                 continue
-            # The inner edge stays inside the logs (the room's walls are 0.16 m in): the drift must not show indoors.
+            # The inner edge stays inside the logs (they fill the wall's outer 0.25 m): the drift must not show indoors.
             out = (OY if horizontal else OX) + 0.30
             px, py = (a, sign * out) if horizontal else (sign * out, a)
+            scale = Vector((rng.uniform(0.45, 0.7), rng.uniform(0.28, 0.35), rng.uniform(0.16, 0.26) * 0.8))
+            if i % 3 == 1:
+                continue
             bm = ex._icosphere(1.0, 1)
-            bmesh.ops.scale(bm, vec=Vector((rng.uniform(0.45, 0.7), rng.uniform(0.28, 0.35), rng.uniform(0.16, 0.26))), verts=bm.verts)
-            kit.add(HOUSE, bm, place((px, py, -0.04), rot_z_deg=0.0 if horizontal else 90.0), MAT, SNOW, smooth=False)
+            bmesh.ops.scale(bm, vec=scale, verts=bm.verts)
+            kit.add(HOUSE, bm, place((px, py, L.EXTERIOR["ground_z"] - 0.01), rot_z_deg=0.0 if horizontal else 90.0), MAT, SNOW, smooth=False)
+
+
+def _plinth(kit: Kit) -> None:
+    """The stone plinth the house stands on, from under the snow up to the floor's level, and a squared sill beam on
+    it under the first log of the south and north walls (their logs start half a step higher than the others).
+    Built last, with random numbers of its own."""
+    rng = random.Random(5521)
+    ground = L.EXTERIOR["ground_z"]
+    out = LOG_OUT + 0.035                       # the stones stand proud of the logs
+    thick = 0.16
+    z0, z1 = ground - 0.20, 0.0
+    for wall in ("south", "north", "east", "west"):
+        horizontal = wall in ("south", "north")
+        sign = -1.0 if wall in ("south", "west") else 1.0
+        half = (OX + out) if horizontal else (OY + out - thick)          # the east and west rows end at the other two
+        face = (OY if horizontal else OX) + out - thick * 0.5
+        runs = [(-half, PORCH_X0 + 0.03), (PORCH_X1 - 0.03, half)] if wall == "south" else [(-half, half)]
+        for start, end in runs:
+            a = start
+            while a < end - 0.01:
+                length = min(rng.uniform(0.42, 0.85), end - a)
+                if end - (a + length) < 0.25:
+                    length = end - a
+                mid = a + length * 0.5
+                tone = rng.uniform(0.84, 1.12)
+                color = (ex.STONE[0] * tone, ex.STONE[1] * tone, ex.STONE[2] * tone * 1.03)
+                size = (length - 0.012, thick, z1 - z0) if horizontal else (thick, length - 0.012, z1 - z0)
+                at = (mid, sign * face, (z0 + z1) * 0.5) if horizontal else (sign * face, mid, (z0 + z1) * 0.5)
+                kit.add(HOUSE, mk.box(size[0], size[1], size[2], 0.012), place(at), MAT, color, smooth=False)
+                a += length
+    sill_h, sill_t = 0.105, 0.20
+    for sign, runs in ((-1.0, [(-OX - 0.10, PORCH_X0), (PORCH_X1, OX + 0.10)]), (1.0, [(-OX - 0.10, OX + 0.10)])):
+        for a, b in runs:
+            kit.add(HOUSE, mk.box(b - a, sill_t, sill_h, 0.006), place(((a + b) * 0.5, sign * (OY + LOG_OUT - 0.005 - sill_t * 0.5), sill_h * 0.5)), MAT,
+                    LOG_DARK, smooth=False)
 
 
 def build_house(kit: Kit, rng: random.Random, rec: Record) -> None:
@@ -421,13 +505,18 @@ def build_house(kit: Kit, rng: random.Random, rec: Record) -> None:
     _porch_outside(kit, rec)
     _woodpile(kit, rng, rec)
     _snow_against_walls(kit, rng)
+    _plinth(kit)
     # Colliders of the walls from outside (the room's walls are one-sided quads facing in); the porch stays open.
-    t, h = 0.36, 3.2
-    rec.box((0.0, OY + 0.08, h * 0.5), (2.0 * OX + 0.5, t, h))
-    rec.box((OX + 0.08, 0.0, h * 0.5), (t, 2.0 * OY + 0.5, h))
-    rec.box((-OX - 0.08, 0.0, h * 0.5), (t, 2.0 * OY + 0.5, h))
+    # Each reaches from inside the logs to 0.08 m outside them, and from under the snow up.
+    t, top = 0.36, 3.2
+    bottom = L.EXTERIOR["ground_z"] - 0.3
+    h, zc = top - bottom, (top + bottom) * 0.5
+    mid = LOG_OUT + 0.08 - t * 0.5              # the collider's middle from the wall's outer face
+    rec.box((0.0, OY + mid, zc), (2.0 * OX + 0.5, t, h))
+    rec.box((OX + mid, 0.0, zc), (t, 2.0 * OY + 0.5, h))
+    rec.box((-OX - mid, 0.0, zc), (t, 2.0 * OY + 0.5, h))
     for a, b in ((-OX - 0.25, PORCH_X0 - 0.06), (PORCH_X1 + 0.06, OX + 0.25)):
-        rec.box(((a + b) * 0.5, -OY - 0.08, h * 0.5), (b - a, t, h))
+        rec.box(((a + b) * 0.5, -OY - mid, zc), (b - a, t, h))
     # The moon's shadow of the house on the snow.
     ex._shadow_of(kit, ex._box_points(0.0, 0.0, 0.0, 2.0 * OX + 0.3, 2.0 * OY + 0.3, EAVE_Z) +
                   [(sx * (OX + EAVE_OVER), sy * (OY + GABLE_OVER), EAVE_Z - 0.3) for sx in (-1, 1) for sy in (-1, 1)] +
@@ -555,11 +644,11 @@ def bush(kit: Kit, rng: random.Random, rec: Record, x: float, y: float, radius: 
         ox, oy = rng.uniform(-0.4, 0.4) * radius, rng.uniform(-0.4, 0.4) * radius
         bm = ex._icosphere(1.0, 1)
         bmesh.ops.scale(bm, vec=Vector((r, r * rng.uniform(0.8, 1.2), r * rng.uniform(0.6, 0.85))), verts=bm.verts)
-        kit.add(group, bm, place((x + ox, y + oy, z + r * 0.45), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, BUSH if rng.random() < 0.6 else BUSH_DARK,
+        kit.add(PROPS, bm, place((x + ox, y + oy, z + r * 0.45), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, BUSH if rng.random() < 0.6 else BUSH_DARK,
                 smooth=False)
         cap = ex._icosphere(1.0, 1)
         bmesh.ops.scale(cap, vec=Vector((r * 0.78, r * 0.72, r * 0.32)), verts=cap.verts)
-        kit.add(group, cap, place((x + ox, y + oy, z + r * 0.45 + r * 0.42), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
+        kit.add(PROPS, cap, place((x + ox, y + oy, z + r * 0.45 + r * 0.42), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
     ex._shadow_of(kit, ex._sphere_points(x, y, z + radius * 0.4, radius))
     if collide:
         rec.cylinder(x, y, radius * 0.85, radius * 1.3)
@@ -785,8 +874,12 @@ def build_yard_colliders(rec: Record) -> None:
     for (x0, y0), (x1, y1) in (((fx, e["fence_north"]), (fx, fy)), ((fx, fy), (gx + gw * 0.5, fy)), ((gx - gw * 0.5, fy), (e["fence_west"], fy))):
         rec.wall((x0, y0), (x1, y1), height=1.15, thick=0.16)
     wx, wy = e["woodshed"]
-    rec.box((wx + 0.1, wy, 1.0), (1.9, 2.9, 2.2))
-    rec.box((wx - 0.85 - 0.9, wy - 0.4, 0.25), (0.55, 0.55, 0.5))
+    ground = ex.ground_height(wx, wy)
+    rec.box((wx + 0.1, wy, ground + 1.03), (1.9, 2.9, 2.2))
+    rec.box((wx - 0.85 - 0.9, wy - 0.4, ground + 0.28), (0.55, 0.55, 0.5))
+    ox, oy = e["outhouse"]
+    ow, od, oh = e["outhouse_size"]
+    rec.box((ox, oy, ex.ground_height(ox, oy) + oh * 0.5), (ow + 0.14, od + 0.10, oh + 0.3))
     sx, sy = e["snowman"]
     rec.cylinder(sx, sy, 0.45, 1.7)
     mx, my = e["meter_box"]
@@ -897,6 +990,8 @@ def build_world(kit: Kit) -> Dict[str, Any]:
         ex._forest(kit, rng)
     finally:
         ex._pine = original
+    ex._outhouse(kit)
+    ex._yard_paths(kit)
     return {"chimneys": [cottage["chimney"]] + chimneys[:4], "pines": pines}
 
 
@@ -911,16 +1006,21 @@ def pine_colliders(rec: Record, pines: Sequence[Tuple[float, float, float]]) -> 
 
 
 @contextmanager
-def finale_only(kit: Kit):
+def finale_only(kit: Kit, rec: Optional[Record] = None):
     """Everything built inside goes to the finale's own groups (`WRECK_GROUPS`) instead of the shared ones. The
     pieces and the random numbers are the same as without it."""
     before = {group: len(kit.groups.get(group, [])) for group in WRECK_GROUPS}
+    boxes_before = len(rec.boxes) if rec is not None else 0
     yield
     for group, target in WRECK_GROUPS.items():
         new = kit.groups.get(group, [])[before[group]:]
         if new:
             kit.groups[group] = kit.groups[group][:before[group]]
             kit.groups.setdefault(target, []).extend(new)
+    if rec is not None:
+        for box in rec.boxes[boxes_before:]:
+            if box["who"] == "all":
+                box["who"] = "aftermath"
 
 
 def build_arena(kit: Kit) -> Tuple[Record, Dict[str, Any]]:
@@ -930,12 +1030,12 @@ def build_arena(kit: Kit) -> Tuple[Record, Dict[str, Any]]:
     rng = random.Random(2612)
     build_house(kit, rng, rec)
     build_road(kit, rng, rec)
-    with finale_only(kit):
+    with finale_only(kit, rec):
         build_blockade(kit, rng, rec)
         build_lane_ends(kit, rng, rec)
     build_borders(kit, rng, rec)
     build_yard_colliders(rec)
-    with finale_only(kit):
+    with finale_only(kit, rec):
         build_burning_house(kit, rng, rec)
     build_ground_collision(kit)
     build_spawns(rec)
@@ -961,6 +1061,7 @@ def export_dict(rec: Record, world: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "boxes": [{"center": g(b["center"]), "size": size(b["size"]), "yaw_deg": round(b["yaw_deg"], 3), "who": b["who"]} for b in rec.boxes],
+        "wedges": [[g(p) for p in wedge] for wedge in rec.wedges],
         "cylinders": [{"center": g((c["center"][0], c["center"][1], (c["z0"] + c["z1"]) * 0.5)), "radius": round(c["radius"], 3),
                        "height": round(c["z1"] - c["z0"], 3)} for c in rec.cylinders],
         "lamps": [{**lamp, "position": g(lamp["position"]), "color": list(lamp["color"])} for lamp in rec.lamps],

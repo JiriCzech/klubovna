@@ -157,6 +157,11 @@ func centre() -> Vector3:
 	return _centre
 
 
+## The window's opening: width and height (m).
+func opening() -> Vector2:
+	return Vector2(_width, _height)
+
+
 func inward() -> Vector3:
 	return _inward
 

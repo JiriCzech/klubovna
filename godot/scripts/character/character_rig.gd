@@ -51,6 +51,7 @@ var _cap_mesh: MeshInstance3D = null
 var _hair_mesh: MeshInstance3D = null
 var _beanie_mesh: MeshInstance3D = null
 var _glasses_mesh: MeshInstance3D = null
+var _hood_mesh: MeshInstance3D = null
 var _face_modifier: CharacterFaceModifier = null
 var _hand_rest: CharacterHandRest = null
 var _hand_rest_height: float = NAN
@@ -59,6 +60,7 @@ var _phone_hold: CharacterPhoneHold = null
 var _item_hold: CharacterItemHold = null
 var _action: CharacterAction = null
 var _head_hidden: bool = false
+var _body_hidden: bool = false
 var _spring_simulator: SpringBoneSimulator3D = null
 var _assembler: CharacterAssembler = null
 var _chest_collider: SpringBoneCollisionSphere3D = null
@@ -213,6 +215,7 @@ func _apply_modular(new_appearance: CharacterAppearance) -> void:
 	if changed["meshes"]:
 		_duplicate_instance_materials()
 		_resolve_head_mesh()
+		_apply_head_hidden()
 	if changed["rests"]:
 		if _face_modifier != null:
 			_face_modifier.refresh_rests()
@@ -282,16 +285,65 @@ func set_head_hidden(hidden: bool) -> void:
 	_apply_head_hidden()
 
 
+## Hides the whole character model while keeping its shadow (for station focus views whose camera
+## can step behind where the player stands, such as the gramophone or the stove).
+func set_body_hidden(hidden: bool) -> void:
+	_body_hidden = hidden
+	_apply_head_hidden()
+
+
 func _apply_head_hidden() -> void:
-	var nodes: Array[MeshInstance3D] = []
+	var hide_neck: bool = _head_hidden or _body_hidden
+	var head_nodes: Array[MeshInstance3D] = []
 	if _assembler != null:
-		nodes.assign(_assembler.head_part_nodes())
+		if _assembler.set_neck_hidden(hide_neck):
+			_duplicate_instance_materials()
+		head_nodes.assign(_assembler.head_part_nodes())
 	else:
-		nodes.assign([_head_mesh, _cap_mesh, _hair_mesh, _beanie_mesh, _glasses_mesh])
-	for node: MeshInstance3D in nodes:
-		if node != null:
-			node.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if _head_hidden
+		head_nodes.assign([_head_mesh, _cap_mesh, _hair_mesh, _beanie_mesh, _glasses_mesh, _hood_mesh])
+	if _skeleton != null:
+		for child: Node in _skeleton.get_children():
+			var mi: MeshInstance3D = child as MeshInstance3D
+			if mi == null:
+				continue
+			var hide_mesh: bool = _body_hidden or (_head_hidden and head_nodes.has(mi))
+			mi.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if hide_mesh
 					else GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+		return
+	for node: MeshInstance3D in head_nodes:
+		if node != null:
+			node.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if hide_neck
+					else GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+
+
+## Model height scale of the current age (`CharacterAge.height_scale`).
+func age_scale() -> float:
+	return _age_scale
+
+
+## How far forward (m) the age stoop shifts the upper chest and neck (`CharacterPosture`).
+func stoop_forward() -> float:
+	var deg: float = CharacterAge.stoop_degrees(appearance.age) if appearance != null else 0.0
+	if deg <= 0.0:
+		return 0.0
+	var bend: float = deg_to_rad(deg)
+	return _age_scale * (0.340 * sin(bend * CharacterPosture.SPINE_SHARE)
+			+ 0.195 * sin(bend * CharacterPosture.CHEST_SHARE))
+
+
+## Horizontal distance (m) from the character's centre to the front of the chest/belly, including age stoop.
+func torso_front_depth() -> float:
+	var front: float = 0.165
+	if _assembler != null:
+		var tops: Array[MeshInstance3D] = _assembler.top_part_nodes()
+		if not tops.is_empty():
+			front = 0.0
+			for node: MeshInstance3D in tops:
+				if node != null and node.mesh != null:
+					front = maxf(front, node.mesh.get_aabb().end.z)
+			if front <= 0.0:
+				front = 0.165
+	return front * _age_scale + stoop_forward()
 
 
 ## Height of a bone above the character's feet in the rest pose (metres), or `fallback` when there is no such bone.
@@ -450,6 +502,11 @@ func item_hold() -> CharacterItemHold:
 	return _item_hold
 
 
+## True while an already-created item or phone hold is actively positioning the hand(s).
+func has_active_item_or_phone_hold() -> bool:
+	return (_item_hold != null and _item_hold.weight > 0.01) or (_phone_hold != null and _phone_hold.weight > 0.01)
+
+
 ## The rig's own material instances by material name (what `CharacterZombie` repaints).
 func instance_materials() -> Dictionary[StringName, StandardMaterial3D]:
 	return _instance_materials
@@ -492,6 +549,7 @@ func _resolve_rig_nodes() -> void:
 		_hair_mesh = _skeleton.get_node_or_null("Outfit_Hair") as MeshInstance3D
 		_beanie_mesh = _skeleton.get_node_or_null("Outfit_Beanie") as MeshInstance3D
 		_glasses_mesh = _skeleton.get_node_or_null("Outfit_Glasses") as MeshInstance3D
+		_hood_mesh = _skeleton.get_node_or_null("Outfit_Hoodie_Hood") as MeshInstance3D
 	_resolve_head_mesh()
 
 

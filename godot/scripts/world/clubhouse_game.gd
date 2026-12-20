@@ -120,6 +120,8 @@ const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers
 const EVENING_TEST_SPEED: float = 4.0
 const KNOCK_TO_OPEN_SEC: float = 1.6          # from the knock until the door starts to open
 const DOOR_SWING_SEC: float = 0.7             # the leaf swings open or shut in this time
+const GATE_SWING_SEC: float = 0.75            # the fence gate swings open or shut in this time
+const FOG_BLEND_SPEED: float = 12.0           # smoothly blends fog between indoor and outdoor depth
 const ENTER_AT_OPEN: float = 0.75             # a friend steps in once the door is this far open
 const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend is this far past the leaf's reach
 const DOOR_SHUT_LATEST_SEC: float = 6.0       # ... or this long after the friend stepped in
@@ -200,6 +202,7 @@ var _torch: SpotLight3D = null
 var _torch_sound: AudioStreamPlayer = null
 var _turn_only: bool = false                 # --turn-test
 var _boards: Dictionary[String, NightBoards] = {}      # by window: "front_window", "window"
+var _window: NightWindow = null              # the east window breaking in
 var _night_zones: Dictionary[String, InteractZone] = {}   # "curtains:<window>", "board:<window>", "door"
 var _boards_taken: int = 0                   # boards gone from the pile by the stove
 var _crate: NightCrate = null                # grandpa's crate, null when the room has none
@@ -209,6 +212,7 @@ var _ammo: Label = null                      # the rounds, bottom right, with th
 var _range: NightRange = null                # the shooting range (a tester's tool)
 var _range_start: bool = false               # --range: straight onto the range
 var _range_only: bool = false                # --range-test
+var _range_crowd: int = 0                    # --range-crowd=N with --range-test: measure the frame rate with N up
 var _test_hold: bool = false                 # a test holds E down
 var _test_aim: bool = false                  # a test holds the right button down
 var _police_only: bool = false               # --police-test
@@ -218,6 +222,12 @@ var _all_seated_left: float = -1.0           # counts down to the "everybody her
 var _objectives_over: bool = false           # the objective line ends for good once the game is out
 var _objective: Label = null                 # the first thing still to do, top left
 var _door_sound: AudioStreamPlayer3D = null
+var _door_user_open: bool = false
+var _door_zone_rest: Transform3D = Transform3D.IDENTITY
+var _gate_user_open: bool = false
+var _gate_amount: float = 0.0
+var _gate_sound: AudioStreamPlayer3D = null
+var _player_outside: bool = false
 var _arcade: ArcadeMachine = null
 var _pc: RetroPc = null
 var _station: Node3D = null                  # the arcade, the PC or the gramophone while the player stands at it (station focus)
@@ -247,6 +257,8 @@ func _ready() -> void:
 		elif arg.begins_with("--range-test="):
 			_autotest_dir = arg.trim_prefix("--range-test=")
 			_range_only = true
+		elif arg.begins_with("--range-crowd="):
+			_range_crowd = int(arg.trim_prefix("--range-crowd="))
 		elif arg.begins_with("--phone-test="):
 			_autotest_dir = arg.trim_prefix("--phone-test=")
 			_phone_only = true
@@ -376,6 +388,11 @@ func _build_ambience() -> void:
 	_neon_hum.max_distance = NEON_HUM_MAX_DISTANCE
 	_world.add_child(_neon_hum)
 	_neon_hum.global_position = ClubhouseRoom._vec(_room.data.get("neon", {}).get("center", [0.0, 2.03, -3.64]))
+	_door_sound = AudioStreamPlayer3D.new()
+	_door_sound.name = "DoorSound"
+	_door_sound.unit_size = 2.0
+	_world.add_child(_door_sound)
+	_door_sound.global_position = _door_inside() + Vector3(0.0, 1.2, FriendWalk.DOOR_DEPTH)
 
 
 func _build_play() -> void:
@@ -553,7 +570,7 @@ func _enter_station(station: Node3D) -> void:
 		view = _pc.focus_view()
 		fov = RetroPc.FOCUS_FOV
 		_pc.enter()
-	_player.enter_focus(view, fov)
+	_player.enter_focus(view, fov, 0.45, true)
 	if station == _record_player:
 		# After the camera: the pointer starts in the middle of the view the player now sees.
 		_record_player.enter()
@@ -716,11 +733,6 @@ func _build_evening() -> void:
 		push_error("evening.json: %s" % problem)
 	_evening.message_due.connect(func(role: String, text: String) -> void: _phone.device.os.messages.post("parta", role, text))
 	_evening.knocked.connect(_on_friend_knocked)
-	_door_sound = AudioStreamPlayer3D.new()
-	_door_sound.name = "DoorSound"
-	_door_sound.unit_size = 2.0
-	_world.add_child(_door_sound)
-	_door_sound.global_position = _door_inside() + Vector3(0.0, 1.2, FriendWalk.DOOR_DEPTH)
 
 
 # --------------------------------------------------------------------------------------------
@@ -731,12 +743,14 @@ func _build_night() -> void:
 	_night = NightTurn.new()
 	_night.stage_changed.connect(_on_night_stage)
 	_night.line.connect(_on_night_line)
+	_night.window_blow.connect(_on_window_blow)
 	_night.hint.connect(_show_notice)
 	_night.figures_sent.connect(_on_figures_sent)
 	_yard = NightYard.new()
 	_yard.name = "NightYard"
 	_world.add_child(_yard)
 	_yard.setup(_room)
+	_yard.preload_arena()
 	_state.power_changed.connect(_on_power_changed)
 	_phone.device.os.test_requested.connect(_on_phone_test)
 	_phone.device.os.messages.message_added.connect(_on_any_message)
@@ -795,11 +809,12 @@ func _build_boarding() -> void:
 	var door: Dictionary = _room.data.get("door", {})
 	if door.has("center") and door.has("inward"):
 		var inward: Vector3 = ClubhouseRoom._vec(door["inward"])
-		var door_zone: InteractZone = InteractZone.create(InteractZone.KIND_DOOR, "", Vector3(_room.door_width(), _room.door_height(), 0.22),
+		var door_zone: InteractZone = InteractZone.create(InteractZone.KIND_DOOR, "", Vector3(_room.door_width(), _room.door_height(), 0.38),
 				Transform3D(Basis(Vector3.UP, atan2(inward.x, inward.z)),
-				ClubhouseRoom._vec(door["center"]) + Vector3.UP * _room.door_height() * 0.5 + inward * 0.08))
+				ClubhouseRoom._vec(door["center"]) + Vector3.UP * _room.door_height() * 0.5 - inward * 0.04))
 		zones.add_child(door_zone)
 		_night_zones["door"] = door_zone
+		_door_zone_rest = door_zone.transform
 
 
 ## The turn of the evening (`NightTurn`), for the tests.
@@ -807,8 +822,57 @@ func night() -> NightTurn:
 	return _night
 
 
-## Starts the turn now: Mum's message goes out and the yard gets ready. False when it already runs.
+func yard() -> NightYard:
+	return _yard
+
+
+func is_player_outside() -> bool:
+	return _player_outside
+
+
+## Whether the local player can open or close the front door themselves during the evening.
+func can_use_door() -> bool:
+	return _yard != null and FinaleArena.assets_available() \
+			and (_night == null or _night.stage <= NightTurn.Stage.MESSAGE or _night.stage == NightTurn.Stage.OPEN)
+
+
+func toggle_door() -> bool:
+	if not can_use_door():
+		return false
+	if not _door_user_open:
+		if not _yard.ensure_evening_yard(_state.stove_lit, _evening_window_light(), _state.power):
+			return false
+		_door_user_open = true
+	else:
+		_door_user_open = false
+	return true
+
+
+func toggle_gate() -> bool:
+	if _yard == null or not _yard.has_arena() or _yard.is_dark():
+		return false
+	_gate_user_open = not _gate_user_open
+	if _gate_sound == null:
+		_gate_sound = AudioStreamPlayer3D.new()
+		_gate_sound.name = "GateSound"
+		_gate_sound.unit_size = 2.0
+		_world.add_child(_gate_sound)
+	_gate_sound.global_position = _yard.gate_position() + Vector3.UP * 0.9
+	_gate_sound.stream = DOOR_SOUNDS[&"door_open" if _gate_user_open else &"door_close"]
+	_gate_sound.play()
+	return true
+
+
+func _evening_window_light() -> float:
+	return clampf(0.70 * _room.get_light_level("pendant") + 0.22 * _room.get_light_level("fairy")
+			+ 0.08 * _room.get_light_level("floor_lamp"), 0.0, 1.0)
+
+
+## Starts the turn now: Mum's message goes out and the yard gets ready. False when it already runs or the player is out.
 func start_turn() -> bool:
+	if _player_outside:
+		_show_notice("Nejdřív se vrať do klubovny")
+		return false
 	if not _night.start():
 		return false
 	_turn_due = -1.0
@@ -849,6 +913,7 @@ func start_range() -> bool:
 	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
 		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
 	_player.place_at(stand, NightRange.FACING)
+	_player_outside = true
 	# Out here the moon lights the player's hands and the gun, as it lights the dead.
 	NightYard.mark_yard(_player)
 	if _room.environment != null:
@@ -878,12 +943,55 @@ func _on_match_event(event: Dictionary) -> void:
 func _tick_night(delta: float) -> void:
 	if _night == null:
 		return
-	if _turn_due >= 0.0 and not _night.is_running():
+	if _turn_due >= 0.0 and not _night.is_running() and not _player_outside:
 		_turn_due -= delta
 		if _turn_due < 0.0:
 			start_turn()
 	var read: bool = _mum_posted and _phone.device.os.messages.unread(MUM_THREAD) == 0
 	_night.tick(delta, read, looking_out_front(), _yard.at_door())
+
+
+func _tick_outside(delta: float) -> void:
+	if _yard == null or not _yard.has_arena():
+		return
+	if not _yard.is_dark():
+		_yard.sync_evening(_state.stove_lit, _evening_window_light(), _state.power)
+		_gate_amount = move_toward(_gate_amount, 1.0 if _gate_user_open else 0.0, delta / GATE_SWING_SEC)
+		_yard.set_gate_open(smoothstep(0.0, 1.0, _gate_amount), not _player_in_gate())
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	var dist_out: float = (_player.global_position - _room.door_outside(0.0)).dot(outward)
+	var now_outside: bool = _player_outside
+	# Outside once three quarters through the wall's thickness; inside again behind its inner face.
+	if dist_out > _room.wall_thickness() * 0.75:
+		now_outside = true
+	elif dist_out < -0.02:
+		now_outside = false
+	if now_outside != _player_outside:
+		_player_outside = now_outside
+		NightYard.set_yard_lit(_player.rig, _player_outside)
+		var held_body: PropBody = _props.get(_state.held_prop(LOCAL_PARTICIPANT))
+		if held_body != null:
+			NightYard.set_yard_lit(held_body, _player_outside)
+	if _room.environment != null:
+		var fog_target: float = FinaleArena.FOG_BEGIN if _player_outside else NightYard.INSIDE_FOG_BEGIN
+		_room.environment.fog_depth_begin = move_toward(_room.environment.fog_depth_begin, fog_target, delta * FOG_BLEND_SPEED)
+
+
+func _player_in_doorway() -> bool:
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	var rel: Vector3 = _player.global_position - _room.door_outside(0.0)
+	var along_out: float = rel.dot(outward)
+	var side_dist: float = absf(rel.dot(outward.cross(Vector3.UP)))
+	# The doorway runs through the wall's thickness: a body reaches into it from a little inside the room to the
+	# wall's outer face.
+	return along_out >= -(PlayerController.BODY_RADIUS + 0.16) and along_out <= PlayerController.BODY_RADIUS + maxf(_room.wall_thickness(), 0.16) \
+			and side_dist <= _room.door_width() * 0.5 + PlayerController.BODY_RADIUS
+
+
+func _player_in_gate() -> bool:
+	var mid: Vector3 = _yard.gate_position()
+	return absf(_player.global_position.z - mid.z) <= PlayerController.BODY_RADIUS + 0.14 \
+			and absf(_player.global_position.x - mid.x) <= 0.90 + PlayerController.BODY_RADIUS
 
 
 ## The player stands at the front window, its curtains open, and looks out.
@@ -901,6 +1009,8 @@ func looking_out_front() -> bool:
 func _on_night_stage(stage: NightTurn.Stage) -> void:
 	match stage:
 		NightTurn.Stage.DARK:
+			_door_user_open = false
+			_gate_user_open = false
 			_state.set_power(false)
 			_yard.go_dark(_state.stove_lit)
 		NightTurn.Stage.BANGING:
@@ -908,13 +1018,13 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 		NightTurn.Stage.BOARD_FRONT:
 			_begin_boarding("front_window")
 		NightTurn.Stage.BOARD_EAST:
-			var east: NightBoards = _boards.get("window")
-			if east != null:
-				east.break_glass()
-				_yard.reach_through_window(east.centre(), east.inward())
+			if _east_window() != null:
+				_window.break_in()
 			_begin_boarding("window")
 		NightTurn.Stage.SEALED:
 			# The arms are shut out: the hands stay on the boards from outside.
+			if _window != null:
+				_window.seal()
 			var sealed: NightBoards = _boards.get("window")
 			if sealed != null and _yard.window_figure != null and _yard.window_figure.action != null:
 				_yard.window_figure.action.reach_point = sealed.centre() - sealed.inward() * 0.12
@@ -924,6 +1034,22 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			_police.start()
 		NightTurn.Stage.CALL:
 			_police.call_out()
+
+
+## The east window's scene (the blows on the glass, the break, the arms), made when it is first needed. Null
+## without that window's boards.
+func _east_window() -> NightWindow:
+	if _window == null and _boards.has("window") and _yard != null:
+		_window = NightWindow.new()
+		_window.name = "EastWindow"
+		_world.add_child(_window)
+		_window.setup(_yard, _boards["window"], _player)
+	return _window
+
+
+func _on_window_blow(_count: int) -> void:
+	if _east_window() != null:
+		_window.blow()
 
 
 ## Grandpa's crate, the pistol that comes out of it and the policeman who comes later.
@@ -986,6 +1112,15 @@ func unlock_door() -> bool:
 	return true
 
 
+## A blow of the crowbar at the crate, along the view (the padlock must be aimed at). The view dips with it.
+func strike_crate() -> void:
+	if _crate == null:
+		return
+	var camera: Camera3D = _player.active_camera()
+	if _crate.strike(camera.global_position, -camera.global_basis.z):
+		_player.add_look(0.0, -0.012)
+
+
 ## The left button with nothing else to do under the crosshair pulls the trigger.
 func primary_click() -> void:
 	if not _act(_player, VERB_PRIMARY) and _gun != null and _gun.has_gun:
@@ -998,13 +1133,11 @@ func _on_outside_line(speaker: String, text: String) -> void:
 
 
 ## The crate is pried while the key is held on it, the gun follows what the hands do.
-func _tick_crate_and_gun(delta: float) -> void:
+func _tick_crate_and_gun(_delta: float) -> void:
 	if _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
-		var held_down: bool = _test_hold or (_autotest_dir.is_empty() and Input.is_physical_key_pressed(KEY_E))
-		if held_down and bool(_options(_player).get(VERB_INTERACT, {}).get("hold", false)):
-			_crate.pry(delta)
-		else:
-			_crate.relax(delta)
+		# The lid is held only while the left button is (a test holds it itself); let go, it falls shut.
+		if _crate.lifting and not _test_hold and (not _autotest_dir.is_empty() or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+			_crate.end_lift()
 	if _gun != null:
 		_gun.set_busy(_phone.is_up() or _menu.visible or _player.is_focused() or _station != null
 				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
@@ -1076,7 +1209,7 @@ func _board_click(key: String) -> void:
 		boards.act(camera.global_position, -camera.global_basis.z)
 
 
-## A board went up on a window: one less leans by the stove (taken from the top of the pile).
+## A board went up on a window: one less leans by the games shelf (taken from the top of the pile).
 func _on_board_placed(_index: int) -> void:
 	var lean: Node3D = _room.fixture("board_%d" % (LEANING_BOARDS - 1 - _boards_taken))
 	_boards_taken += 1
@@ -1204,12 +1337,29 @@ func _run_turn_test() -> void:
 	await _board_window_test("front_window", "t07", problems)
 	if _night.stage != NightTurn.Stage.BREAK:
 		problems.append("the front window's last nail did not end its boarding (stage %d)" % _night.stage)
+	# In the quiet something hits the east window twice: a figure at the glass, cracks on the pane.
+	var east_boards: NightBoards = _boards.get("window")
+	if east_boards != null:
+		_move_player(east_boards.centre() * Vector3(1.0, 0.0, 1.0) + east_boards.inward() * 2.3, -east_boards.inward())
+		await _physics_frames(3)
+		_player.look_at_point(east_boards.centre())
+	waited = 0.0
+	while (_window == null or _window.blows < 2) and _night.stage == NightTurn.Stage.BREAK and waited < NightTurn.BREAK_AFTER_SEC:
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	if _window == null or _window.blows != 2 or _window.broken or _window.get_node_or_null("Cracks") == null:
+		problems.append("the blows on the east window: %s" % ("no scene" if _window == null else "%d blows, broken %s" % [_window.blows, _window.broken]))
+	var glass_before: Node3D = _room.get_node_or_null("Glass_window") as Node3D
+	if glass_before == null or not glass_before.visible:
+		problems.append("the east window's glass is gone before it breaks")
+	await _shot("t08_blows", true)
 	waited = 0.0
 	while _night.stage == NightTurn.Stage.BREAK and waited < NightTurn.BREAK_AFTER_SEC + 2.0:
 		await get_tree().process_frame
 		waited += get_process_delta_time()
 	if _night.stage != NightTurn.Stage.BOARD_EAST or _yard.window_figure == null:
 		problems.append("the east window did not break in (stage %d)" % _night.stage)
+	await _shot("t08_break", true)
 	if _objective.text != NightTurn.OBJECTIVE_BOARD_EAST and _night.stage == NightTurn.Stage.BOARD_EAST:
 		await _frames(2)
 		if _objective.text != NightTurn.OBJECTIVE_BOARD_EAST:
@@ -1224,6 +1374,37 @@ func _run_turn_test() -> void:
 		_player.look_at_point(east.centre())
 		await _seconds(1.2)
 		await _shot("t08_east_broken", true)
+		# The one outside fills the window (its head is in the upper half, not under the sill), its hands are inside
+		# the room, and it lunges at whoever comes near.
+		var figure: ZombieActor = _yard.window_figure
+		if figure != null:
+			var head: float = figure.head_point().y - east.centre().y
+			print("TURN_WINDOW lift %.2f m, head %.2f m over the middle" % [_yard.window_lift, head])
+			if head < -0.05 or head > east.opening().y * 0.5:
+				problems.append("the head at the east window is %.2f m over its middle" % head)
+		var lunges_before: int = _window.lunges if _window != null else 0
+		_move_player(east.centre() * Vector3(1.0, 0.0, 1.0) + east.inward() * 1.15, -east.inward())
+		await _physics_frames(3)
+		_player.look_at_point(east.centre())
+		waited = 0.0
+		var lunged_for: float = 0.0
+		var nearest: float = INF
+		while _window != null and figure != null and lunged_for < 0.5 and waited < 6.0:
+			await get_tree().process_frame
+			waited += get_process_delta_time()
+			if _window.lunges > lunges_before:
+				lunged_for += get_process_delta_time()
+			# Counted from the glass, as `NightWindow`'s distances are (the wall's thickness does not matter then).
+			nearest = minf(nearest, -(figure.global_position - east.centre()).dot(east.inward()) - _room.glass_depth())
+		# Where the hands are is judged in the picture: reading the hand bones here gave wrong places (faillog).
+		print("TURN_WINDOW at the lunge the body came to %.2f m from the glass" % nearest)
+		if _window == null or _window.lunges == lunges_before:
+			problems.append("nobody lunged through the east window at the player standing by it")
+		elif nearest > NightWindow.LEAN_STAND:
+			problems.append("at the lunge the body stayed %.2f m from the glass" % nearest)
+		await _shot("t08_lunge", true)
+		_move_player(east.centre() * Vector3(1.0, 0.0, 1.0) + east.inward() * 1.9 + Vector3(0.0, 0.0, 0.5), -east.inward())
+		await _physics_frames(3)
 	await _board_window_test("window", "t09", problems)
 	if _night.stage != NightTurn.Stage.SEALED:
 		problems.append("both windows boarded did not seal the house (stage %d)" % _night.stage)
@@ -1233,7 +1414,7 @@ func _run_turn_test() -> void:
 		if lean != null and lean.visible:
 			leaning += 1
 	if leaning != 0:
-		problems.append("%d boards still lean by the stove" % leaning)
+		problems.append("%d boards still lean by the games shelf" % leaning)
 	var at: PackedStringArray = PackedStringArray()
 	for figure: ZombieActor in _yard.figures:
 		at.append("(%.1f, %.1f)" % [figure.global_position.x, figure.global_position.z])
@@ -1363,14 +1544,52 @@ func _run_police_test() -> void:
 	await _stand_and_look(front, to_room, 1.3)
 	await _frames(3)
 	var offer: String = _prompt_text(_options(_player))
-	if not offer.contains("[E] %s" % NightCrate.TEXT_PRY):
+	if not offer.contains(NightCrate.TEXT_STRIKE):
 		problems.append("the crate with the crowbar offers '%s'" % offer)
-	_test_hold = true
-	await _seconds(NightCrate.PRY_SEC * 0.5)
+	if _crate.model_lock_hidden != 1:
+		problems.append("%d surfaces of the crate's model were hidden as its own padlock" % _crate.model_lock_hidden)
+	# A blow beside the lock does nothing; three on it knock it off.
+	var lock_out: Vector3 = _crate.lock_point() - _crate.centre()
+	lock_out.y = 0.0
+	_player.look_at_point(_crate.lock_point() + lock_out.normalized().cross(Vector3.UP) * 0.32)
+	await _frames(3)
+	primary_click()
+	await _seconds(NightCrate.BLOW_GAP + 0.1)
+	if _crate.lock_blows != 0 or _crate.misses != 1:
+		problems.append("a blow beside the lock: %d on it, %d beside" % [_crate.lock_blows, _crate.misses])
+	_player.look_at_point(_crate.lock_point())
+	await _frames(3)
+	primary_click()
+	await _seconds(0.12)
 	await _shot("p01_prying", true)
-	if _crate.progress <= 0.2 or _crate.lid_deg() <= 1.0:
-		problems.append("the lid does not move while it is pried (%.2f, %.1f deg)" % [_crate.progress, _crate.lid_deg()])
-	if not await _wait_for(func() -> bool: return _crate.is_open, NightCrate.PRY_SEC + 2.0):
+	for _blow: int in range(NightCrate.LOCK_BLOWS - 1):
+		await _seconds(NightCrate.BLOW_GAP + 0.1)
+		if _crate.lock_off or _crate.is_open:
+			problems.append("the lock came off after %d blows" % _crate.lock_blows)
+		primary_click()
+	await _seconds(NightCrate.LOCK_DROP_SEC + 0.3)
+	if not _crate.lock_off or _crate.lock_blows != NightCrate.LOCK_BLOWS or _crate.is_open:
+		problems.append("after the blows: %d on the lock, off %s, open %s" % [_crate.lock_blows, _crate.lock_off, _crate.is_open])
+	await _shot("p01_lock_off", true)
+	# The lid: taken, pulled up a little and let go, it falls shut; pulled all the way, it swings open.
+	if not _prompt_text(_options(_player)).contains(NightCrate.TEXT_LIFT):
+		problems.append("the crate without its lock offers '%s'" % _prompt_text(_options(_player)))
+	_test_hold = true
+	primary_click()
+	_crate.lift_by(120.0)
+	await _frames(4)
+	var part_way: float = _crate.lid_deg()
+	await _shot("p01_lifting", true)
+	_test_hold = false
+	await _seconds(1.0)
+	if part_way < 8.0 or _crate.is_open or _crate.lid_deg() > 0.5 or _crate.lifting:
+		problems.append("the lid let go: %.1f deg up, then %.1f deg, open %s" % [part_way, _crate.lid_deg(), _crate.is_open])
+	_test_hold = true
+	primary_click()
+	for _pull: int in range(8):
+		_crate.lift_by(60.0)
+		await _frames(2)
+	if not await _wait_for(func() -> bool: return _crate.is_open, 2.0):
 		problems.append("the crate did not open")
 	_test_hold = false
 	await _seconds(NightCrate.OPEN_SEC + 0.4)
@@ -1395,7 +1614,7 @@ func _run_police_test() -> void:
 	# The gun in the evening's controls: a shot into the wall, a reload.
 	_move_player(Vector3(0.6, 0.0, 0.9), Vector3.RIGHT)
 	await _physics_frames(3)
-	_player.look_at_point(Vector3(3.4, 1.5, 0.9))
+	_player.look_at_point(Vector3(float(_room.data.get("room", {}).get("half_x", 3.4)), 1.5, 0.9))
 	await _seconds(0.5)
 	await _shot("p03_gun", true)
 	var full: int = _gun.rounds
@@ -1498,6 +1717,9 @@ func _run_range_test() -> void:
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	var problems: PackedStringArray = PackedStringArray()
 	await _seconds(1.0)
+	if _range_crowd > 0:
+		await _measure_range_crowd()
+		return
 	if not start_range() or start_range():
 		problems.append("the range did not start exactly once")
 	await _seconds(NightGun.TAKE_SECONDS + 0.6)
@@ -1607,6 +1829,68 @@ func _run_range_test() -> void:
 	get_tree().quit(0 if problems.is_empty() else 1)
 
 
+## --range-test with --range-crowd=N: N of the dead up at once on the range, then the frame rate over six seconds
+## (no pictures, no shooting). A measurement, not a check: it only fails when the crowd does not come.
+func _measure_range_crowd() -> void:
+	_range.bodies = _range_crowd + 2
+	_range.up_at_once = _range_crowd
+	_range.send_gap = 0.25
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	await _seconds(1.0)
+	print("RANGE_CROWD inside the room: %s; adapter %s" % [await _frame_report(3.0), RenderingServer.get_video_adapter_name()])
+	if not start_range():
+		print("RANGE_CROWD_FAIL the range did not start")
+		get_tree().quit(1)
+		return
+	var waited: float = 0.0
+	while _range.up().size() < _range_crowd and waited < 90.0:
+		await _seconds(0.5)
+		waited += 0.5
+	await _seconds(2.0)
+	var up_now: int = _range.up().size()
+	print("RANGE_CROWD wanted %d, up %d after %.1f s: %s; window %s" % [_range_crowd, up_now, waited, await _frame_report(6.0),
+			get_window().size])
+	# The tests run on the highest quality; the same crowd on each of the menu's presets.
+	for preset: QualitySettings.Preset in [QualitySettings.Preset.SAVER, QualitySettings.Preset.LOW, QualitySettings.Preset.MEDIUM,
+			QualitySettings.Preset.HIGH]:
+		QualitySettings.apply(preset, _world, _room.environment)
+		await _seconds(1.0)
+		print("RANGE_CROWD quality %s, up %d: %s" % [QualitySettings.label(preset), _range.up().size(),
+				(await _frame_report(3.0)).get_slice(";", 0)])
+	get_tree().quit(0 if up_now >= _range_crowd - 2 else 1)
+
+
+## The frame rate over `seconds` and where a frame's time goes (the screen's own beat must be off).
+func _frame_report(seconds: float) -> String:
+	var frames: int = 0
+	var worst: int = 0
+	var script_ms: float = 0.0
+	var physics_ms: float = 0.0
+	var cpu_ms: float = 0.0
+	var gpu_ms: float = 0.0
+	var view: RID = get_viewport().get_viewport_rid()
+	var began: int = Time.get_ticks_usec()
+	var last: int = began
+	while Time.get_ticks_usec() - began < int(seconds * 1000000.0):
+		await get_tree().process_frame
+		var now: int = Time.get_ticks_usec()
+		worst = maxi(worst, now - last)
+		last = now
+		frames += 1
+		script_ms += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+		physics_ms += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+		cpu_ms += RenderingServer.viewport_get_measured_render_time_cpu(view) + RenderingServer.get_frame_setup_time_cpu()
+		gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(view)
+	var count: float = maxf(float(frames), 1.0)
+	return "%.1f frames a second (%.1f ms), worst %.1f ms; process %.1f ms, physics %.1f ms, render cpu %.1f ms, gpu %.1f ms; %d draw calls, %d objects, %d thousand primitives" % [
+			count / (float(last - began) / 1000000.0), float(last - began) / 1000.0 / count, float(worst) / 1000.0,
+			script_ms / count, physics_ms / count, cpu_ms / count, gpu_ms / count,
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000.0)]
+
+
 func _nearest_range_body() -> ZombieActor:
 	var best: ZombieActor = null
 	for actor: ZombieActor in _range.up():
@@ -1672,13 +1956,20 @@ func _run_night_props_test() -> void:
 		if take != "Vzít páčidlo":
 			problems.append("the crowbar offers '%s'" % take)
 		await _shot("k02_crowbar", true)
-	# 3. The boards lean by the stove.
+	# 3. The boards lean between the games shelf and the arcade.
 	var boards: Dictionary = _room.fixture_box("board_0")
 	if boards.is_empty() or _room.fixture("board_%d" % (LEANING_BOARDS - 1)) == null:
 		problems.append("the boards are missing")
 	else:
 		var at: Vector3 = (boards["transform"] as Transform3D).origin
-		await _stand_and_look(at + Vector3(0.0, 0.35, 0.0), Vector3(-1.0, 0.0, -0.55), 2.3)
+		var board_size: Vector3 = boards["size"]
+		if at.x < 1.2 or at.x > 2.4 or at.z > -3.0:
+			problems.append("the boards are not between the games shelf and the arcade (%.2f, %.2f)" % [at.x, at.z])
+		var board_hit: Dictionary = _room.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(
+				at + to_room * 1.5, at, ClubhouseRoom.PHYSICS_WORLD))
+		if board_hit.is_empty() or absf((board_hit["position"] as Vector3).z - (at.z + board_size.z * 0.5)) > 0.02:
+			problems.append("the boards are not solid where they stand")
+		await _stand_and_look(at + Vector3(0.0, 0.38, 0.0), Vector3(0.15, 0.0, 1.0), 2.1)
 		await _shot("k03_boards")
 	# 4. The hammer and the nails lie in the chest's top drawer.
 	var offered: String = await _aim_control(InteractZone.KIND_DRAWER, "0", 1.0, problems)
@@ -1741,25 +2032,33 @@ func _clear_of_door(friend: PlayerController) -> bool:
 	return flat.length() > _room.door_width() + DOOR_CLEAR_MARGIN and (friend.global_position - _room.door_outside(0.0)).dot(outward) < 0.0
 
 
-## The door swings open while somebody waits at it or walks in, else shut; it creaks as it starts to
-## open and thuds as it shuts.
+## The door swings open while somebody waits at it or walks in, or while opened by the player; it creaks as
+## it starts to open and thuds as it shuts.
 func _tick_door(delta: float) -> void:
-	var want_open: bool = false
+	var entry_open: bool = false
 	for entry: Dictionary in _entries:
-		want_open = want_open or entry["phase"] != &"knocked"
+		entry_open = entry_open or entry["phase"] != &"knocked"
+	var want_open: bool = _door_user_open or entry_open
 	var before: float = _room.get_door_open()
 	var now: float = move_toward(before, 1.0 if want_open else 0.0, delta / DOOR_SWING_SEC)
-	if now == before:
-		return
-	if before == 0.0:
-		_play_door(&"door_open")
-		_arrival_log["door_opens"] = int(_arrival_log["door_opens"]) + 1
-	_room.set_door_open(now)
-	_arrival_log["door_most"] = maxf(float(_arrival_log["door_most"]), now)
-	_arrival_log["leaf_most_deg"] = maxf(float(_arrival_log["leaf_most_deg"]), _room.door_leaf_angle_deg())
-	if now == 0.0:
-		_play_door(&"door_close")
-		_arrival_log["door_shuts"] = int(_arrival_log["door_shuts"]) + 1
+	if now != before:
+		if before == 0.0:
+			_play_door(&"door_open")
+			_arrival_log["door_opens"] = int(_arrival_log["door_opens"]) + 1
+		_room.set_door_open(now)
+		_arrival_log["door_most"] = maxf(float(_arrival_log["door_most"]), now)
+		_arrival_log["leaf_most_deg"] = maxf(float(_arrival_log["leaf_most_deg"]), _room.door_leaf_angle_deg())
+		var door_zone: InteractZone = _night_zones.get("door")
+		if door_zone != null:
+			door_zone.transform = _room.door_leaf_delta() * _door_zone_rest
+		if now == 0.0:
+			_play_door(&"door_close")
+			_arrival_log["door_shuts"] = int(_arrival_log["door_shuts"]) + 1
+	var passable: bool = _yard != null and _yard.has_arena() and _room.get_door_open() >= 0.55
+	if passable:
+		_room.set_doorway_solid(false)
+	elif not _player_in_doorway():
+		_room.set_doorway_solid(true)
 
 
 func _friend_comes_in(participant: int) -> void:
@@ -1854,6 +2153,7 @@ func _tick_evening(delta: float) -> void:
 				var line: String = _evening.all_seated_line()
 				_arrival_log["all_seated_line"] = line
 				_say_evening_line(_friend_order[0], line, GREETING_SEC)
+	_tick_door(delta)
 	if not _evening_line.is_empty():
 		_evening_line["left"] = float(_evening_line["left"]) - delta
 		if float(_evening_line["left"]) <= 0.0:
@@ -2086,6 +2386,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion: InputEventMouseMotion = event
 		# screen_relative is in real pixels; relative would change with the size of the window.
+		if _crate != null and _crate.lifting:
+			# The hand is on the crate's lid: the mouse lifts it and the view stays.
+			_crate.lift_by(-motion.screen_relative.y)
+			return
 		var turn: Vector2 = motion.screen_relative * LOOK_SPEED * GameSettings.mouse_sensitivity()
 		if _gun != null:
 			turn *= _gun.look_scale()
@@ -2174,6 +2478,7 @@ func _process(delta: float) -> void:
 		_talk.tick(delta)
 	_tick_evening(delta)
 	_tick_night(delta)
+	_tick_outside(delta)
 	_tick_crate_and_gun(delta)
 	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
@@ -2502,13 +2807,19 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 		out[VERB_PRIMARY] = {"text": "Hodit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_THROW)}
 		out[VERB_SECONDARY] = {"text": "Položit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)}
 		if player == _player and zone != null and zone.kind == InteractZone.KIND_CRATE and _crate != null and _night != null:
-			if _night.stage == NightTurn.Stage.CRATE and _state.prop_kind(held) == "crowbar":
-				# Held, not pressed: the prying goes on in `_tick_crate_and_gun` while the key is down.
-				out[VERB_INTERACT] = {"text": NightCrate.TEXT_PRY, "hold": true, "run": func() -> void: pass}
+			if _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
+				# The lid goes up with the mouse while the button is held (`_tick_crate_and_gun`, the mouse's motion).
+				out[VERB_PRIMARY] = {"text": NightCrate.TEXT_LIFT, "run": func() -> void: _crate.begin_lift()}
+			elif _night.stage == NightTurn.Stage.CRATE and _state.prop_kind(held) == "crowbar":
+				out[VERB_PRIMARY] = {"text": NightCrate.TEXT_STRIKE, "run": strike_crate}
 			elif _night.stage == NightTurn.Stage.CRATE:
 				out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
 			elif _crate.gun_there:
 				out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
+		if zone != null and zone.kind == InteractZone.KIND_DOOR:
+			_door_option(out)
+		if zone != null and zone.kind == InteractZone.KIND_GATE:
+			_gate_option(out)
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_LOG:
 			if _state.can_add_log(who):
 				if player == _player and _stove_station != null:
@@ -2556,15 +2867,11 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 					else:
 						out[VERB_INFO] = {"text": "Automat není zapojený"}
 			InteractZone.KIND_DOOR:
-				if player == _player and _night != null:
-					if _night.stage == NightTurn.Stage.BANGING:
-						out[VERB_INTERACT] = {"text": "Zamknout", "run": lock_door}
-					elif _night.stage == NightTurn.Stage.CALL:
-						out[VERB_INTERACT] = {"text": "Odemknout", "run": unlock_door}
-					elif _night.door_locked():
-						out[VERB_INFO] = {"text": "Zamčeno"}
-					elif _night.stage == NightTurn.Stage.OPEN:
-						out[VERB_INFO] = {"text": "Odemčeno"}
+				if player == _player:
+					_door_option(out)
+			InteractZone.KIND_GATE:
+				if player == _player:
+					_gate_option(out)
 			InteractZone.KIND_BOARDING:
 				var boards: NightBoards = _boards.get(zone.id)
 				var camera: Camera3D = player.active_camera()
@@ -2576,7 +2883,9 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 					elif offer.has("info"):
 						out[VERB_INFO] = {"text": offer["info"]}
 			InteractZone.KIND_CRATE:
-				if player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
+				if player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
+					out[VERB_PRIMARY] = {"text": NightCrate.TEXT_LIFT, "run": func() -> void: _crate.begin_lift()}
+				elif player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
 					out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
 				elif player == _player and _crate != null and _crate.gun_there:
 					out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
@@ -2595,6 +2904,28 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 				if _controls != null:
 					out.merge(_controls.options(zone, who, player == _player))
 	return out
+
+
+func _door_option(out: Dictionary[StringName, Dictionary]) -> void:
+	if _night != null:
+		if _night.stage == NightTurn.Stage.BANGING:
+			out[VERB_INTERACT] = {"text": "Zamknout", "run": lock_door}
+			return
+		if _night.stage == NightTurn.Stage.CALL:
+			out[VERB_INTERACT] = {"text": "Odemknout", "run": unlock_door}
+			return
+		if _night.door_locked():
+			out[VERB_INFO] = {"text": "Zamčeno"}
+			return
+	if can_use_door():
+		out[VERB_INTERACT] = {"text": "Zavřít dveře" if _door_user_open else "Otevřít dveře", "run": toggle_door}
+	elif _night != null and _night.stage == NightTurn.Stage.OPEN:
+		out[VERB_INFO] = {"text": "Odemčeno"}
+
+
+func _gate_option(out: Dictionary[StringName, Dictionary]) -> void:
+	if _yard != null and _yard.has_arena() and not _yard.is_dark():
+		out[VERB_INTERACT] = {"text": "Zavřít branku" if _gate_user_open else "Otevřít branku", "run": toggle_gate}
 
 
 func _act(player: PlayerController, verb: StringName) -> bool:
@@ -2625,6 +2956,8 @@ func _on_prop_picked(prop_id: String, participant: int) -> void:
 	if body == null or player == null:
 		return
 	body.start_carry(player.hands(), player)
+	if player == _player:
+		NightYard.set_yard_lit(body, _player_outside)
 	player.set_aim_exclusions([body.get_rid()])
 	player.set_hold_clearance(body.hold_radius)
 
@@ -2653,6 +2986,10 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 			body.stop_carry(player.velocity * 0.5)
 	player.set_aim_exclusions([])
 	player.set_hold_clearance(0.0)
+	if is_instance_valid(body) and body.is_inside_tree():
+		var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+		var outside: bool = _yard != null and _yard.has_arena() and (body.global_position - _room.door_outside(0.0)).dot(outward) > 0.0
+		NightYard.set_yard_lit(body, outside)
 
 
 func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
@@ -4500,6 +4837,18 @@ func _view_luma() -> float:
 
 
 ## Aims at a control of the room the way a player does and checks what it offers; returns the offered text.
+func _visible_rig_meshes(rig: CharacterRig) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	if skel == null:
+		return out
+	for child: Node in skel.get_children():
+		var mi: MeshInstance3D = child as MeshInstance3D
+		if mi != null and mi.visible and mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY:
+			out.append(String(mi.name))
+	return out
+
+
 func _aim_control(kind: StringName, id: String, distance: float, problems: PackedStringArray) -> String:
 	var aim: Array = _controls.zone_aim(kind, id)
 	if aim.is_empty():
@@ -4801,13 +5150,16 @@ func _play_devices() -> Dictionary:
 		if int(_controls.sounds_played.get(sound, 0)) == 0:
 			problems.append("the chest did not play %s" % sound)
 
-	# 4. The gramophone: step up, pull a record out of its sleeve, lay it on, start, swing the arm, lower the needle.
-	offered = await _aim_control(InteractZone.KIND_GRAMOPHONE, "", 1.0, problems)
+	# 4. The gramophone: step up (close to the komoda, inside the focus camera's retreat), pull a record out of its sleeve, lay it on, start, swing the arm, lower the needle.
+	offered = await _aim_control(InteractZone.KIND_GRAMOPHONE, "", 0.58, problems)
 	if offered != "Ke gramofonu":
 		problems.append("the gramophone offers '%s', not Ke gramofonu" % offered)
 	if not _act(_player, VERB_INTERACT) or _station != _record_player:
 		problems.append("E did not step up to the gramophone")
 	await _seconds(1.0)
+	var visible_at_gramophone: PackedStringArray = _visible_rig_meshes(_player.rig)
+	if not visible_at_gramophone.is_empty():
+		problems.append("the player body is visible at the gramophone (%s)" % ", ".join(visible_at_gramophone))
 	await _shot("d05_gramophone", true)
 	# From here to the end of the gramophone's part every frame is checked: the record cuts through nothing.
 	var probe: RecordClipProbe = RecordClipProbe.new()
@@ -5066,6 +5418,9 @@ func _play_devices() -> Dictionary:
 	await _seconds(0.6)
 	if _station != null or _player.is_focused():
 		problems.append("Esc did not step back from the gramophone")
+	var visible_after_gramophone: PackedStringArray = _visible_rig_meshes(_player.rig)
+	if not visible_after_gramophone.has("Char_Body") or visible_after_gramophone.has("Char_Head"):
+		problems.append("after leaving the gramophone FP visibility was not restored (%s)" % ", ".join(visible_after_gramophone))
 
 	# 7. The view out of the window: the winter night outside (the curtains drawn back first, as a player would;
 	# the full autotest closes them in an earlier step).

@@ -18,7 +18,7 @@ enum Stage { INTRO, OUTSIDE, DYING, END }
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
 const CAMERA_FAR: float = 160.0
 const LOOK_VIEWS: Array[Dictionary] = [
-	{"name": "01_porch_out", "eye": Vector3(-2.0, 1.55, 6.2), "target": Vector3(-2.0, 1.2, 16.0)},
+	{"name": "01_porch_out", "eye": Vector3(-2.0, 1.55, 6.85), "target": Vector3(-2.0, 1.2, 16.0)},
 	{"name": "02_house", "eye": Vector3(1.5, 1.7, 13.5), "target": Vector3(-0.5, 1.8, 2.0)},
 	{"name": "03_lane_west", "eye": Vector3(-3.0, 1.6, 16.2), "target": Vector3(-16.0, 1.0, 16.5)},
 	{"name": "04_lane_east", "eye": Vector3(-1.0, 1.6, 16.2), "target": Vector3(14.0, 1.0, 15.5)},
@@ -34,9 +34,10 @@ const PLAYER_ID: int = 1
 const FRIEND_ROLES: Array[SurvivorAI.Role] = [SurvivorAI.Role.PISTOL, SurvivorAI.Role.HATCHET, SurvivorAI.Role.TORCH]
 ## Where the friends stand round the table at the end of the evening (west, north, east, as in the card game).
 const FRIEND_STANDS: Array[Vector3] = [Vector3(-1.35, 0.0, 0.35), Vector3(0.25, 0.0, -1.35), Vector3(1.35, 0.0, 0.4)]
-## Where everybody stands on the porch when the night starts again ("Znovu ven").
-const PORCH_PLAYER: Vector3 = Vector3(-2.0, 0.0, 5.0)
-const PORCH_FRIENDS: Array[Vector3] = [Vector3(-3.1, 0.0, 5.7), Vector3(-0.9, 0.0, 5.8), Vector3(-2.2, 0.0, 6.6)]
+## Where everybody stands at the porch when the night starts again ("Znovu ven"): x = to the side of the door's
+## middle, y = out from the wall's outer face (`_porch_point`).
+const PORCH_PLAYER: Vector2 = Vector2(0.0, 1.14)
+const PORCH_FRIENDS: Array[Vector2] = [Vector2(-1.1, 1.84), Vector2(1.1, 1.94), Vector2(-0.2, 2.74)]
 const ZOMBIE_AGES: Array[int] = [25, 40, 60, 80]
 const ZOMBIE_LOOK_SEED: int = 4100
 const NEIGHBOUR_POINT: Vector3 = Vector3(-7.5, 0.0, 17.3)
@@ -45,8 +46,8 @@ const LOOK_SPEED: float = 0.0024
 const GRABBED_LOOK_SHARE: float = 0.3
 const INTERACT_REACH: float = 2.2
 const CAR_REACH: float = 2.8
-## The player is outside once past this line (the door is at z 3.7).
-const OUTSIDE_Z: float = 4.3
+## The player is outside once this far past the wall's outer face (`_outside_z`).
+const OUTSIDE_PAST_WALL: float = 0.44
 ## Going down the road home past this line brings the crowd down it.
 const CUT_OFF_Z: float = 23.5
 ## Where the gun is held in front of the eyes (camera space), and lowered while held by the dead.
@@ -413,7 +414,7 @@ func _physics_process(delta: float) -> void:
 		return
 	_drive_player()
 	if _stage == Stage.INTRO:
-		if _door_open and player.global_position.z > OUTSIDE_Z:
+		if _door_open and player.global_position.z > _outside_z():
 			_begin_outside()
 		return
 	state.step(delta)
@@ -679,11 +680,21 @@ func _start_on_porch() -> void:
 	hold.weight = 1.0
 	_door_open = true
 	_room.set_door_open(1.0)
-	player.place_at(_ground(PORCH_PLAYER), Vector3.BACK)
+	player.place_at(_ground(_porch_point(PORCH_PLAYER)), Vector3.BACK)
 	for index: int in range(_friends.size()):
-		_friends[index].controller.place_at(_ground(PORCH_FRIENDS[index % PORCH_FRIENDS.size()]), Vector3.BACK)
+		_friends[index].controller.place_at(_ground(_porch_point(PORCH_FRIENDS[index % PORCH_FRIENDS.size()])), Vector3.BACK)
 	_let_party_out()
 	_begin_outside()
+
+
+## A floor point in front of the door: `at.x` to the side of its middle, `at.y` out from the wall's outer face.
+func _porch_point(at: Vector2) -> Vector3:
+	return _room.door_outside(_room.wall_thickness() + at.y) + Vector3(at.x, 0.0, 0.0)
+
+
+## The line past which somebody is outside the house (the door is in the south wall, which faces +Z).
+func _outside_z() -> float:
+	return _room.door_outside(_room.wall_thickness() + OUTSIDE_PAST_WALL).z
 
 
 func _ground(p: Vector3) -> Vector3:
@@ -868,7 +879,7 @@ func _update_outside_light() -> void:
 
 
 func _update_steps(delta: float) -> void:
-	if (_stage != Stage.INTRO and _stage != Stage.OUTSIDE) or player.global_position.z < OUTSIDE_Z - 0.4:
+	if (_stage != Stage.INTRO and _stage != Stage.OUTSIDE) or player.global_position.z < _outside_z() - 0.4:
 		return
 	var speed: float = Vector2(player.velocity.x, player.velocity.z).length()
 	if speed < 0.4 or not player.is_on_floor():
@@ -1392,7 +1403,7 @@ func _run_test() -> void:
 	await _test_walk_to(_room.door_outside(3.4), 0.3, 5.0)
 	_expect(_stage == Stage.OUTSIDE, "the player could not walk out of the door (at %s)" % player.global_position)
 	if _stage == Stage.INTRO:
-		player.place_at(_ground(PORCH_PLAYER), Vector3.BACK)
+		player.place_at(_ground(_porch_point(PORCH_PLAYER)), Vector3.BACK)
 		await _physics_frames(2)
 	_hold_targets = true
 	director.running = false
@@ -1402,7 +1413,7 @@ func _run_test() -> void:
 	await _seconds(4.0)
 	var out_count: int = 0
 	for ai: SurvivorAI in _friends:
-		if ai.controller.global_position.z > OUTSIDE_Z - 0.2:
+		if ai.controller.global_position.z > _outside_z() - 0.2:
 			out_count += 1
 	_expect(out_count == _friends.size(), "only %d of %d friends followed out of the door" % [out_count, _friends.size()])
 	player.look_at_point(Vector3(-2.0, 1.3, 3.0))

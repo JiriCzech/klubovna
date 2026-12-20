@@ -29,10 +29,12 @@ const EXTERIOR_SHADERS: Dictionary[String, Shader] = {
 }
 const SKY_SHADER: Shader = preload("res://shaders/night_sky.gdshader")
 const GLASS_SHADER: Shader = preload("res://shaders/window_glass.gdshader")
-## The glass stands this far out from the wall's inner face (the sash's plane) and is this much smaller than the
-## window's opening (it ends inside the sash's frame).
-const GLASS_DEPTH: float = 0.115
+## The glass stands in the sash's plane, this far in from the wall's outer face (`glass_depth` counts from the
+## inner face), and is this much smaller than the window's opening (it ends inside the sash's frame).
+const GLASS_BEHIND_FACE: float = 0.045
 const GLASS_INSET: float = 0.06
+## The walls' thickness before the room build wrote it into `room.json`.
+const WALL_DEFAULT: float = 0.16
 ## How a switchable light comes on and goes off (seconds); the neon flickers before it settles.
 const SWITCH_ON_SEC: float = 0.08
 const SWITCH_OFF_SEC: float = 0.15
@@ -92,6 +94,7 @@ var _curtain_tuck: Dictionary[String, float] = {}
 var _door_leaf: MeshInstance3D = null
 var _door_rest: Transform3D = Transform3D.IDENTITY
 var _door_amount: float = 0.0
+var _doorway: StaticBody3D = null
 var _dynamic_materials: Dictionary[String, BaseMaterial3D] = {}
 var _curtains: Array[MeshInstance3D] = []
 var _curtain_rest: Array[Transform3D] = []
@@ -184,6 +187,16 @@ func seat_ids() -> PackedStringArray:
 	return ids
 
 
+## How thick the outer walls are (m): the door's and the windows' reveals run through that much.
+func wall_thickness() -> float:
+	return float(data.get("room", {}).get("wall", WALL_DEFAULT))
+
+
+## How far out from a wall's inner face its window's glass stands.
+func glass_depth() -> float:
+	return wall_thickness() - GLASS_BEHIND_FACE
+
+
 ## The floor point `depth` metres inside the door, where somebody coming in stands first.
 func door_inside(depth: float) -> Vector3:
 	return _door_point(-depth)
@@ -224,6 +237,23 @@ func door_leaf_angle_deg() -> float:
 	if _door_leaf == null:
 		return 0.0
 	return rad_to_deg(_door_rest.basis.x.angle_to(_door_leaf.transform.basis.x))
+
+
+## Lets the player walk through the open doorway (false) or blocks it again (true).
+func set_doorway_solid(solid: bool) -> void:
+	if _doorway != null:
+		_doorway.collision_layer = PHYSICS_DOORWAY if solid else 0
+
+
+func is_doorway_solid() -> bool:
+	return _doorway != null and _doorway.collision_layer != 0
+
+
+## Current room transform of the door leaf relative to its shut pose (identity when shut).
+func door_leaf_delta() -> Transform3D:
+	if _door_leaf == null:
+		return Transform3D.IDENTITY
+	return _door_leaf.transform * _door_rest.affine_inverse()
 
 
 ## A floor point on the line through the door's middle, `outward` metres out from the wall (negative: inside).
@@ -348,6 +378,7 @@ func build_collision() -> StaticBody3D:
 		doorway.collision_layer = PHYSICS_DOORWAY
 		doorway.collision_mask = 0
 		body.add_child(doorway)
+		_doorway = doorway
 		var gap: BoxShape3D = BoxShape3D.new()
 		gap.size = Vector3(x1 - x0, door_height(), t)
 		var gap_shape: CollisionShape3D = CollisionShape3D.new()
@@ -751,7 +782,7 @@ func _build_glass() -> void:
 		glass.layers = LAYER_STATIC
 		glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		# The quad faces +Z: turn that into the room, and set it out into the wall where the sash stands.
-		glass.transform = Transform3D(Basis.looking_at(-inward, Vector3.UP), _vec(info["center"]) - inward * GLASS_DEPTH)
+		glass.transform = Transform3D(Basis.looking_at(-inward, Vector3.UP), _vec(info["center"]) - inward * glass_depth())
 		add_child(glass)
 
 
@@ -769,7 +800,7 @@ func _build_door() -> void:
 	add_child(_door_leaf)
 
 
-## Things that stand where they are (grandpa's crate and its lid, the boards by the stove): a mesh lit like the
+## Things that stand where they are (grandpa's crate and its lid, the boards by the games shelf): a mesh lit like the
 ## loose props, inside a solid body where the thing has a box. Empty for an unknown id.
 func fixture(fixture_id: String) -> Node3D:
 	return _fixtures.get(fixture_id)

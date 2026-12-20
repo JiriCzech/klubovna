@@ -39,8 +39,8 @@ const WAVE_AT: float = 2.0
 const SHOOT_MOST_SEC: float = 34.0
 const SHOT_GAP: Vector2 = Vector2(0.42, 0.78)
 const MISS_SHARE: float = 0.22
-## He fires only at what has come out into the yard (south of the house's front) or stands close.
-const YARD_Z: float = 5.2
+## He fires only at what has come out into the yard (south of the porch's front, `_yard_z`) or stands close.
+const YARD_PAST_PORCH: float = 0.04
 const NEAR_M: float = 12.0
 const MAGAZINE: int = 9
 const RELOAD_SEC: float = 1.9
@@ -574,11 +574,12 @@ func _nearest_target() -> ZombieActor:
 	var best_gap: float = INF
 	var pool: Array[ZombieActor] = _yard.living_figures()
 	pool.append_array(_yard.living_horde())
+	var yard_z: float = _room.door_outside(float(_room.data.get("door", {}).get("porch_depth", 1.46))).z + YARD_PAST_PORCH
 	for actor: ZombieActor in pool:
 		if not actor.is_active() or not actor.visible:
 			continue
 		var gap: float = _flat_distance(actor.global_position, policeman.global_position)
-		if actor.global_position.z < YARD_Z and gap > NEAR_M:
+		if actor.global_position.z < yard_z and gap > NEAR_M:
 			continue
 		if gap < best_gap:
 			best_gap = gap

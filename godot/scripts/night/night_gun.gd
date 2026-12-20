@@ -129,7 +129,7 @@ func _layer(layer_name: String, stream: AudioStream, volume_db: float, voices: i
 
 ## The gun is fired out in the open (the yard, the lane), not in the room.
 func outside() -> bool:
-	return _yard != null and _yard.is_dark() and _player != null and _player.global_position.z > NightYard.DOOR_FACE.z + 0.3
+	return _yard != null and _yard.is_dark() and _player != null and _player.global_position.z > _yard.door_face().z + 0.3
 
 
 ## The pistol comes to the hand from where it lay (`from`, world).

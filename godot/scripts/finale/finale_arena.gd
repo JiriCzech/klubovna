@@ -57,9 +57,11 @@ const SNOW_PER_M2: float = 3.2
 const SNOW_FALL_SPEED: float = 0.8
 const SNOW_SIZE: float = 0.03
 const SNOW_COLOR: Color = Color(0.55, 0.60, 0.72)
-## The house (and its roof) that the snow does not fall through, Godot coordinates.
-const HOUSE_BOX_CENTER: Vector3 = Vector3(0.0, 3.0, 0.4)
-const HOUSE_BOX_SIZE: Vector3 = Vector3(7.6, 6.2, 9.2)
+## The house (and its roof) that the snow does not fall through: a box round the room's walls (`_house_box`), this
+## far beyond their outer faces to the sides and to the back, and this high.
+const HOUSE_BOX_MARGIN: float = 0.24
+const HOUSE_BOX_BACK: float = 0.34
+const HOUSE_BOX_HEIGHT: float = 6.6
 const NAV_CELL_SIZE: float = 0.15
 const NAV_CELL_HEIGHT: float = 0.1
 
@@ -69,6 +71,7 @@ var gate_open: bool = true
 var data: Dictionary = {}
 var collision: StaticBody3D = null
 var party_walls: StaticBody3D = null
+var aftermath_collision: StaticBody3D = null
 var navigation: NavigationRegion3D = null
 var moon: DirectionalLight3D = null
 var fire_light: OmniLight3D = null
@@ -86,6 +89,7 @@ var _porch_level: float = 1.0
 var _snow_process: ParticleProcessMaterial = null
 var _embers_node: GPUParticles3D = null
 var _snow: GPUParticles3D = null
+var _house_box: AABB = AABB()
 var _weather: RoomExterior = null
 var _lamp_energy: Dictionary[String, float] = {}
 var _street_materials: Array[ShaderMaterial] = []     # the lit windows, lamp heads and light pools of the village and the lane
@@ -110,6 +114,7 @@ func setup(room: ClubhouseRoom) -> bool:
 		push_error("FinaleArena: arena.json is not valid.")
 		return false
 	data = parsed
+	_house_box = _house_box_of(room)
 	for mesh_name: String in ROOM_EXTERIOR_MESHES:
 		var mesh: MeshInstance3D = room.model_mesh(mesh_name)
 		if mesh != null:
@@ -125,6 +130,15 @@ func setup(room: ClubhouseRoom) -> bool:
 	if room.environment != null:
 		apply_fog(room.environment)
 	return true
+
+
+## The box over the house and its porch that keeps the falling snow out, from the room's own numbers.
+func _house_box_of(room: ClubhouseRoom) -> AABB:
+	var size: Dictionary = room.data.get("room", {})
+	var half_x: float = float(size.get("half_x", 3.4)) + room.wall_thickness() + HOUSE_BOX_MARGIN
+	var back: float = -float(size.get("half_z", 3.7)) - room.wall_thickness() - HOUSE_BOX_BACK
+	var front: float = room.door_outside(float(room.data.get("door", {}).get("porch_depth", 1.46))).z - 0.16
+	return AABB(Vector3(-half_x, -0.1, back), Vector3(2.0 * half_x, HOUSE_BOX_HEIGHT, front - back))
 
 
 ## The depth fog of the night outside (the room's environment is shared with the arena).
@@ -327,6 +341,8 @@ func set_aftermath(shown: bool) -> void:
 			mesh.visible = shown
 	if fire_light != null:
 		fire_light.visible = shown
+	if aftermath_collision != null:
+		aftermath_collision.collision_layer = ClubhouseRoom.PHYSICS_WORLD if shown else 0
 	if _embers_node != null:
 		_embers_node.visible = shown
 		_embers_node.emitting = shown
@@ -352,6 +368,17 @@ func set_snowfall(ratio: float) -> void:
 func set_wind(strength: float) -> void:
 	if _snow_process != null:
 		_snow_process.gravity = RoomExterior.WIND * 1.4 * strength
+
+
+## Adds a render layer bit to every drawn mesh of the arena (so the porch lantern lights the house and yard,
+## not the room's inner walls behind them).
+func add_world_layer_bit(bit: int) -> void:
+	if _model == null:
+		return
+	for node: Node in _model.find_children("*", "MeshInstance3D", true, false):
+		var mesh_instance: MeshInstance3D = node
+		if String(mesh_instance.name) != GROUND_MESH:
+			mesh_instance.layers |= bit
 
 
 func _make_material(mat_name: String) -> ShaderMaterial:
@@ -384,6 +411,11 @@ func _build_collision() -> void:
 	party_walls.collision_layer = PHYSICS_PARTY
 	party_walls.collision_mask = 0
 	add_child(party_walls)
+	aftermath_collision = StaticBody3D.new()
+	aftermath_collision.name = "AftermathCollision"
+	aftermath_collision.collision_layer = ClubhouseRoom.PHYSICS_WORLD
+	aftermath_collision.collision_mask = 0
+	add_child(aftermath_collision)
 	var ground: MeshInstance3D = _model.find_child(GROUND_MESH, true, false) as MeshInstance3D
 	if ground != null:
 		var trimesh: ConcavePolygonShape3D = ground.mesh.create_trimesh_shape()
@@ -401,7 +433,19 @@ func _build_collision() -> void:
 		var node: CollisionShape3D = CollisionShape3D.new()
 		node.shape = shape
 		node.transform = Transform3D(Basis(Vector3.UP, deg_to_rad(float(box["yaw_deg"]))), ClubhouseRoom._vec(box["center"]))
-		(party_walls if String(box["who"]) == "party" else collision).add_child(node)
+		var who: String = String(box["who"])
+		var target: StaticBody3D = party_walls if who == "party" else (aftermath_collision if who == "aftermath" else collision)
+		target.add_child(node)
+	# Ramps (the porch steps): convex shapes given by their corners.
+	for wedge: Array in data.get("wedges", []):
+		var corners: PackedVector3Array = PackedVector3Array()
+		for corner: Array in wedge:
+			corners.append(ClubhouseRoom._vec(corner))
+		var hull: ConvexPolygonShape3D = ConvexPolygonShape3D.new()
+		hull.points = corners
+		var ramp: CollisionShape3D = CollisionShape3D.new()
+		ramp.shape = hull
+		collision.add_child(ramp)
 	var round_things: Array = []
 	round_things.append_array(data.get("cylinders", []))
 	var pines: Variant = data.get("pine_colliders", [])
@@ -536,8 +580,8 @@ func _build_weather() -> void:
 	add_child(_snow)
 	var roof: GPUParticlesCollisionBox3D = GPUParticlesCollisionBox3D.new()
 	roof.name = "HouseSnowCover"
-	roof.size = HOUSE_BOX_SIZE
-	roof.position = HOUSE_BOX_CENTER
+	roof.size = _house_box.size
+	roof.position = _house_box.get_center()
 	add_child(roof)
 
 

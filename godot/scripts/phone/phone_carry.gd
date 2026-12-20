@@ -182,6 +182,7 @@ func _place() -> void:
 ## The phone in front of the body (where the body faces, also on a chair), its screen to the eyes,
 ## no farther than the arm reaches; the view looks at the screen from the eyes.
 func _aim() -> void:
+	holder.reset_body_offset()
 	var eye: Vector3 = holder.eye_position()
 	var ahead: Vector3 = -holder.global_basis.z
 	ahead.y = 0.0

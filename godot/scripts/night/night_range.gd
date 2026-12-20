@@ -9,10 +9,10 @@ extends Node
 ## way to the player. The arena's `lane_east` spawn points (x 18) have no such way: they lie on a bank beside the
 ## walkable part of the lane (faillog 2026-12-11, 2026-12-13).
 ## Bodies kept for the range and how many of them are up at once.
-const BODIES: int = 12
-const UP_AT_ONCE: int = 8
+const BODIES: int = 18
+const UP_AT_ONCE: int = 14
 ## Seconds between two that set off.
-const SEND_GAP: float = 1.4
+const SEND_GAP: float = 0.9
 const RUNNER_SHARE: float = 0.3
 ## Where the player stands, from the middle of the gate (south of it, on the lane), and which way they face.
 const STAND_FROM_GATE: Vector3 = Vector3(0.0, 0.0, 3.6)
@@ -30,6 +30,10 @@ const RING_WAIT_STEPS: int = 180
 const MAP_READY_WITHIN: float = 1.5
 
 var running: bool = false
+## The numbers above, changeable before `start()` (the crowd measurement asks for more).
+var bodies: int = BODIES
+var up_at_once: int = UP_AT_ONCE
+var send_gap: float = SEND_GAP
 ## Bodies sent since the start (the first ring included).
 var sent: int = 0
 
@@ -61,11 +65,11 @@ func start() -> bool:
 		return false
 	running = true
 	sent = 0
-	_yard.prepare_horde(BODIES)
+	_yard.prepare_horde(bodies)
 	# The arena's navigation was baked this very frame, perhaps: until the map has taken the region in, it answers
 	# every question with the origin, and a body put "on the mesh" would land on the clubhouse roof.
 	_ring_due = RING_WAIT_STEPS
-	_send_left = SEND_GAP
+	_send_left = send_gap
 	return true
 
 
@@ -125,9 +129,9 @@ func _process(delta: float) -> void:
 		if lure_now and away.length() > STAND_OFF + 0.1:
 			actor.hear(here + away.normalized() * STAND_OFF)
 	_send_left -= delta
-	if _send_left > 0.0 or standing.size() >= UP_AT_ONCE:
+	if _send_left > 0.0 or standing.size() >= up_at_once:
 		return
-	_send_left = SEND_GAP
+	_send_left = send_gap
 	# From a place the player does not see just now (the yard's rule), so nobody pops in before their eyes.
 	var from: Vector3 = _yard.pick_entry(_player.active_camera(), here)
 	if from == Vector3.INF:

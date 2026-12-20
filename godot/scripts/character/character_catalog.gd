@@ -198,6 +198,12 @@ func region_u_steps() -> int:
 	return int(_data.get("region_u_steps", 16))
 
 
+## Bit for one named skin region (`1 << index`), or 0 when the catalog has no such region.
+func region_bit(region_name: String) -> int:
+	var idx: int = _regions.find(region_name)
+	return (1 << idx) if idx >= 0 else 0
+
+
 ## Material name -> colour for the body, the head and every worn part. Materials that keep the colour
 ## authored in Blender (eyes, socks) are not listed.
 func material_colors(appearance: CharacterAppearance) -> Dictionary[StringName, Color]:

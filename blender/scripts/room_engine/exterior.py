@@ -328,6 +328,96 @@ def _snowman(kit: Kit) -> None:
     _shadow_of(kit, points)
 
 
+def _pack_firewood_rank(rng: random.Random, y_min: float, y_max: float, z_base: float, z_cap_fn,
+                        eps: float = 0.005) -> List[Tuple[float, float, float]]:
+    """Packs horizontal circular firewood cross-sections in (y, z) with zero clipping via 2D gravity saddles."""
+    logs: List[Tuple[float, float, float]] = []
+    # Bottom row across [y_min, y_max], then centred so both sides meet the shed walls evenly.
+    cursor = y_min
+    bottom: List[Tuple[float, float, float]] = []
+    while True:
+        r = rng.uniform(0.068, 0.090)
+        ly = cursor + r
+        if ly + r > y_max - 1e-6:
+            break
+        bottom.append((ly, z_base + r, r))
+        cursor = ly + r + rng.uniform(0.006, 0.018)
+    if bottom:
+        slack = (y_max - (bottom[-1][0] + bottom[-1][2])) * 0.5
+        for ly, lz, r in bottom:
+            logs.append((ly + slack, lz, r))
+
+    def _valid(ly: float, lz: float, r: float) -> bool:
+        if ly - r < y_min - 1e-6 or ly + r > y_max + 1e-6:
+            return False
+        if lz - r < z_base - 1e-6 or lz + r > z_cap_fn(ly) + 1e-6:
+            return False
+        for yk, zk, rk in logs:
+            if math.hypot(ly - yk, lz - zk) < r + rk + eps - 1e-5:
+                return False
+        return True
+
+    # Upper rows: place each log into the lowest valid saddle between two logs or a side wall + log.
+    for _ in range(220):
+        placed = False
+        for r in (rng.uniform(0.064, 0.088), 0.062):
+            best = None
+            candidates: List[Tuple[float, float]] = []
+            n = len(logs)
+            for i in range(n):
+                yi, zi, ri = logs[i]
+                ra = ri + r + eps
+                for j in range(i + 1, n):
+                    yj, zj, rj = logs[j]
+                    if abs(yi - yj) > ri + rj + 2.0 * r + 2.0 * eps + 0.02:
+                        continue
+                    rb = rj + r + eps
+                    d_ij = math.hypot(yj - yi, zj - zi)
+                    if d_ij < 1e-6 or d_ij >= ra + rb - 1e-6 or d_ij <= abs(ra - rb) + 1e-6:
+                        continue
+                    a = (ra * ra - rb * rb + d_ij * d_ij) / (2.0 * d_ij)
+                    h_sq = ra * ra - a * a
+                    if h_sq <= 0.0:
+                        continue
+                    h = math.sqrt(h_sq)
+                    uy, uz = (yj - yi) / d_ij, (zj - zi) / d_ij
+                    my, mz = yi + a * uy, zi + a * uz
+                    for sign in (-1.0, 1.0):
+                        py = my - sign * h * uz
+                        pz = mz + sign * h * uy
+                        if pz > max(zi, zj) - 0.03 and min(yi, yj) + 0.01 < py < max(yi, yj) - 0.01:
+                            candidates.append((py, pz))
+                for wall_y in (y_min + r, y_max - r):
+                    dy = abs(wall_y - yi)
+                    if dy < ra - 1e-6:
+                        lz = zi + math.sqrt(ra * ra - dy * dy)
+                        if lz > zi + 0.02:
+                            candidates.append((wall_y, lz))
+            for ly, lz in candidates:
+                if _valid(ly, lz, r):
+                    if best is None or lz < best[1] - 1e-4:
+                        best = (ly, lz, r)
+            if best is not None:
+                logs.append(best)
+                placed = True
+                break
+        if not placed:
+            break
+    return logs
+
+
+def _add_firewood_log(kit: Kit, lx: float, ly: float, lz: float, radius: float, length: float, segs: int,
+                      spin_rad: float, bark_col: Color, cut_col: Color) -> None:
+    """Adds one horizontal firewood log along X with bark sides and freshly cut ends."""
+    spin = Matrix.Rotation(spin_rad, 4, "Z")
+    xform = place((lx, ly, lz), rot_y_deg=90.0) @ spin
+    kit.add(LIT, mk.cylinder(radius, length, segs), xform, MAT, bark_col, smooth=False)
+    # Thin cut-wood end discs at -X (open front) and +X (back) so grain ends contrast with bark.
+    for end_sign in (-1.0, 1.0):
+        cap_xform = xform @ place((0.0, 0.0, end_sign * (length * 0.5 + 0.002)))
+        kit.add(LIT, mk.cylinder(radius * 0.86, 0.008, segs), cap_xform, MAT, cut_col, smooth=False)
+
+
 def _woodshed(kit: Kit, rng: random.Random) -> None:
     """A small woodshed open towards the clubhouse: board walls, a sloping roof with snow, stacked logs, a chopping block."""
     x, y = L.EXTERIOR["woodshed"]
@@ -348,16 +438,50 @@ def _woodshed(kit: Kit, rng: random.Random) -> None:
     roof_len = math.hypot(w, front_h - back_h) + 0.35
     kit.add(LIT, mk.box(roof_len, d + 0.35, 0.06, 0.01), place((x, y, z + (front_h + back_h) * 0.5 + 0.05), rot_y_deg=slope), MAT, BOARDS_DARK, smooth=False)
     kit.add(LIT, mk.box(roof_len - 0.05, d + 0.30, 0.13, 0.05), place((x, y, z + (front_h + back_h) * 0.5 + 0.14), rot_y_deg=slope), MAT, SNOW, smooth=False)
-    # Logs, ends towards the house, stacked in rows.
-    for row in range(7):
-        for col in range(9):
-            ly = y - d * 0.5 + 0.20 + col * 0.25 + (0.12 if row % 2 else 0.0)
-            if ly > y + d * 0.5 - 0.15:
-                continue
-            lz = z + 0.12 + row * 0.21
-            kit.add(LIT, mk.cylinder(0.105, w - 0.25, 7), place((x + 0.05, ly, lz), rot_y_deg=90.0, rot_x_deg=rng.uniform(0.0, 50.0)), MAT,
-                    (0.62, 0.46, 0.30) if (row + col) % 3 else (0.50, 0.36, 0.24), smooth=False)
-    kit.add(LIT, mk.box(w - 0.3, d - 0.2, 0.08, 0.04), place((x + 0.05, y, z + 0.12 + 7 * 0.21 + 0.02)), MAT, SNOW, smooth=False)
+    # Preserve downstream rng state for _drifts, _cottage, _village and _forest (old 7x9 loop drew 63 times).
+    for _ in range(63):
+        rng.uniform(0.0, 50.0)
+    shed_rng = random.Random(4711)
+    # Two wooden floor skids per rank lift the bottom firewood cleanly off the snow.
+    x_back, x_front = x + 0.48, x - 0.15
+    skid_h = 0.055
+    for sx in (x_back - 0.16, x_back + 0.16, x_front - 0.16, x_front + 0.16):
+        kit.add(LIT, mk.box(0.07, d - 0.14, skid_h, 0.004), place((sx, y, z + skid_h * 0.5)), MAT, BOARDS_DARK, smooth=False)
+    y_min = y - d * 0.5 + 0.045
+    y_max = y + d * 0.5 - 0.045
+    z_base = z + skid_h
+    back_rank = _pack_firewood_rank(shed_rng, y_min, y_max, z_base, lambda _ly: z + 1.46)
+    front_rank = _pack_firewood_rank(shed_rng, y_min, y_max, z_base,
+                                     lambda ly: z + 0.96 + 0.44 * _smooth(0.15, 0.85, (ly - y_min) / (y_max - y_min)))
+    bark_cols = ((0.30, 0.21, 0.14), (0.24, 0.17, 0.11), (0.36, 0.25, 0.16))
+    cut_cols = ((0.68, 0.52, 0.34), (0.60, 0.45, 0.28), (0.74, 0.58, 0.39))
+    rank_x_bounds: List[Tuple[float, float]] = []
+    for rank_cx, logs, x_jit in ((x_back, back_rank, (-0.02, 0.02)), (x_front, front_rank, (-0.03, 0.025))):
+        for i, a in enumerate(logs):
+            for b in logs[i + 1:]:
+                if math.hypot(a[0] - b[0], a[1] - b[1]) < a[2] + b[2] + 0.002:
+                    raise ValueError("woodshed: clipping logs in rank")
+        min_x, max_x = 999.0, -999.0
+        for ly, lz, r in logs:
+            if not (y - d * 0.5 + 0.03 <= ly - r and ly + r <= y + d * 0.5 - 0.03):
+                raise ValueError("woodshed: log exceeds side walls")
+            if not (z + 0.05 <= lz - r and lz + r <= z + back_h - 0.10):
+                raise ValueError("woodshed: log exceeds vertical shed bounds")
+            length = shed_rng.uniform(0.50, 0.56)
+            lx = rank_cx + shed_rng.uniform(x_jit[0], x_jit[1])
+            min_x = min(min_x, lx - length * 0.5 - 0.006)
+            max_x = max(max_x, lx + length * 0.5 + 0.006)
+            if not (x - w * 0.5 + 0.05 <= min_x and max_x <= x + w * 0.5 - 0.03):
+                raise ValueError("woodshed: log protrudes outside shed X bounds")
+            segs = 7 if shed_rng.random() < 0.5 else 8
+            spin_rad = shed_rng.uniform(0.0, math.tau)
+            _add_firewood_log(kit, lx, ly, lz, r, length, segs, spin_rad,
+                              shed_rng.choice(bark_cols), shed_rng.choice(cut_cols))
+        rank_x_bounds.append((min_x, max_x))
+    if rank_x_bounds[1][1] >= rank_x_bounds[0][0] - 0.005:
+        raise ValueError("woodshed: front rank clips back rank")
+    if len(back_rank) + len(front_rank) < 70:
+        raise ValueError("woodshed: expected >= 70 logs, got %d" % (len(back_rank) + len(front_rank)))
     # Chopping block with an axe, in front of the shed.
     bx, by = x - w * 0.5 - 0.9, y - 0.4
     bz = ground_height(bx, by)
@@ -702,6 +826,101 @@ def _drifts(kit: Kit, rng: random.Random) -> None:
         kit.add(LIT, bm, place((x, y, ground_height(x, y) - 0.05), rot_z_deg=rng.uniform(0.0, 180.0)), MAT, SNOW, smooth=False)
 
 
+def _outhouse(kit: Kit) -> None:
+    """The outhouse in the yard's north-east corner: board walls, a roof that falls to the back under snow, a board
+    door with a Z brace and a little window cut in it, towards the house. Built last, with no random numbers."""
+    x, y = L.EXTERIOR["outhouse"]
+    w, d, front_h = L.EXTERIOR["outhouse_size"]          # along x (front to back), along y, the height of the front
+    back_h = front_h - 0.25
+    z = ground_height(x, y) - 0.03
+    for side in (-1.0, 1.0):
+        for i in range(6):
+            t = (i + 0.5) / 6.0
+            h = front_h + (back_h - front_h) * t
+            kit.add(LIT, mk.box(w / 6.0 - 0.008, 0.03, h, 0.004), place((x - w * 0.5 + w * t, y + side * d * 0.5, z + h * 0.5)), MAT,
+                    BOARDS if i % 2 else BOARDS_DARK, smooth=False)
+    for i in range(7):
+        t = (i + 0.5) / 7.0
+        kit.add(LIT, mk.box(0.03, d / 7.0 - 0.008, back_h, 0.004), place((x + w * 0.5, y - d * 0.5 + d * t, z + back_h * 0.5)), MAT,
+                BOARDS if i % 3 else BOARDS_DARK, smooth=False)
+    # The front: two boards at each side of the door, a board over it, the door itself a little proud.
+    door_w, door_h = 0.72, 1.86
+    face = x - w * 0.5
+    rest = (d - door_w) * 0.5
+    for side in (-1.0, 1.0):
+        for i in range(2):
+            yy = y + side * (door_w * 0.5 + rest * (i + 0.5) / 2.0)
+            kit.add(LIT, mk.box(0.03, rest / 2.0 - 0.006, front_h, 0.004), place((face, yy, z + front_h * 0.5)), MAT,
+                    BOARDS_DARK if i else BOARDS, smooth=False)
+    kit.add(LIT, mk.box(0.03, door_w + 0.01, front_h - door_h - 0.03, 0.004), place((face, y, z + (front_h + door_h + 0.03) * 0.5)), MAT, BOARDS_DARK,
+            smooth=False)
+    door: Color = (0.40, 0.29, 0.20)
+    for i in range(5):
+        yy = y - door_w * 0.5 + door_w * (i + 0.5) / 5.0
+        kit.add(LIT, mk.box(0.03, door_w / 5.0 - 0.006, door_h - 0.03, 0.004), place((face - 0.02, yy, z + 0.04 + (door_h - 0.03) * 0.5)), MAT,
+                door if i % 2 else (door[0] * 0.88, door[1] * 0.88, door[2] * 0.88), smooth=False)
+    brace: Color = (0.27, 0.19, 0.13)
+    for bz in (0.36, door_h - 0.30):
+        kit.add(LIT, mk.box(0.025, door_w - 0.04, 0.09, 0.004), place((face - 0.045, y, z + bz)), MAT, brace, smooth=False)
+    rise = door_h - 0.66
+    kit.add(LIT, mk.box(0.025, math.hypot(door_w - 0.10, rise), 0.08, 0.004),
+            place((face - 0.045, y, z + 0.36 + rise * 0.5), rot_x_deg=math.degrees(math.atan2(rise, door_w - 0.10))), MAT, brace, smooth=False)
+    # The heart cut in the door: two discs and a square on its corner, dark.
+    hole: Color = (0.03, 0.03, 0.04)
+    # The dark inside, just under the boards (its top slopes with the roof): the gaps between them show it, not the snow.
+    half = w * 0.5 - 0.022
+    kit.add(LIT, mk.prism([(half, -0.02), (-half, -0.02), (-half, back_h - 0.01), (half, front_h - 0.01)], d - 0.044),
+            place((x, y, z), rot_z_deg=90.0), MAT, hole, smooth=False)
+    heart_z = z + door_h - 0.36
+    for side in (-1.0, 1.0):
+        kit.add(LIT, mk.cylinder(0.036, 0.012, 12), place((face - 0.040, y + side * 0.034, heart_z + 0.028), rot_y_deg=90.0), MAT, hole, smooth=False)
+    kit.add(LIT, mk.box(0.012, 0.092, 0.092, 0.0), place((face - 0.040, y, heart_z - 0.012), rot_x_deg=45.0), MAT, hole, smooth=False)
+    kit.add(LIT, mk.box(0.05, 0.03, 0.11, 0.006), place((face - 0.06, y + door_w * 0.5 - 0.08, z + 1.02)), MAT, (0.07, 0.07, 0.08), smooth=False)
+    # A board to step on in front of the door, snow blown against the walls.
+    kit.add(LIT, mk.box(0.34, door_w + 0.16, 0.05, 0.008), place((face - 0.22, y, z + 0.045)), MAT, BOARDS, smooth=False)
+    kit.add(LIT, mk.box(0.24, door_w + 0.10, 0.03, 0.012), place((face - 0.27, y + 0.10, z + 0.08), rot_z_deg=4.0), MAT, SNOW, smooth=False)
+    slope = math.degrees(math.atan2(front_h - back_h, w))
+    roof_len = math.hypot(w, front_h - back_h) + 0.36
+    kit.add(LIT, mk.box(roof_len, d + 0.30, 0.06, 0.01), place((x - 0.03, y, z + (front_h + back_h) * 0.5 + 0.05), rot_y_deg=slope), MAT, BOARDS_DARK,
+            smooth=False)
+    kit.add(LIT, mk.box(roof_len - 0.05, d + 0.26, 0.12, 0.05), place((x - 0.03, y, z + (front_h + back_h) * 0.5 + 0.135), rot_y_deg=slope), MAT, SNOW,
+            smooth=False)
+    for dx, dy, sx, sy in ((w * 0.5 + 0.10, 0.1, 0.5, 0.9), (0.0, d * 0.5 + 0.12, 0.9, 0.45), (0.1, -d * 0.5 - 0.12, 0.8, 0.4)):
+        bm = _icosphere(1.0, 1)
+        bmesh.ops.scale(bm, vec=Vector((sx, sy, 0.20)), verts=bm.verts)
+        kit.add(LIT, bm, place((x + dx, y + dy, z - 0.02)), MAT, SNOW, smooth=False)
+    _shadow_of(kit, _box_points(x, y, z, w, d, front_h))
+
+
+# The trodden paths of the yard besides the one from the porch to the gate: round the house's east side to the
+# woodshed, and on to the outhouse.
+YARD_PATHS: List[List[Tuple[float, float]]] = [
+    [(-1.7, -6.5), (-0.5, -6.15), (1.6, -6.05), (3.6, -5.9), (4.9, -5.2), (5.3, -3.2), (5.15, 0.4), (5.3, 3.4), (5.85, 5.2), (6.15, 5.5)],
+    [(5.85, 5.2), (5.72, 7.0), (5.85, 8.4), (6.05, 8.8)],
+]
+
+
+def _yard_paths(kit: Kit) -> None:
+    """The paths of `YARD_PATHS` with footprints along them. Built last, with random numbers of their own."""
+    rng = random.Random(6113)
+    for path in YARD_PATHS:
+        _strip(kit, LIT, path, 0.62, 0.0065, (SNOW[0] * 0.92, SNOW[1] * 0.92, SNOW[2] * 0.94))
+        step = 0
+        for a, b in zip(path[:-1], path[1:]):
+            length = math.hypot(b[0] - a[0], b[1] - a[1])
+            turn = math.atan2(b[1] - a[1], b[0] - a[0])
+            nx, ny = -(b[1] - a[1]) / length, (b[0] - a[0]) / length
+            along = 0.3
+            while along < length:
+                side = 1.0 if step % 2 else -1.0
+                fx = a[0] + (b[0] - a[0]) * along / length + nx * side * 0.11
+                fy = a[1] + (b[1] - a[1]) * along / length + ny * side * 0.11
+                _flat(kit, LIT, _ellipse(fx, fy, 0.13, 0.055, turn + rng.uniform(-0.15, 0.15), 8), 0.0105,
+                      (SNOW[0] * 0.70, SNOW[1] * 0.72, SNOW[2] * 0.80))
+                along += 0.62
+                step += 1
+
+
 def build_exterior(kit: Kit) -> Dict[str, Any]:
     """Build the world outside. Returns what the game needs for it (chimney tops for smoke, in Godot terms)."""
     rng = random.Random(1409)
@@ -718,6 +937,8 @@ def build_exterior(kit: Kit) -> Dict[str, Any]:
     cottage = _cottage(kit, rng)
     chimneys = _village(kit, rng)
     _forest(kit, rng)
+    _outhouse(kit)
+    _yard_paths(kit)
     return {"chimneys": [L.to_godot(cottage["chimney"])] + [L.to_godot(c) for c in chimneys[:4]]}
 
 

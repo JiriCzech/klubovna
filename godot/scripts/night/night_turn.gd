@@ -12,7 +12,7 @@ extends RefCounted
 ##        -> BREAK   (the front window holds; a short quiet)
 ##        -> BOARD_EAST (the east window breaks in, arms reach through; "Zabedni i to druhé")
 ##        -> SEALED  (both windows hold; a breath)
-##        -> CRATE   ("Vypáčit dědovu bednu")
+##        -> CRATE   ("Otevři dědovu bednu": the lock knocked off with the crowbar, the lid pulled up)
 ##        -> GUNS    (the lid is up; "Vezmi si pistoli")
 ##        -> ARMED   (the pistol is in the hand; a short quiet)
 ##        -> POLICE  (the patrol car comes, the shooting, the silence)
@@ -31,6 +31,8 @@ signal hint(text: String)
 signal figures_sent
 ## The east window breaks in.
 signal window_broke
+## Something hits the east window's glass from outside before it breaks (`count`: 1, 2).
+signal window_blow(count: int)
 
 const MESSAGE_TEXT: String = "Jste v pořádku? Nejezděte domů. Lidi venku se napadají. Zamkněte se."
 ## The light dies this long after the message is read, or this long after it came when nobody reads it.
@@ -45,7 +47,10 @@ const UNSEEN_FIGURES_AT: float = 28.0
 const GASP_AT: float = 1.6
 const WALK_MOST_SEC: float = 22.0
 ## The quiet between the front window's last nail and the east window breaking in.
-const BREAK_AFTER_SEC: float = 2.6
+const BREAK_AFTER_SEC: float = 4.8
+## In that quiet something hits the east window's glass twice (the pane cracks), and a friend hears the first blow.
+const BLOW_AT: PackedFloat32Array = [1.4, 3.1]
+const LINE_BLOW: String = "Ticho. Slyšíte to?"
 ## The breath after the last board, the quiet with the pistol in the hand before the siren, and when a friend
 ## hears it.
 const SEALED_QUIET_SEC: float = 4.0
@@ -62,10 +67,10 @@ const OBJECTIVE_DOOR: String = "Zamkni dveře"
 const OBJECTIVE_BOARD: String = "Zabedni okno"
 const OBJECTIVE_BOARD_EAST: String = "Zabedni i to druhé"
 const LINE_BOARD: String = "Zabedni to!"
-const OBJECTIVE_CRATE: String = "Vypáčit dědovu bednu"
+const OBJECTIVE_CRATE: String = "Otevři dědovu bednu"
 const OBJECTIVE_GUN: String = "Vezmi si pistoli"
 const OBJECTIVE_OUT: String = "Odemkni a jdi ven"
-const LINE_CRATE: String = "Dědova bedna! Vypáč ji."
+const LINE_CRATE: String = "Dědova bedna! Uraz ten zámek."
 const LINE_GUNS: String = "Děda měl pistole?!"
 const LINE_SIREN: String = "Slyšíte? Policajti!"
 const HINT_GUN: String = "[LTM] Střílet    [R] Nabít"
@@ -75,6 +80,7 @@ var stage: Stage = Stage.IDLE
 var time: float = 0.0
 ## The figures are on their way (or there).
 var figures_out: bool = false
+var _blows: int = 0                  # blows on the east window's glass in the BREAK stage
 
 var _read_for: float = -1.0          # seconds since the message was read (-1 = not yet)
 var _said: Dictionary[String, bool] = {}
@@ -201,6 +207,10 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 			if at_door or _walk_time >= WALK_MOST_SEC:
 				_set_stage(Stage.BANGING)
 		Stage.BREAK:
+			if _blows < BLOW_AT.size() and time >= BLOW_AT[_blows]:
+				_blows += 1
+				window_blow.emit(_blows)
+			_say_once("blow", BLOW_AT[0] + 0.6, 0, LINE_BLOW)
 			if time >= BREAK_AFTER_SEC:
 				_set_stage(Stage.BOARD_EAST)
 				window_broke.emit()
@@ -235,5 +245,6 @@ func _say_once(key: String, at: float, friend: int, text: String) -> bool:
 func _set_stage(new_stage: Stage) -> void:
 	stage = new_stage
 	time = 0.0
+	_blows = 0
 	_said.clear()
 	stage_changed.emit(stage)

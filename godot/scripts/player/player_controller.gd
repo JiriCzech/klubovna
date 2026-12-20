@@ -20,16 +20,27 @@ const JUMP_SPEED: float = 2.8
 const REACH: float = 2.3
 const BODY_RADIUS: float = 0.26
 const BODY_HEIGHT: float = 1.60
-## The first-person camera sits this far in front of the head centre, clear of the chest and hood.
+## The first-person camera sits this far in front of the head centre at level gaze, clear of the chest and hood.
 const EYE_FORWARD: float = 0.11
-## The view pitches about the neck, this far below the eyes: looking down leans the eyes forward,
-## past the chest, as a real head does.
+## Forward lean of the first-person camera when looking steeply down (inside `BODY_RADIUS - near`, so wall-flush stays clear).
+const EYE_FORWARD_DOWN: float = 0.18
+## Subtle downward nod of the camera when looking all the way down (replaces pitching about the neck below the eyes).
+const EYE_NOD_DOWN: float = 0.02
+## Where the head node sits below the eyes (`_hold_point`, `_arm`, and `Torch` stay on `_head`).
 const NECK_DROP: float = 0.10
 ## Where a carried thing is held, from the head: right, down, ahead.
 const HOLD_POINT: Vector3 = Vector3(0.22, NECK_DROP - 0.24, -0.72)
 ## Nearest the hands come to the eyes when furniture is in the way (see `set_hold_clearance`).
 const HOLD_NEAREST: float = 0.25
 const PITCH_LIMIT: float = 1.45
+## Downward pitch limits in first person: deep enough for floor/shards while keeping torso behind the frustum.
+const DOWN_PITCH_LIMIT: float = 1.32
+const SEATED_DOWN_PITCH_LIMIT: float = 0.78
+const SEATED_FORWARD_MAX: float = 0.27
+## Clearance behind the bottom camera frustum plane and caps for sliding the body back when looking steeply down.
+const BODY_CLEARANCE: float = 0.025
+const BODY_BACK_MAX: float = 0.30
+const BODY_BACK_HOLD_MAX: float = 0.22
 const SEATED_LOOK_LIMIT: float = 2.0
 ## The sitting clip keeps the hips this high and this far in front of the seat centre.
 const SEATED_HIPS_HEIGHT: float = 0.444
@@ -104,11 +115,10 @@ func _ready() -> void:
 	add_child(_head)
 	_camera_first = Camera3D.new()
 	_camera_first.name = "FirstPerson"
-	_camera_first.position = Vector3(0.0, NECK_DROP, -EYE_FORWARD)
 	_camera_first.near = 0.04
-	_camera_first.far = 40.0
+	_camera_first.far = 180.0
 	_camera_first.fov = 78.0
-	_head.add_child(_camera_first)
+	add_child(_camera_first)
 	_hold_point = Node3D.new()
 	_hold_point.name = "Hands"
 	_hold_point.position = HOLD_POINT
@@ -124,7 +134,7 @@ func _ready() -> void:
 	_camera_third = Camera3D.new()
 	_camera_third.name = "ThirdPerson"
 	_camera_third.near = 0.05
-	_camera_third.far = 40.0
+	_camera_third.far = 180.0
 	_camera_third.fov = 70.0
 	_arm.add_child(_camera_third)
 	_camera_focus = Camera3D.new()
@@ -136,15 +146,18 @@ func _ready() -> void:
 	_aim_exclude = [get_rid()]
 	if has_view:
 		set_first_person(true)
+	_update_view_pose()
 
 
 func _physics_process(delta: float) -> void:
 	if mode == Mode.SEATED:
 		velocity = Vector3.ZERO
 		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
+		_update_view_pose()
 		return
 	rotation = Vector3(0.0, _yaw, 0.0)
 	_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_update_view_pose()
 	_place_hands()
 	var wish: Vector3 = (global_basis.x * _move.x - global_basis.z * _move.y)
 	wish.y = 0.0
@@ -209,11 +222,14 @@ func jump() -> bool:
 
 ## Turn the view by these angles (radians): positive yaw turns left, positive pitch looks up.
 func add_look(yaw: float, pitch: float) -> void:
-	_pitch = clampf(_pitch + pitch, -PITCH_LIMIT, PITCH_LIMIT)
+	_pitch = clampf(_pitch + pitch, -_down_pitch_limit(), PITCH_LIMIT)
 	if mode == Mode.SEATED:
 		_seat_look = clampf(_seat_look + yaw, -SEATED_LOOK_LIMIT, SEATED_LOOK_LIMIT)
+		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
 	else:
 		_yaw = wrapf(_yaw + yaw, -PI, PI)
+		_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_update_view_pose()
 
 
 ## Turn the view straight at a point in the world.
@@ -226,7 +242,7 @@ func look_at_point(point: Vector3) -> void:
 func _aim_head_at(point: Vector3) -> void:
 	var to_point: Vector3 = point - eye_position()
 	var yaw: float = atan2(-to_point.x, -to_point.z)
-	_pitch = clampf(atan2(to_point.y, Vector2(to_point.x, to_point.z).length()), -PITCH_LIMIT, PITCH_LIMIT)
+	_pitch = clampf(atan2(to_point.y, Vector2(to_point.x, to_point.z).length()), -_down_pitch_limit(), PITCH_LIMIT)
 	if mode == Mode.SEATED:
 		_seat_look = clampf(wrapf(yaw - rotation.y, -PI, PI), -SEATED_LOOK_LIMIT, SEATED_LOOK_LIMIT)
 		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
@@ -234,6 +250,7 @@ func _aim_head_at(point: Vector3) -> void:
 		_yaw = yaw
 		rotation = Vector3(0.0, _yaw, 0.0)
 		_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_update_view_pose()
 
 
 ## Put the participant on a floor point, looking along `facing` (for spawning and tests).
@@ -244,6 +261,7 @@ func place_at(floor_point: Vector3, facing: Vector3) -> void:
 	_pitch = 0.0
 	rotation = Vector3(0.0, _yaw, 0.0)
 	_head.rotation = Vector3.ZERO
+	_update_view_pose()
 
 
 func is_first_person() -> bool:
@@ -254,9 +272,18 @@ func set_first_person(enabled: bool) -> void:
 	_first_person = enabled
 	if _focused:
 		return
+	if not focus_blending():
+		rig.set_body_hidden(false)
 	(_camera_first if enabled else _camera_third).make_current()
 	rig.set_head_hidden(enabled)
+	_update_view_pose()
 	view_changed.emit(enabled)
+
+
+## Places the character model back on the body's origin (before a focus view measures the shoulder).
+func reset_body_offset() -> void:
+	if rig != null:
+		rig.position.z = 0.0
 
 
 func active_camera() -> Camera3D:
@@ -274,16 +301,19 @@ func is_focused() -> bool:
 	return _focused
 
 
-## Focus mode: the view blends to a fixed place (the table, later the phone) and stays there.
-## The body does not move; the world keeps running.
-func enter_focus(view: Transform3D, fov: float = 64.0, seconds: float = 0.45) -> void:
+## Focus mode: the view blends to a fixed place (the table, a station, the phone) and stays there.
+## The body does not move; the world keeps running. Pass `hide_body = true` when the station view
+## can step behind where the player stands (gramophone, stove, arcade, PC).
+func enter_focus(view: Transform3D, fov: float = 64.0, seconds: float = 0.45, hide_body: bool = false) -> void:
 	if _focused:
 		return
 	var from: Camera3D = _camera_first if _first_person else _camera_third
 	_focused = true
+	_update_view_pose()
 	_camera_focus.global_transform = from.global_transform
 	_camera_focus.fov = from.fov
 	_camera_focus.make_current()
+	rig.set_body_hidden(hide_body)
 	rig.set_head_hidden(true)
 	_blend_focus(view, fov, seconds, Callable())
 
@@ -305,8 +335,11 @@ func leave_focus(seconds: float = 0.35) -> void:
 	if not _focused:
 		return
 	_focused = false
+	_update_view_pose()
 	var back: Camera3D = _camera_first if _first_person else _camera_third
-	_blend_focus(back.global_transform, back.fov, seconds, func() -> void: set_first_person(_first_person))
+	_blend_focus(back.global_transform, back.fov, seconds, func() -> void:
+		rig.set_body_hidden(false)
+		set_first_person(_first_person))
 
 
 func _blend_focus(view: Transform3D, fov: float, seconds: float, then: Callable) -> void:
@@ -393,6 +426,7 @@ func sit(seat: Transform3D, table_height: float) -> void:
 	rig.set_animation_speed(1.0)
 	rig.play_anim(CharacterRig.ANIM_SIT_TABLE, 0.2)
 	rig.set_hand_rest_height(table_height)
+	_update_view_pose()
 
 
 ## Get up and step back to where the participant stood before sitting down.
@@ -407,3 +441,47 @@ func stand() -> void:
 	_head.rotation = Vector3.ZERO
 	collision_layer = ClubhouseRoom.PHYSICS_PLAYER
 	collision_mask = world_mask
+	_update_view_pose()
+
+
+func _down_pitch_limit() -> float:
+	return SEATED_DOWN_PITCH_LIMIT if mode == Mode.SEATED else DOWN_PITCH_LIMIT
+
+
+func _is_holding_in_rig() -> bool:
+	return rig != null and rig.has_active_item_or_phone_hold()
+
+
+func _update_view_pose() -> void:
+	if _camera_first == null or rig == null:
+		return
+	var model_scale: float = rig.age_scale()
+	var stoop: float = rig.stoop_forward()
+	var torso_front: float = rig.torso_front_depth()
+	if mode == Mode.SEATED:
+		var base_y: float = _eye_height - (_hips_height - SEATED_HIPS_HEIGHT)
+		var down_t: float = clampf(-_pitch / SEATED_DOWN_PITCH_LIMIT, 0.0, 1.0)
+		var base_fwd: float = clampf(EYE_FORWARD + stoop * 0.65, EYE_FORWARD, 0.19)
+		var down_fwd: float = clampf(maxf(EYE_FORWARD_DOWN, torso_front + 0.015), EYE_FORWARD_DOWN, SEATED_FORWARD_MAX)
+		var fwd: float = lerpf(base_fwd, down_fwd, smoothstep(0.0, 1.0, down_t))
+		var eye_y: float = base_y - EYE_NOD_DOWN * down_t
+		_camera_first.position = Vector3(0.0, eye_y, 0.0) + Basis(Vector3.UP, _seat_look) * Vector3(0.0, 0.0, -fwd)
+		_camera_first.rotation = Vector3(_pitch, _seat_look, 0.0)
+		rig.position.z = 0.0
+		return
+
+	var roam_t: float = clampf(-_pitch / DOWN_PITCH_LIMIT, 0.0, 1.0)
+	var eye_fwd: float = lerpf(EYE_FORWARD, EYE_FORWARD_DOWN, smoothstep(0.0, 1.0, roam_t))
+	var roam_y: float = _eye_height - EYE_NOD_DOWN * roam_t
+	_camera_first.position = Vector3(0.0, roam_y, -eye_fwd)
+	_camera_first.rotation = Vector3(_pitch, 0.0, 0.0)
+	if has_view and _first_person and not _focused and _pitch < 0.0:
+		var half_fov: float = deg_to_rad(_camera_first.fov * 0.5)
+		var slope: float = tan(-_pitch + half_fov - PI * 0.5)
+		var dy_collar: float = 0.18 * model_scale
+		var dy_torso: float = 0.54 * model_scale
+		var need: float = maxf(torso_front - eye_fwd + dy_collar * slope, torso_front - eye_fwd + dy_torso * slope) + BODY_CLEARANCE
+		var cap: float = BODY_BACK_HOLD_MAX if _is_holding_in_rig() else BODY_BACK_MAX
+		rig.position.z = clampf(need, 0.0, cap)
+	else:
+		rig.position.z = 0.0
