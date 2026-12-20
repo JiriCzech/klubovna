@@ -56,20 +56,33 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 @export_range(0.1, 2.0) var fall_head_seconds: float = 0.28
 
 @export_group("Zombies")
-@export_range(0.2, 3.0) var shamble_speed_min: float = 0.55
-@export_range(0.2, 3.0) var shamble_speed_max: float = 1.05
+@export_range(0.2, 3.0) var shamble_speed_min: float = 1.0
+@export_range(0.2, 3.0) var shamble_speed_max: float = 1.6
+## Speed range of the tough zombie kind (m/s).
+@export_range(0.2, 3.0) var tough_speed_min: float = 0.85
+@export_range(0.2, 3.0) var tough_speed_max: float = 1.15
 ## Share of the zombies of the last phases that run.
 @export_range(0.0, 1.0) var runner_share: float = 0.25
-@export_range(1.0, 5.0) var runner_speed: float = 2.6
+## Runners move faster than the player's run (`PlayerController.RUN_SPEED = 3.6`).
+@export_range(1.0, 6.0) var runner_speed: float = 4.2
 ## How far a zombie notices a living person (m); a shot is heard this far.
 @export_range(2.0, 60.0) var notice_distance: float = 14.0
 @export_range(5.0, 120.0) var shot_heard_distance: float = 45.0
-## The lunge: from this distance, this fast, this long.
-@export_range(0.5, 4.0) var lunge_distance: float = 1.7
-@export_range(1.0, 8.0) var lunge_speed: float = 3.2
+## Telegraph before a lunge starts (s), then the lunge itself.
+@export_range(0.0, 1.5) var lunge_warning_seconds: float = 0.35
+@export_range(0.5, 5.0) var lunge_distance: float = 2.4
+@export_range(1.0, 8.0) var lunge_speed: float = 5.4
 @export_range(0.1, 1.5) var lunge_seconds: float = 0.45
 ## A lunge ends in a grab when the victim is this near.
 @export_range(0.3, 2.0) var grab_reach: float = 0.95
+## Behind-player audio warning when a zombie closes in out of view.
+@export_range(1.0, 10.0) var behind_alert_distance: float = 4.0
+@export_range(0.3, 6.0) var behind_alert_cooldown: float = 1.6
+@export_range(-24.0, 12.0) var behind_snarl_db: float = 2.5
+@export_range(-24.0, 12.0) var behind_step_db: float = -1.0
+## Kill-streak timeout (s) and directional audio lead before a wave spawns (s).
+@export_range(1.0, 12.0) var streak_window_seconds: float = 4.5
+@export_range(0.0, 4.0) var wave_cue_lead_seconds: float = 1.2
 @export_range(1, 60) var max_zombies: int = 18
 ## Corpses left lying before the oldest one out of sight is taken away.
 @export_range(0, 40) var max_corpses: int = 20
@@ -139,6 +152,13 @@ const DEFAULT_PATH: String = "res://resources/finale_config.tres"
 ## Hit-stop freeze on head kills (real seconds) and slowed simulation time scale.
 @export_range(0.0, 0.2) var hit_stop_head_seconds: float = 0.05
 @export_range(0.0, 1.0) var hit_stop_time_scale: float = 0.05
+## Grab and rescue camera trauma + slow-mo pulses routed through `App.hit_stop()`.
+@export_range(0.0, 1.0) var trauma_grab: float = 0.55
+@export_range(0.0, 1.0) var trauma_bite: float = 0.85
+@export_range(0.0, 0.4) var hit_stop_grab_seconds: float = 0.08
+@export_range(0.0, 1.0) var hit_stop_grab_scale: float = 0.35
+@export_range(0.0, 0.4) var hit_stop_rescue_seconds: float = 0.06
+@export_range(0.0, 1.0) var hit_stop_rescue_scale: float = 0.20
 ## Low shot layer and kill confirmation loudness (dB).
 @export_range(-24.0, 12.0) var shot_body_db: float = -2.0
 @export_range(-24.0, 12.0) var kill_thump_db: float = -1.5
@@ -239,4 +259,69 @@ func band_problems() -> PackedStringArray:
 			var leg: Dictionary = ttk_for(weapon_id, target_id, &"leg")
 			if float(leg["seconds"]) > ttk_limb_max_s + 0.001:
 				problems.append("%s/%s/leg: %.2f s (%d rounds) above %.2f" % [weapon_id, target_id, float(leg["seconds"]), int(leg["rounds"]), ttk_limb_max_s])
+	return problems
+
+
+## Authored sawtooth wave beats for the arcade range (first wave is one slow shambler; tough enters from beat 3).
+func wave_beats() -> Array[Dictionary]:
+	return [
+		{"count": 1, "max_up": 1, "spawn_gap": 0.0, "runner_share": 0.0, "tough_share": 0.0, "rest_after": 3.0, "intensity": 1},
+		{"count": 5, "max_up": 4, "spawn_gap": 1.4, "runner_share": 0.0, "tough_share": 0.0, "rest_after": 3.5, "intensity": 3},
+		{"count": 8, "max_up": 6, "spawn_gap": 1.0, "runner_share": 0.25, "tough_share": 0.0, "rest_after": 4.5, "intensity": 5},
+		{"count": 6, "max_up": 5, "spawn_gap": 1.2, "runner_share": 0.15, "tough_share": 0.20, "rest_after": 4.0, "intensity": 4},
+		{"count": 12, "max_up": 10, "spawn_gap": 0.85, "runner_share": 0.35, "tough_share": 0.20, "rest_after": 5.0, "intensity": 7},
+		{"count": 9, "max_up": 8, "spawn_gap": 0.9, "runner_share": 0.45, "tough_share": 0.15, "rest_after": 4.5, "intensity": 6},
+		{"count": 16, "max_up": 14, "spawn_gap": 0.7, "runner_share": 0.40, "tough_share": 0.25, "rest_after": 5.0, "intensity": 9},
+	]
+
+
+## Wave beat definition for any 0-based wave index (endless sawtooth scaling past the authored beats).
+func wave_beat(index: int) -> Dictionary:
+	var beats: Array[Dictionary] = wave_beats()
+	if index < beats.size():
+		return beats[maxi(index, 0)].duplicate()
+	var extra: int = index - beats.size()
+	var valley: bool = extra % 2 == 1
+	var count: int = mini(18 + extra * 2 - (4 if valley else 0), 34)
+	return {
+		"count": count,
+		"max_up": mini(15 + extra - (3 if valley else 0), 26),
+		"spawn_gap": maxf(0.45, 0.68 - float(extra) * 0.03 + (0.14 if valley else 0.0)),
+		"runner_share": minf(0.50, 0.38 + float(extra) * 0.02 + (0.06 if valley else 0.0)),
+		"tough_share": minf(0.30, 0.22 + float(extra) * 0.015),
+		"rest_after": 4.5 if valley else 5.0,
+		"intensity": (9 + extra) if not valley else (8 + extra),
+	}
+
+
+## Checks authored wave pacing: solo opener, delayed toughs, reload rests before peaks, and sawtooth relief.
+func wave_pacing_problems(beats_override: Array[Dictionary] = []) -> PackedStringArray:
+	var beats: Array[Dictionary] = beats_override if not beats_override.is_empty() else wave_beats()
+	var problems: PackedStringArray = PackedStringArray()
+	if beats.size() < 3:
+		problems.append("need at least 3 wave beats (got %d)" % beats.size())
+		return problems
+	var first: Dictionary = beats[0]
+	if int(first["count"]) != 1 or float(first["runner_share"]) > 0.001 or float(first["tough_share"]) > 0.001:
+		problems.append("beat 0 must be 1 slow shambler (count=%d, runners=%.2f, tough=%.2f)" % [
+				int(first["count"]), float(first["runner_share"]), float(first["tough_share"])])
+	var sawtooth_dips: int = 0
+	for i: int in range(beats.size()):
+		var b: Dictionary = beats[i]
+		if i < 2 and float(b["tough_share"]) > 0.001:
+			problems.append("beat %d introduces tough too early (%.2f)" % [i, float(b["tough_share"])])
+		if int(b["count"]) < 1 or int(b["max_up"]) > 30:
+			problems.append("beat %d count/cap out of bounds (count=%d, max_up=%d)" % [i, int(b["count"]), int(b["max_up"])])
+		if i > 0:
+			var prev: Dictionary = beats[i - 1]
+			if int(b["intensity"]) < int(prev["intensity"]):
+				sawtooth_dips += 1
+			elif int(b["intensity"]) > int(prev["intensity"]) and float(prev["rest_after"]) < reload_seconds + 1.0 - 0.001:
+				problems.append("beat %d rest %.2f s before peak %d is below reload+1s (%.2f s)" % [
+						i - 1, float(prev["rest_after"]), i, reload_seconds + 1.0])
+	if sawtooth_dips < 1:
+		problems.append("wave beats have no sawtooth relief dip")
+	if int(beats[beats.size() - 1]["intensity"]) <= int(first["intensity"]):
+		problems.append("overall wave intensity does not escalate (%d -> %d)" % [
+				int(first["intensity"]), int(beats[beats.size() - 1]["intensity"])])
 	return problems

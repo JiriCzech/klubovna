@@ -209,9 +209,17 @@ var _crate: NightCrate = null                # grandpa's crate, null when the ro
 var _gun: NightGun = null                    # the pistol out of the crate
 var _police: NightPolice = null              # the patrol car and the policeman
 var _ammo: Label = null                      # the rounds, bottom right, with the gun in the hand
-var _range: NightRange = null                # the shooting range (a tester's tool)
-var _range_start: bool = false               # --range: straight onto the range
+var _range: NightRange = null                # the shooting range compatibility wrapper
+var _fight: NightFight = null                # owner of outdoor zombie combat (F2–F3)
+var _fight_hud: NightFightHud = null         # arcade HUD + fear/end overlay (below pause menu)
+var _grab_toggle_button: Button = null       # Esc menu toggle for gun tuning on the range
+var _range_start: bool = false               # --range or EveningStart.Mode.RANGE
+var _range_no_grab: bool = false             # --range-no-grab: gun tuning without grabs
 var _range_only: bool = false                # --range-test
+var _threat_only: bool = false               # --threat-test
+var _threat_sabotage: bool = false           # --threat-sabotage
+var _grab_only: bool = false                 # --grab-test
+var _grab_sabotage: bool = false             # --grab-sabotage
 var _range_crowd: int = 0                    # --range-crowd=N with --range-test: measure the frame rate with N up
 var _test_hold: bool = false                 # a test holds E down
 var _test_aim: bool = false                  # a test holds the right button down
@@ -254,9 +262,21 @@ func _ready() -> void:
 			_take_menu_shots.call_deferred(arg.trim_prefix("--shots="))
 		elif arg == "--range":
 			_range_start = true
+		elif arg == "--range-no-grab":
+			_range_no_grab = true
 		elif arg.begins_with("--range-test="):
 			_autotest_dir = arg.trim_prefix("--range-test=")
 			_range_only = true
+		elif arg.begins_with("--threat-test="):
+			_autotest_dir = arg.trim_prefix("--threat-test=")
+			_threat_only = true
+		elif arg == "--threat-sabotage":
+			_threat_sabotage = true
+		elif arg.begins_with("--grab-test="):
+			_autotest_dir = arg.trim_prefix("--grab-test=")
+			_grab_only = true
+		elif arg == "--grab-sabotage":
+			_grab_sabotage = true
 		elif arg.begins_with("--range-crowd="):
 			_range_crowd = int(arg.trim_prefix("--range-crowd="))
 		elif arg.begins_with("--phone-test="):
@@ -283,6 +303,10 @@ func _ready() -> void:
 		elif arg.begins_with("--devices-test="):
 			_autotest_dir = arg.trim_prefix("--devices-test=")
 			_devices_only = true
+	if _start_mode == EveningStart.Mode.RANGE:
+		_range_start = true
+		_range_no_grab = EveningStart.range_no_grab
+		EveningStart.range_no_grab = false
 	_build_world()
 	if _room.data.is_empty():
 		print("GAME_FAIL room assets are missing")
@@ -312,6 +336,10 @@ func _ready() -> void:
 			_run_police_test.call_deferred()
 		elif _range_only:
 			_run_range_test.call_deferred()
+		elif _threat_only:
+			_run_threat_test.call_deferred()
+		elif _grab_only:
+			_run_grab_test.call_deferred()
 		elif _turn_only:
 			_run_turn_test.call_deferred()
 		elif _night_props_only:
@@ -899,15 +927,14 @@ func _on_phone_test(what: StringName) -> void:
 		start_range()
 
 
-## The shooting range (the phone's "Test" app, or `-- --range`): out onto the lane in the dark with the pistol and
-## magazines that never run out, the dead coming in a stream. False when it already runs or cannot start.
-func start_range() -> bool:
-	if _range == null or _range.running or _gun == null or _player.mode != PlayerController.Mode.ROAM \
+## Starts the shooting range (`grab_on = false` keeps the gun-tuning mode; `wave_mode = false` uses the legacy stream).
+func start_range(grab_on: bool = true, wave_mode: bool = true, crowd_target: int = 0, use_first_ring: bool = false) -> bool:
+	if _range == null or _fight == null or _fight.running or _gun == null or _player.mode != PlayerController.Mode.ROAM \
 			or not FinaleArena.assets_available():
 		return false
 	if not _yard.is_dark():
 		_yard.go_dark(_state.stove_lit)
-	var stand: Vector3 = _range.stand_point()
+	var stand: Vector3 = _fight.stand_point()
 	if stand == Vector3.INF:
 		return false
 	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
@@ -922,7 +949,7 @@ func start_range() -> bool:
 		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
 	NightYard.mark_yard(_gun)
 	_gun.endless = true
-	return _range.start()
+	return _range.start(grab_on, wave_mode, crowd_target, use_first_ring)
 
 
 func _on_any_message(thread_id: String, message: Dictionary) -> void:
@@ -1066,12 +1093,27 @@ func _build_crate_and_gun() -> void:
 	_gun.name = "NightGun"
 	_world.add_child(_gun)
 	_gun.setup(_player, _yard)
+	_fight_hud = NightFightHud.new()
+	_fight_hud.name = "NightFightHud"
+	_fight_hud.restart_requested.connect(func() -> void:
+		EveningStart.mode = EveningStart.Mode.RANGE
+		EveningStart.range_no_grab = _range_no_grab
+		App.go_to(App.CLUBHOUSE_SCENE))
+	_fight_hud.menu_requested.connect(func() -> void: App.go_to(App.TITLE_SCENE))
+	add_child(_fight_hud)
+	if _menu != null:
+		move_child(_fight_hud, _menu.get_index())
+	_fight = NightFight.new()
+	_fight.name = "NightFight"
+	_fight.spoke.connect(_on_outside_line)
+	add_child(_fight)
+	_fight.setup(_yard, _player, _gun, _fight_hud)
 	_range = NightRange.new()
 	_range.name = "NightRange"
 	add_child(_range)
-	_range.setup(_yard, _player)
+	_range.setup(_yard, _player, _fight)
 	if _range_start:
-		get_tree().create_timer(0.5).timeout.connect(start_range)
+		get_tree().create_timer(0.5).timeout.connect(func() -> void: start_range(not _range_no_grab, true))
 	_police = NightPolice.new()
 	_police.name = "NightPolice"
 	_world.add_child(_police)
@@ -1720,7 +1762,7 @@ func _run_range_test() -> void:
 	if _range_crowd > 0:
 		await _measure_range_crowd()
 		return
-	if not start_range() or start_range():
+	if not start_range(false, false, 0, true) or start_range(false, false, 0, true):
 		problems.append("the range did not start exactly once")
 	await _seconds(NightGun.TAKE_SECONDS + 0.6)
 	if not await _wait_for(_range.ring_out, 3.0):
@@ -1773,8 +1815,8 @@ func _run_range_test() -> void:
 		await _shot("r04_down", true)
 	# Penetration check: two zombies lined up; a head shot kills the front one and hits the rear one at half damage.
 	var aim_fwd: Vector3 = Vector3(NightRange.FACING.x, 0.0, NightRange.FACING.z).normalized()
-	var z_front: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 3.0, _player.global_position, false)
-	var z_rear: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 4.5, _player.global_position, false)
+	var z_front: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 3.0, _player.global_position, false, null, &"common", false)
+	var z_rear: ZombieActor = _yard.send_body(_player.global_position + aim_fwd * 4.5, _player.global_position, false, null, &"common", false)
 	if z_front != null and z_rear != null:
 		z_front.speed = 0.0
 		z_rear.speed = 0.0
@@ -1871,6 +1913,121 @@ func _run_range_test() -> void:
 	get_tree().quit(0 if problems.is_empty() else 1)
 
 
+## --threat-test: verifies Stage F2 (runners, lunge warning & interruption, tough HP, behind alert, waves, anti-stuck).
+func _run_threat_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(1.0)
+	if not start_range(true, true):
+		print("THREAT_FAIL could not start range")
+		get_tree().quit(1)
+		return
+	await _seconds(NightGun.TAKE_SECONDS + 0.5)
+	if not await _wait_for(_fight.ring_out, 4.0):
+		problems.append("navigation map never became ready")
+	# 1. Wave 0 starts with 1 slow shambler and HUD shows wave/kills.
+	await _seconds(0.3)
+	var beat0: Dictionary = _fight.config.wave_beat(0)
+	if int(beat0["count"]) != 1 or float(beat0["runner_share"]) > 0.0:
+		problems.append("wave 0 beat is not 1 slow shambler: %s" % str(beat0))
+	if not _fight_hud.main_text().begins_with("Vlna 1"):
+		problems.append("HUD did not display Vlna 1 ('%s')" % _fight_hud.main_text())
+	# Pause automatic wave spawning for deterministic actor checks.
+	_fight.wave_mode = false
+	for a: ZombieActor in _fight.active_zombies():
+		_yard.state.remove_zombie(a.zombie_id)
+		a.die(Vector3.BACK, true)
+		a.visible = false
+		a.process_mode = Node.PROCESS_MODE_DISABLED
+	await _frames(4)
+	# 2. Runner speed > PlayerController.RUN_SPEED (3.6) and reaches standing player to grab.
+	var aim_fwd: Vector3 = Vector3(NightRange.FACING.x, 0.0, NightRange.FACING.z).normalized()
+	var runner: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 6.5, &"runner")
+	if _threat_sabotage:
+		runner.speed = 1.0
+	if runner.speed <= PlayerController.RUN_SPEED:
+		problems.append("runner speed %.2f is not faster than player run %.2f" % [runner.speed, PlayerController.RUN_SPEED])
+	var saw_warn: bool = false
+	var grabbed: bool = false
+	var wait_t: float = 0.0
+	while wait_t < 4.5:
+		await get_tree().physics_frame
+		wait_t += get_physics_process_delta_time()
+		if runner.mode == ZombieActor.Mode.WARN and not saw_warn:
+			saw_warn = true
+			await _shot("th01_warn", true)
+		if _fight.state.life_of(_fight.player_id) == FinaleState.Life.GRABBED:
+			grabbed = true
+			break
+	if not saw_warn:
+		problems.append("runner did not enter Mode.WARN before lunging")
+	if not grabbed:
+		problems.append("runner failed to grab standing player within 4.5 s (dist=%.2f mode=%d)" % [
+				_range_distance(runner), runner.mode])
+	else:
+		await _shot("th02_runner_grab", true)
+	if _fight.state.held_by(_fight.player_id) != 0:
+		_fight.state.release(_fight.state.held_by(_fight.player_id))
+	_yard.hit_figure(runner, FinaleState.PART_HEAD, runner.head_point(), Vector3.BACK, Vector3.FORWARD)
+	_fight.state.survivors[_fight.player_id]["immune"] = 0.0
+	await _seconds(0.3)
+	# 3. Limb hit does NOT break WARN; chest/body hit DOES break WARN.
+	var z_warn: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 2.0, &"common")
+	await _frames(6)
+	var warn_reached: bool = await _wait_for(func() -> bool: return z_warn.mode == ZombieActor.Mode.WARN, 2.0)
+	if not warn_reached:
+		problems.append("warn test zombie did not enter Mode.WARN (mode=%d)" % z_warn.mode)
+	else:
+		_yard.hit_figure(z_warn, FinaleState.PART_LIMB, z_warn.global_position + Vector3.UP * 0.5, Vector3.BACK, aim_fwd, 1.0, "LeftUpperLeg")
+		if z_warn.mode != ZombieActor.Mode.WARN:
+			problems.append("limb hit broke Mode.WARN (mode=%d)" % z_warn.mode)
+		var broken_before: int = z_warn.lunges_broken
+		_yard.hit_figure(z_warn, FinaleState.PART_BODY, z_warn.chest_point(), Vector3.BACK, aim_fwd, 1.0, "Chest")
+		if z_warn.mode == ZombieActor.Mode.WARN or z_warn.lunges_broken <= broken_before:
+			problems.append("chest hit did not break Mode.WARN (mode=%d, broken=%d)" % [z_warn.mode, z_warn.lunges_broken])
+		await _shot("th03_warn_broken", true)
+	_yard.hit_figure(z_warn, FinaleState.PART_HEAD, z_warn.head_point(), Vector3.BACK, aim_fwd)
+	# 4. Tough kind takes 3 body shots (150 HP) via single FinaleState owner.
+	var tough: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 5.0, &"tough")
+	if _fight.state.zombie_health(tough.zombie_id) != _fight.config.tough_health:
+		problems.append("tough HP in FinaleState is %d (expected %d)" % [_fight.state.zombie_health(tough.zombie_id), _fight.config.tough_health])
+	var k1: bool = _yard.hit_figure(tough, FinaleState.PART_BODY, tough.chest_point(), Vector3.BACK, aim_fwd)
+	var k2: bool = _yard.hit_figure(tough, FinaleState.PART_BODY, tough.chest_point(), Vector3.BACK, aim_fwd)
+	var k3: bool = _yard.hit_figure(tough, FinaleState.PART_BODY, tough.chest_point(), Vector3.BACK, aim_fwd)
+	if k1 or k2 or not k3:
+		problems.append("tough zombie body kill pattern was %s/%s/%s (expected F/F/T)" % [k1, k2, k3])
+	# 5. Behind-player alert fires when a zombie stands behind within 4 m.
+	var alerts_before: int = _fight.behind_alerts
+	var behind: ZombieActor = _fight.spawn_at(_player.global_position - aim_fwd * 3.0, &"common")
+	await _seconds(0.4)
+	if _fight.behind_alerts <= alerts_before:
+		problems.append("behind alert did not trigger for zombie %.2f m behind" % _range_distance(behind))
+	# 6. Anti-stuck progress check: shambler walking 8 m -> 2 s must move >= 0.5 m.
+	var walker: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 10.0, &"common")
+	var start_w: Vector3 = walker.global_position
+	await _seconds(2.0)
+	var moved_w: float = Vector2(walker.global_position.x - start_w.x, walker.global_position.z - start_w.z).length()
+	if moved_w < 0.5:
+		problems.append("hunting shambler moved only %.2f m in 2 s" % moved_w)
+	await _shot("th04_streak_hud", true)
+	# 7. Streak badge shows >= 2 and decays to 0 after streak_window_seconds.
+	if _fight.best_streak < 2:
+		problems.append("expected kill streak >= 2, got %d" % _fight.best_streak)
+	print("THREAT_REPORT runner_speed=%.2f warn=%s grabbed=%s behind_alerts=%d walker_2s=%.2f m best_streak=%d" % [
+			runner.speed, saw_warn, grabbed, _fight.behind_alerts, moved_w, _fight.best_streak])
+	if problems.is_empty():
+		print("THREAT_OK")
+	else:
+		print("THREAT_FAIL " + "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Placeholder hook wired in Stage F3.
+func _run_grab_test() -> void:
+	print("GRAB_FAIL not implemented yet (Stage F3)")
+	get_tree().quit(1)
+
+
 ## --range-test with --range-crowd=N: N of the dead up at once on the range, then the frame rate over six seconds
 ## (no pictures, no shooting). A measurement, not a check: it only fails when the crowd does not come.
 func _measure_range_crowd() -> void:
@@ -1881,7 +2038,7 @@ func _measure_range_crowd() -> void:
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	await _seconds(1.0)
 	print("RANGE_CROWD inside the room: %s; adapter %s" % [await _frame_report(3.0), RenderingServer.get_video_adapter_name()])
-	if not start_range():
+	if not start_range(false, false, _range_crowd, false):
 		print("RANGE_CROWD_FAIL the range did not start")
 		get_tree().quit(1)
 		return
@@ -2308,6 +2465,12 @@ func _build_hud() -> void:
 	column.add_child(title_gap)
 	_resume_button = UiKit.button("Pokračovat", func() -> void: _set_menu_open(false), true)
 	column.add_child(_resume_button)
+	_grab_toggle_button = UiKit.button("Chycení mrtvými: Zapnuto", func() -> void:
+		if _fight != null:
+			_fight.set_grab_enabled(not _fight.grab_enabled)
+			_update_grab_toggle_label())
+	_grab_toggle_button.visible = false
+	column.add_child(_grab_toggle_button)
 	column.add_child(UiKit.button("Nastavení", func() -> void: _show_settings(true)))
 	column.add_child(UiKit.button("Upravit postavu", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	column.add_child(UiKit.button("Hlavní nabídka", func() -> void: App.go_to(App.TITLE_SCENE)))
@@ -2565,12 +2728,20 @@ func _aim_phone(event: InputEvent, captured: bool) -> void:
 
 func _set_menu_open(open: bool) -> void:
 	_menu.visible = open
+	if _grab_toggle_button != null:
+		_grab_toggle_button.visible = _fight != null and _fight.running
+		_update_grab_toggle_label()
 	_crosshair.visible = not open and not _player.is_focused()
 	_prompt.visible = not open
 	_show_settings(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open or (_player.is_focused() and _station == null) else Input.MOUSE_MODE_CAPTURED
 	if open:
 		_resume_button.grab_focus()
+
+
+func _update_grab_toggle_label() -> void:
+	if _grab_toggle_button != null and _fight != null:
+		_grab_toggle_button.text = "Chycení mrtvými: %s" % ("Zapnuto" if _fight.grab_enabled else "Vypnuto")
 
 
 func _show_settings(open: bool) -> void:

@@ -7,7 +7,7 @@ extends CharacterBody3D
 
 signal fell(actor: ZombieActor)
 
-enum Mode { IDLE, CHASE, LUNGE, RECOVER, HOLD, FEED, STAGGER, DOWN, RISE }
+enum Mode { IDLE, CHASE, LUNGE, RECOVER, HOLD, FEED, STAGGER, DOWN, RISE, WARN }
 
 const BODY_RADIUS: float = 0.26
 const BODY_HEIGHT: float = 1.62
@@ -25,6 +25,7 @@ const VOICE_IDLE: Array[StringName] = [
 	&"z_growl_08", &"z_gargle_1", &"z_gargle_2",
 ]
 const VOICE_ATTACK: Array[StringName] = [&"z_attack_1", &"z_attack_2", &"z_attack_3", &"z_attack_4", &"z_attack_5"]
+const VOICE_SNARL: Array[StringName] = [&"z_snarl_1", &"z_snarl_2", &"z_snarl_3", &"z_snarl_4"]
 const VOICE_HIT: Array[StringName] = [&"z_hit_1", &"z_hit_2", &"z_hit_3", &"z_hit_4", &"z_hit_5", &"z_hit_6", &"z_hit_7"]
 const VOICE_DEATH: Array[StringName] = [&"z_death_1", &"z_death_2"]
 ## How often a hit that does not kill, and a death that is not a head shot, is answered with a cry.
@@ -70,6 +71,11 @@ var look_seed: int = 0
 ## Where it heard something (a shot) when it has nobody to go for.
 var lure: Vector3 = Vector3.INF
 var audio: FinaleAudio = null
+## Count of warnings/lunges interrupted by a chest or head hit (for tests).
+var lunges_broken: int = 0
+## When false (e.g. gun-tuning no-grab mode), chases up to `stop_distance` without lunging.
+var allow_lunge: bool = true
+var stop_distance: float = 0.0
 
 var _agent: NavigationAgent3D = null
 var _hitboxes: Array[Area3D] = []
@@ -89,11 +95,17 @@ var _hold_offset: Vector3 = Vector3.ZERO
 var _victim: Node3D = null
 var _groan_left: float = 0.0
 var _voice_pitch: float = 1.0
+var _pitch_mult: float = 1.0
 var _last_voice: StringName = &""
 var _voice_player: AudioStreamPlayer3D = null
 var _voice_stream: AudioStream = null
 var _safe_velocity: Vector3 = Vector3.ZERO
 var _has_safe: bool = false
+var _avoid_on: bool = true
+var _stuck_timer: float = 0.0
+var _stuck_origin: Vector3 = Vector3.ZERO
+var _sidestep_left: float = 0.0
+var _sidestep_dir: Vector3 = Vector3.ZERO
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -127,6 +139,9 @@ func _ready() -> void:
 		action.shamble = 0.65
 	rig.set_expression(CharacterRig.ExpressionState.SHOCK)
 	rig.set_eye_tracking_enabled(false)
+	# Disable drawstring/hood spring physics on zombie crowds to preserve CPU headroom.
+	if rig.get_spring_simulator() != null:
+		rig.get_spring_simulator().active = false
 	_build_hitboxes()
 	_agent = NavigationAgent3D.new()
 	_agent.name = "Agent"
@@ -135,10 +150,10 @@ func _ready() -> void:
 	_agent.radius = 0.34
 	_agent.height = BODY_HEIGHT
 	_agent.avoidance_enabled = true
-	_agent.neighbor_distance = 3.0
-	_agent.max_neighbors = 8
-	_agent.time_horizon_agents = 0.8
-	_agent.max_speed = 4.0
+	_agent.neighbor_distance = 2.2
+	_agent.max_neighbors = 4
+	_agent.time_horizon_agents = 0.5
+	_agent.max_speed = 5.5
 	_agent.velocity_computed.connect(_on_velocity_computed)
 	add_child(_agent)
 	_groan_left = _rng.randf_range(1.0, 6.0)
@@ -150,6 +165,32 @@ func place(point: Vector3, facing: Vector3) -> void:
 	velocity = Vector3.ZERO
 	_yaw = atan2(facing.x, facing.z)
 	rotation = Vector3(0.0, _yaw, 0.0)
+	_stuck_origin = point
+	_stuck_timer = 0.0
+
+
+## Configures kind visuals, voice pitch, and speed (`&"common"`, `&"runner"`, or `&"tough"`).
+func apply_kind(new_kind: StringName) -> void:
+	var cfg: FinaleConfig = config if config != null else FinaleConfig.new()
+	kind = &"common" if new_kind == &"shambler" else new_kind
+	runner = kind == &"runner"
+	match kind:
+		&"runner":
+			if rig != null:
+				rig.scale = Vector3.ONE * 0.96
+			_pitch_mult = 1.16
+			speed = cfg.runner_speed * _rng.randf_range(0.96, 1.04)
+		&"tough":
+			if rig != null:
+				rig.scale = Vector3.ONE * 1.13
+			_pitch_mult = 0.78
+			speed = _rng.randf_range(cfg.tough_speed_min, cfg.tough_speed_max)
+		_:
+			kind = &"common"
+			if rig != null:
+				rig.scale = Vector3.ONE
+			_pitch_mult = 1.0
+			speed = _rng.randf_range(cfg.shamble_speed_min, cfg.shamble_speed_max)
 
 
 func is_down() -> bool:
@@ -255,9 +296,13 @@ func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vect
 		_yaw_kick_left = 0.22
 		_yaw_kick_rate = yaw_rad / 0.22
 	if part == FinaleState.PART_LIMB:
-		if mode != Mode.HOLD:
-			_set_mode(Mode.STAGGER, duration)
+		# A limb hit does NOT interrupt a lunge warning, active lunge, or hold (plan_finale_arkada, F2).
+		if mode == Mode.HOLD or mode == Mode.WARN or mode == Mode.LUNGE:
+			return
+		_set_mode(Mode.STAGGER, duration)
 		return
+	if mode == Mode.WARN or mode == Mode.LUNGE:
+		lunges_broken += 1
 	_set_mode(Mode.STAGGER, duration)
 
 
@@ -349,6 +394,7 @@ func die(direction: Vector3, head_kill: bool = false) -> void:
 	if action != null:
 		action.shamble = 0.0
 		action.reach = 0.0
+		action.warn = 0.0
 		action.bite = 0.0
 		action.slack = 1.0
 	if audio != null:
@@ -397,7 +443,17 @@ func recycle() -> void:
 	_push_decel = 3.5
 	_yaw_kick_left = 0.0
 	_settle_left = 0.0
+	_repath_left = float(zombie_id % 7) * 0.06
+	_stuck_timer = 0.0
+	_sidestep_left = 0.0
+	_has_safe = false
+	kind = &"common"
+	runner = false
+	allow_lunge = true
+	stop_distance = 0.0
+	_pitch_mult = 1.0
 	if rig != null:
+		rig.scale = Vector3.ONE
 		rig.set_head_gone(false)
 		rig.set_animation_speed(1.0)
 	_apply_fall()
@@ -406,9 +462,13 @@ func recycle() -> void:
 	for area: Area3D in _hitboxes:
 		area.collision_layer = FinaleArena.PHYSICS_HITBOX
 	_agent.avoidance_enabled = true
+	_avoid_on = true
 	if action != null:
 		action.active = true
 		action.slack = 0.0
+		action.warn = 0.0
+		action.reach = 0.0
+		action.bite = 0.0
 		action.shamble = 0.65
 		action.snap()
 
@@ -419,6 +479,7 @@ func _set_mode(new_mode: Mode, seconds: float = 0.0) -> void:
 	if action == null:
 		return
 	action.reach = 1.0 if new_mode == Mode.LUNGE or new_mode == Mode.HOLD else 0.0
+	action.warn = 1.0 if new_mode == Mode.WARN else 0.0
 	action.bite = 0.0
 	action.shamble = 0.0 if new_mode == Mode.DOWN or new_mode == Mode.RISE else (0.35 if new_mode == Mode.HOLD else 0.85)
 
@@ -436,6 +497,8 @@ func _physics_process(delta: float) -> void:
 			pass
 		Mode.CHASE:
 			wish = _chase(delta)
+		Mode.WARN:
+			wish = _warn()
 		Mode.LUNGE:
 			wish = _lunge()
 		Mode.RECOVER:
@@ -497,21 +560,78 @@ func _chase(delta: float) -> Vector3:
 			lure = Vector3.INF
 	if goal == Vector3.INF:
 		return Vector3.ZERO
-	_repath_left -= delta
-	if _repath_left <= 0.0:
-		_repath_left = REPATH_SECONDS
-		_agent.target_position = goal
 	var flat: Vector3 = Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z)
-	if target != null and flat.length() < config.lunge_distance and absf(goal.y - global_position.y) < 1.0:
+	var dist: float = flat.length()
+	var want_avoid: bool = dist < 16.0
+	if want_avoid != _avoid_on:
+		_avoid_on = want_avoid
+		_agent.avoidance_enabled = want_avoid
+		_has_safe = false
+	if target != null and stop_distance > 0.0 and dist <= stop_distance:
+		if action != null:
+			action.reach = 1.0
+			action.reach_point = goal + Vector3.UP * 1.3
+		return Vector3.ZERO
+	if target != null and allow_lunge and dist < config.lunge_distance and absf(goal.y - global_position.y) < 1.1:
+		var warn_s: float = maxf(config.lunge_warning_seconds, 0.0)
+		if warn_s > 0.01:
+			_set_mode(Mode.WARN, warn_s)
+			_voice(VOICE_SNARL, 1.0)
+			_groan_left = maxf(_groan_left, 1.6)
+			return flat.normalized() * (speed * 0.2) if dist > 0.01 else Vector3.ZERO
 		_set_mode(Mode.LUNGE, config.lunge_seconds)
 		_voice(VOICE_ATTACK, 0.0)
 		_groan_left = maxf(_groan_left, 1.5)
-		return flat.normalized() * config.lunge_speed
-	var next: Vector3 = _agent.get_next_path_position() if not _agent.is_navigation_finished() else goal
-	var step: Vector3 = Vector3(next.x - global_position.x, 0.0, next.z - global_position.z)
-	if step.length() < 0.05:
-		step = flat
-	return step.normalized() * speed if step.length() > 0.01 else Vector3.ZERO
+		return flat.normalized() * config.lunge_speed if dist > 0.01 else Vector3.ZERO
+	if action != null and stop_distance > 0.0:
+		action.reach = 1.0 if dist < stop_distance + 0.6 else 0.0
+		action.reach_point = goal + Vector3.UP * 1.3
+	_repath_left -= delta
+	if _repath_left <= 0.0:
+		_repath_left = 0.25 if dist < 8.0 else (0.50 if dist < 18.0 else 0.90)
+		_agent.target_position = goal
+	# Anti-stuck recovery: if little flat progress over 1.2 s, repath and sidestep slightly around obstacles.
+	if dist > maxf(stop_distance + 0.2, 1.2):
+		_stuck_timer += delta
+		if _stuck_timer >= 1.2:
+			var moved: float = Vector2(global_position.x - _stuck_origin.x, global_position.z - _stuck_origin.z).length()
+			if moved < 0.35:
+				_repath_left = 0.0
+				_sidestep_left = 0.45
+				var perp: Vector3 = Vector3(-flat.z, 0.0, flat.x)
+				_sidestep_dir = perp.normalized() * (1.0 if (zombie_id % 2 == 0) else -1.0) if perp.length() > 0.01 else Vector3.RIGHT
+			_stuck_timer = 0.0
+			_stuck_origin = global_position
+	else:
+		_stuck_timer = 0.0
+		_stuck_origin = global_position
+	var step: Vector3 = flat
+	if dist >= 3.2:
+		var next: Vector3 = _agent.get_next_path_position() if not _agent.is_navigation_finished() else goal
+		step = Vector3(next.x - global_position.x, 0.0, next.z - global_position.z)
+		if step.length() < 0.05:
+			step = flat
+	var dir: Vector3 = step.normalized() if step.length() > 0.01 else Vector3.ZERO
+	if _sidestep_left > 0.0:
+		_sidestep_left = maxf(_sidestep_left - delta, 0.0)
+		dir = (dir * 0.5 + _sidestep_dir * 0.85).normalized()
+	return dir * speed
+
+
+func _warn() -> Vector3:
+	if target == null or not is_instance_valid(target):
+		_set_mode(Mode.RECOVER, 0.3)
+		return Vector3.ZERO
+	var flat: Vector3 = Vector3(target.global_position.x - global_position.x, 0.0, target.global_position.z - global_position.z)
+	if action != null:
+		action.warn = 1.0
+		action.reach_point = target.global_position + Vector3.UP * 1.4
+	if _mode_left <= 0.0:
+		_set_mode(Mode.LUNGE, config.lunge_seconds)
+		_voice(VOICE_ATTACK, 0.5)
+		_groan_left = maxf(_groan_left, 1.5)
+		return flat.normalized() * config.lunge_speed if flat.length() > 0.01 else Vector3.ZERO
+	return flat.normalized() * (speed * 0.25) if flat.length() > 0.5 else Vector3.ZERO
 
 
 func _lunge() -> Vector3:
@@ -581,7 +701,7 @@ func _move(wish: Vector3, delta: float) -> void:
 	var facing: Vector3 = wish if wish.length() > 0.05 else Vector3.ZERO
 	if mode == Mode.STAGGER:
 		facing = Vector3.ZERO
-	elif target != null and is_instance_valid(target) and (mode == Mode.LUNGE or flat_speed < 0.2):
+	elif target != null and is_instance_valid(target) and (mode == Mode.LUNGE or mode == Mode.WARN or flat_speed < 0.2):
 		facing = target.global_position - global_position
 	if facing.length() > 0.05:
 		_yaw = lerp_angle(_yaw, atan2(facing.x, facing.z), 1.0 - exp(-TURN_RATE * delta))
@@ -616,7 +736,7 @@ func _voice(sounds: Array[StringName], volume_db: float) -> void:
 	if sounds[index] == _last_voice:
 		index = (index + 1) % sounds.size()
 	_last_voice = sounds[index]
-	var player: AudioStreamPlayer3D = audio.play_at(_last_voice, global_position + Vector3.UP * 1.5, volume_db, _voice_pitch * _rng.randf_range(0.96, 1.04))
+	var player: AudioStreamPlayer3D = audio.play_at(_last_voice, global_position + Vector3.UP * 1.5, volume_db, _voice_pitch * _pitch_mult * _rng.randf_range(0.96, 1.04))
 	if player != null:
 		_voice_player = player
 		_voice_stream = player.stream

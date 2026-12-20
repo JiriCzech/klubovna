@@ -25,7 +25,7 @@ const PART_HATCHET: StringName = &"hatchet"
 var config: FinaleConfig = null
 ## survivor id -> {name, player, life, bites, held_by, grab_left, grab_total, bite_left, struggle, immune, dead_for, rose}
 var survivors: Dictionary[int, Dictionary] = {}
-## zombie id -> {health, alive, holding}
+## zombie id -> {health, max_health, kind, alive, holding}
 var zombies: Dictionary[int, Dictionary] = {}
 ## Rounds by survivor: {magazine, spare}; a survivor without a gun has none.
 var ammo: Dictionary[int, Vector2i] = {}
@@ -43,8 +43,17 @@ func add_survivor(id: int, display_name: String, is_player: bool) -> void:
 			"grab_left": 0.0, "grab_total": 0.0, "bite_left": 0.0, "struggle": 0.0, "immune": 0.0, "dead_for": 0.0, "rose": false}
 
 
-func add_zombie(id: int) -> void:
-	zombies[id] = {"health": config.zombie_health, "alive": true, "holding": 0}
+func add_zombie(id: int, kind: StringName = &"common") -> void:
+	var max_hp: int = config.health_for_kind(kind)
+	zombies[id] = {"health": max_hp, "max_health": max_hp, "kind": kind, "alive": true, "holding": 0}
+
+
+func zombie_health(zombie_id: int) -> int:
+	return int(zombies[zombie_id]["health"]) if zombies.has(zombie_id) else 0
+
+
+func zombie_kind(zombie_id: int) -> StringName:
+	return zombies[zombie_id].get("kind", &"common") if zombies.has(zombie_id) else &"common"
 
 
 ## A gun with this many rounds in the magazine and in the pocket.
@@ -140,17 +149,18 @@ func reload(survivor_id: int) -> bool:
 
 ## A hit on a zombie: a bullet on `PART_HEAD`, `PART_BODY` or `PART_LIMB`, or a hatchet blow. Returns
 ## {damage, killed}; a dead or unknown zombie takes nothing.
-func hit_zombie(zombie_id: int, part: StringName) -> Dictionary:
+func hit_zombie(zombie_id: int, part: StringName, damage_scale: float = 1.0) -> Dictionary:
 	if not zombie_alive(zombie_id):
 		return {"damage": 0, "killed": false}
-	var damage: int = config.damage_body
+	var base_damage: int = config.damage_body
 	match part:
 		PART_HEAD:
-			damage = config.damage_head
+			base_damage = config.damage_head
 		PART_LIMB:
-			damage = config.damage_limb
+			base_damage = config.damage_limb
 		PART_HATCHET:
-			damage = config.damage_hatchet
+			base_damage = config.damage_hatchet
+	var damage: int = maxi(roundi(float(base_damage) * damage_scale), 1)
 	var info: Dictionary = zombies[zombie_id]
 	info["health"] = int(info["health"]) - damage
 	var killed: bool = int(info["health"]) <= 0
@@ -247,7 +257,7 @@ func step(delta: float) -> void:
 				info["grab_left"] = float(info["grab_left"]) - delta
 				info["bite_left"] = float(info["bite_left"]) - delta
 				if float(info["bite_left"]) <= 0.0:
-					info["bite_left"] = config.bite_interval
+					info["bite_left"] = lerpf(config.bite_interval, config.bite_interval * 0.55, grab_progress(id))
 					info["bites"] = int(info["bites"]) + 1
 					survivor_bitten.emit(id, int(info["held_by"]), int(info["bites"]))
 				if float(info["grab_left"]) <= 0.0:

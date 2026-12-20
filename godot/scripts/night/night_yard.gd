@@ -54,6 +54,8 @@ var dark_parts: String = ""
 var banging: bool = false
 ## Optional shared combat feedback bundle (wired by `NightGun`).
 var feedback: FightFeedback = null
+## Single authoritative combat state (health, grabs, bites, kills). Injected by `NightFight` or defaulted in `prepare()`.
+var state: FinaleState = null
 
 var _room: ClubhouseRoom = null
 var _config: FinaleConfig = null
@@ -88,7 +90,7 @@ var _window_step: StaticBody3D = null
 var horde: Array[ZombieActor] = []
 var _horde_wanted: int = 0
 var _horde_sent: int = 0
-var _health: Dictionary[int, int] = {}
+var _next_zombie_id: int = 100
 ## When each body was shot down (ticks, ms), and how many were in all.
 var _fell_at: Dictionary[int, int] = {}
 var kills: int = 0
@@ -139,10 +141,33 @@ func prepare() -> void:
 	_preparing = true
 	preload_arena()
 	_config = FinaleConfig.load_default()
+	if state == null:
+		state = FinaleState.new(_config)
 	_catalog = CharacterCatalog.load_default()
 	_audio = FinaleAudio.new()
 	_audio.name = "Audio"
 	add_child(_audio)
+
+
+## Replaces the authoritative `FinaleState` used for zombie health and grabs (called by `NightFight`).
+func set_state(new_state: FinaleState) -> void:
+	state = new_state
+	for actor: ZombieActor in figures:
+		if actor.visible and actor.is_active():
+			_register_actor(actor)
+	for actor: ZombieActor in horde:
+		if actor.visible and actor.is_active():
+			_register_actor(actor)
+
+
+func _register_actor(actor: ZombieActor) -> void:
+	if state == null or actor == null:
+		return
+	if actor.zombie_id > 0:
+		state.remove_zombie(actor.zombie_id)
+	actor.zombie_id = _next_zombie_id
+	_next_zombie_id += 1
+	state.add_zombie(actor.zombie_id, actor.kind)
 
 
 func has_arena() -> bool:
@@ -356,26 +381,24 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 	return actor
 
 
-## A round (or a blow) lands on one of the dead out here: the body answers, and falls when it has had enough.
+## A round (or a blow) lands on one of the dead out here: `FinaleState` owns the health, the body answers.
 ## True when it died.
 func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Vector3, direction: Vector3,
 		damage_scale: float = 1.0, bone_name: String = "") -> bool:
 	if actor == null or not actor.is_active() or _config == null:
 		return false
-	var base_damage: int = _config.damage_body
-	if part == FinaleState.PART_HEAD:
-		base_damage = _config.damage_head
-	elif part == FinaleState.PART_LIMB:
-		base_damage = _config.damage_limb
-	var damage: int = maxi(roundi(float(base_damage) * damage_scale), 1)
-	var key: int = actor.get_instance_id()
-	var left: int = int(_health.get(key, _config.health_for_kind(actor.kind))) - damage
-	_health[key] = left
-	var killed: bool = left <= 0
+	if state == null:
+		state = FinaleState.new(_config)
+	if actor.zombie_id <= 0 or not state.zombies.has(actor.zombie_id):
+		_register_actor(actor)
+	var result: Dictionary = state.hit_zombie(actor.zombie_id, part, damage_scale)
+	var killed: bool = bool(result["killed"])
+	if not killed and part != FinaleState.PART_LIMB and state.holding(actor.zombie_id) != 0:
+		state.release(actor.zombie_id)
 	var head: bool = part == FinaleState.PART_HEAD
 	actor.take_hit(part, point, normal, direction, killed, bone_name)
 	if killed:
-		_fell_at[key] = Time.get_ticks_msec()
+		_fell_at[actor.get_instance_id()] = Time.get_ticks_msec()
 		kills += 1
 	if feedback != null:
 		var tier: FightFeedback.Tier = FightFeedback.Tier.HEAD_KILL if (killed and head) \
@@ -445,10 +468,10 @@ func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
 		_horde_sent += 1
 
 
-## One body of the horde comes from `from` and goes for `point` (the range's stream). It is a body that is not out
-## yet, or the one that was shot down longest ago (keeping up to `max_corpses` lying when possible, preferring
-## corpses out of the camera's view); null when there is none.
-func send_body(from: Vector3, point: Vector3, running: bool, camera: Camera3D = null) -> ZombieActor:
+## One body of the horde comes from `from` and goes for `point` (range stream or waves). Keeps up to `max_corpses`
+## lying when possible, preferring corpses out of the camera's view. When `use_lure` is false, the caller calls `hunt()`.
+func send_body(from: Vector3, point: Vector3, running: bool, camera: Camera3D = null,
+		kind: StringName = &"common", use_lure: bool = true) -> ZombieActor:
 	if not _dark:
 		return null
 	if horde.size() < _horde_wanted:
@@ -485,12 +508,37 @@ func send_body(from: Vector3, point: Vector3, running: bool, camera: Camera3D = 
 	var start: Vector3 = arena.on_navigation(_ground(from))
 	if pick.visible:
 		CharacterWounds.clear(pick.rig)          # it comes again as somebody new
-	_wake(pick, start, point - start)
-	pick.runner = running
-	pick.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05) if running \
-			else _rng.randf_range(_config.shamble_speed_min, _config.shamble_speed_max)
-	pick.hear(point)
+	var resolved_kind: StringName = &"runner" if (running and kind == &"common") else kind
+	_wake(pick, start, point - start, resolved_kind)
+	if use_lure:
+		pick.hear(point)
 	return pick
+
+
+## Picks an unseen entry point biased toward `side_dir` from `toward` (falls back to any unseen entry).
+func pick_entry_side(camera: Camera3D, toward: Vector3, side_dir: Vector3) -> Vector3:
+	var flat_side: Vector3 = Vector3(side_dir.x, 0.0, side_dir.z)
+	if flat_side.length() < 0.01:
+		return pick_entry(camera, toward)
+	flat_side = flat_side.normalized()
+	var map: RID = arena.get_world_3d().navigation_map
+	var goal: Vector3 = arena.on_navigation(toward)
+	var preferred: Array[Vector3] = []
+	for point: Vector3 in entry_points():
+		var delta: Vector3 = Vector3(point.x - toward.x, 0.0, point.z - toward.z)
+		var distance: float = delta.length()
+		if distance < ENTRY_MIN_DISTANCE or _entry_taken(point):
+			continue
+		if (delta / distance).dot(flat_side) < 0.25:
+			continue
+		var path: PackedVector3Array = NavigationServer3D.map_get_path(map, point, goal, true)
+		if path.is_empty() or path[path.size() - 1].distance_to(goal) > ENTRY_REACH:
+			continue
+		if not entry_seen(camera, point):
+			preferred.append(point)
+	if not preferred.is_empty():
+		return preferred[_rng.randi_range(0, preferred.size() - 1)]
+	return pick_entry(camera, toward)
 
 
 ## The places the dead may set off from: the arena's spawn points and `EXTRA_ENTRIES` that lie on the walkable
@@ -655,11 +703,12 @@ static func _mark_yard(node: Node) -> void:
 		_mark_yard(child)
 
 
-func _wake(actor: ZombieActor, point: Vector3, facing: Vector3) -> void:
+func _wake(actor: ZombieActor, point: Vector3, facing: Vector3, kind: StringName = &"common") -> void:
 	actor.process_mode = Node.PROCESS_MODE_INHERIT
 	actor.visible = true
 	actor.recycle()
-	_health.erase(actor.get_instance_id())
+	actor.apply_kind(kind)
+	_register_actor(actor)
 	actor.place(_ground(point), facing)
 
 

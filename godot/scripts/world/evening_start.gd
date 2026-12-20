@@ -16,16 +16,21 @@ extends RefCounted
 ## - `TURN`: the evening at the moment it turns (the menu's "Konec večera"): the lights on, the friends at the table,
 ##   the stove burning, and Mum's message a few seconds away. The same game as any evening, only later.
 ##
+## - `RANGE`: the standalone arcade shooting range ("Střelnice"): straight outside the gate with endless magazines,
+##   waves, kill/streak counter, best score saved locally, and optional `range_no_grab` tuning switch.
+##
 ## Use: `EveningStart.mode = EveningStart.Mode.ARRIVED` (with `stand_at` and `look_at`), then change to the clubhouse
 ## scene. The scene reads the mode once with `take()`, which also puts it back to `DEFAULT`, so a later start never
 ## inherits it.
 
-enum Mode { DEFAULT, ARRIVAL, ARRIVED, TURN }
+enum Mode { DEFAULT, ARRIVAL, ARRIVED, TURN, RANGE }
 
 ## Metres inside the door where the player stands at the start of `ARRIVAL`.
 const DOORWAY_DEPTH: float = 0.7
 
 static var mode: Mode = Mode.DEFAULT
+## When `mode == Mode.RANGE`, disables grabs for gun tuning.
+static var range_no_grab: bool = false
 ## For `ARRIVED`: the floor point the player stands on and the point the eyes look at.
 static var stand_at: Vector3 = Vector3.ZERO
 static var look_at: Vector3 = Vector3.FORWARD

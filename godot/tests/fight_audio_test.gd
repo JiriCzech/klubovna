@@ -15,7 +15,7 @@ func _process(_delta: float) -> bool:
 		return false
 	_started = true
 	var names: Array[StringName] = []
-	for list: Array[StringName] in [ZombieActor.VOICE_IDLE, ZombieActor.VOICE_ATTACK, ZombieActor.VOICE_HIT, ZombieActor.VOICE_DEATH]:
+	for list: Array[StringName] in [ZombieActor.VOICE_IDLE, ZombieActor.VOICE_ATTACK, ZombieActor.VOICE_SNARL, ZombieActor.VOICE_HIT, ZombieActor.VOICE_DEATH]:
 		names.append_array(list)
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--also="):

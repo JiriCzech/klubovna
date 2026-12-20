@@ -42,7 +42,7 @@ func _ready() -> void:
 				or arg.begins_with("--out=") or arg.begins_with("--baked=") or arg.begins_with("--finale-test=") \
 				or arg.begins_with("--finale-look=") or arg.begins_with("--range-test=") or arg.begins_with("--turn-test=") \
 				or arg.begins_with("--police-test=") or arg.begins_with("--night-props-test=") or arg.begins_with("--station-test=") \
-				or arg.begins_with("--devices-test="):
+				or arg.begins_with("--devices-test=") or arg.begins_with("--threat-test=") or arg.begins_with("--grab-test="):
 			testing = true
 		elif arg.begins_with("--shots="):
 			taking_shots = true

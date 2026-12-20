@@ -234,6 +234,10 @@ func _build_menu() -> void:
 	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
 		EveningStart.mode = EveningStart.Mode.TURN
 		App.go_to(App.CLUBHOUSE_SCENE)))
+	_menu.add_child(UiKit.menu_item("Střelnice", func() -> void:
+		EveningStart.mode = EveningStart.Mode.RANGE
+		EveningStart.range_no_grab = false
+		App.go_to(App.CLUBHOUSE_SCENE)))
 	_menu.add_child(UiKit.menu_item("Šatní skříň", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
 	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))

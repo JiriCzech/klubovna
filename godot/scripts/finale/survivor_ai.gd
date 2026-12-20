@@ -40,7 +40,7 @@ var controller: PlayerController = null
 var survivor_id: int = 0
 var role: Role = Role.PISTOL
 var display_name: String = ""
-var finale: ZombieFinale = null
+var finale: Node = null
 var state: FinaleState = null
 var config: FinaleConfig = null
 ## The thing in the hand (a `FinalePistol`, the hatchet or the torch).
@@ -74,7 +74,7 @@ var _aiming: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
-func setup(p_finale: ZombieFinale, p_controller: PlayerController, p_id: int, p_role: Role, p_name: String) -> void:
+func setup(p_finale: Node, p_controller: PlayerController, p_id: int, p_role: Role, p_name: String) -> void:
 	finale = p_finale
 	controller = p_controller
 	survivor_id = p_id

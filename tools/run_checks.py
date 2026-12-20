@@ -61,6 +61,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "fight_audio": (170, ["--headless", "--script", "res://tests/fight_audio_test.gd"]),
     "fight_table": (170, ["--headless", "--script", "res://tests/fight_table_test.gd"]),
     "fight_weight": (170, ["--headless", "--script", "res://tests/fight_weight_test.gd"]),
+    "fight_waves": (170, ["--headless", "--script", "res://tests/fight_waves_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (850, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -72,6 +73,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "creator": (300, ["res://scenes/creator/character_creator.tscn", *WINDOW, "--", "--autotest={out}"]),
     "finale": (300, ["res://scenes/finale/zombie_finale.tscn", *WINDOW, "--", "--finale-test={out}"]),
     "range": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--range-test={out}"]),
+    "threat": (180, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--threat-test={out}"]),
     "turn": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--turn-test={out}"]),
     "police": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--police-test={out}"]),
     "night_props": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--night-props-test={out}"]),
@@ -82,7 +84,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "characters"],
+                 "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
@@ -93,18 +95,18 @@ MODES: dict[str, list[str]] = {
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-            "finale_logic", "intro_logic", "fight_table", "fight_weight", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
-    "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "range", "turn", "police", "night_props"],
+            "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
+    "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "range", "threat", "turn", "police", "night_props"],
     "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
                  "outside", "front_window", "title"],
 }
-WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale", "range", "turn",
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale", "range", "threat", "turn",
                  "police", "night_props", "outside", "front_window", "title"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
     r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
-    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|RANGE_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
+    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|RANGE_OK|THREAT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 

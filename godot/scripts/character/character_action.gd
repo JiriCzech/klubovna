@@ -21,6 +21,8 @@ var shamble: float = 0.0
 ## Both hands go for `reach_point` (world), the torso leans to it.
 var reach: float = 0.0
 var reach_point: Vector3 = Vector3.ZERO
+## Telegraph before a lunge: both hands raised high, torso tensed back.
+var warn: float = 0.0
 ## The head goes for `bite_point` (world).
 var bite: float = 0.0
 var bite_point: Vector3 = Vector3.ZERO
@@ -34,7 +36,7 @@ var slack: float = 0.0
 ## Which side the head hangs to and how the shamble sways (set once per character).
 var quirk: float = 1.0
 
-var _eased: Dictionary[StringName, float] = {&"shamble": 0.0, &"reach": 0.0, &"bite": 0.0, &"brace": 0.0, &"cower": 0.0, &"slack": 0.0}
+var _eased: Dictionary[StringName, float] = {&"shamble": 0.0, &"reach": 0.0, &"warn": 0.0, &"bite": 0.0, &"brace": 0.0, &"cower": 0.0, &"slack": 0.0}
 var _torso: Vector3 = Vector3.ZERO
 var _torso_speed: Vector3 = Vector3.ZERO
 var _head: Vector3 = Vector3.ZERO
@@ -88,6 +90,7 @@ func react_part(zone: StringName, world_direction: Vector3, side_sign: float = 1
 func snap() -> void:
 	_eased[&"shamble"] = shamble
 	_eased[&"reach"] = reach
+	_eased[&"warn"] = warn
 	_eased[&"bite"] = bite
 	_eased[&"brace"] = brace
 	_eased[&"cower"] = cower
@@ -119,6 +122,7 @@ func _process_modification_with_delta(delta: float) -> void:
 	var blend: float = 1.0 - exp(-EASE_RATE * delta)
 	_eased[&"shamble"] = lerpf(_eased[&"shamble"], shamble, blend)
 	_eased[&"reach"] = lerpf(_eased[&"reach"], reach, blend * 1.6)
+	_eased[&"warn"] = lerpf(_eased[&"warn"], warn, blend * 2.4)
 	_eased[&"bite"] = lerpf(_eased[&"bite"], bite, blend * 1.4)
 	_eased[&"brace"] = lerpf(_eased[&"brace"], brace, blend * 1.6)
 	_eased[&"cower"] = lerpf(_eased[&"cower"], cower, blend)
@@ -129,19 +133,20 @@ func _process_modification_with_delta(delta: float) -> void:
 	_stumble = maxf(_stumble - 3.8 * delta, 0.0)
 	var w_shamble: float = _eased[&"shamble"]
 	var w_reach: float = _eased[&"reach"]
+	var w_warn: float = _eased[&"warn"]
 	var w_bite: float = _eased[&"bite"]
 	var w_brace: float = _eased[&"brace"]
 	var w_cower: float = _eased[&"cower"]
 	var w_slack: float = _eased[&"slack"]
-	var idle: bool = w_shamble + w_reach + w_bite + w_brace + w_cower + w_slack < 0.002
+	var idle: bool = w_shamble + w_reach + w_warn + w_bite + w_brace + w_cower + w_slack < 0.002
 	if idle and _torso.length() < 0.001 and _head.length() < 0.001 \
 			and _fold < 0.002 and absf(_twist) < 0.002 and _stumble < 0.002:
 		return
 	var to_skel: Transform3D = skel.global_transform.affine_inverse()
 
-	# The torso: a lean forward (the dead, reaching, biting, gut fold) or back (bracing), twist, and hit springs.
+	# The torso: a lean forward (the dead, reaching, biting, gut fold) or back (bracing, warning wind-up), twist, and hit springs.
 	var sway: float = sin(_time * 1.7 + quirk * 2.0)
-	var lean: float = w_shamble * (0.20 + 0.04 * sway) + w_reach * 0.22 + w_bite * 0.18 - w_brace * 0.22 - w_slack * 0.1 + _fold * 0.42
+	var lean: float = w_shamble * (0.20 + 0.04 * sway) + w_reach * 0.22 - w_warn * 0.16 + w_bite * 0.18 - w_brace * 0.22 - w_slack * 0.1 + _fold * 0.42
 	_turn(skel, "Spine", Vector3.RIGHT, lean * 0.4)
 	_turn(skel, "Chest", Vector3.RIGHT, lean * 0.6)
 	if absf(_twist) > 0.002:
@@ -180,6 +185,10 @@ func _process_modification_with_delta(delta: float) -> void:
 			var grip: Vector3 = to_skel * reach_point + Vector3(outward * 0.15, -0.04, 0.0)
 			target = target.lerp(grip, w_reach)
 			weight = maxf(weight, w_reach)
+		if w_warn > 0.001:
+			var raised: Vector3 = shoulder + Vector3(outward * 0.16, 0.36, length * 0.62)
+			target = target.lerp(raised, w_warn)
+			weight = maxf(weight, w_warn)
 		if w_brace > 0.001:
 			var push: Vector3 = to_skel * brace_point + Vector3(outward * 0.13, 0.0, 0.0)
 			target = target.lerp(push, w_brace)
