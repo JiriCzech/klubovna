@@ -180,7 +180,7 @@ func _think() -> void:
 			victim_zombie = holder
 	if victim_zombie != null:
 		if focus != victim_zombie:
-			_say("rescue")
+			_say("rescue", true)
 		focus = victim_zombie
 		if role == Role.PISTOL and state.rounds_in_magazine(survivor_id) > 0:
 			_goal = Vector3.INF if victim_gap < 9.0 else victim_zombie.global_position

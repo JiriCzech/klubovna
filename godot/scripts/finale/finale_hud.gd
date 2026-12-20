@@ -25,6 +25,8 @@ var _objective_left: float = -1.0
 var _overlay: ColorRect = null
 var _overlay_material: ShaderMaterial = null
 var _flash: float = 0.0
+var _grab: float = 0.0
+var _fade: float = 0.0
 var _end: Control = null
 var _end_names: Label = null
 var _end_first: Button = null
@@ -43,6 +45,7 @@ func _ready() -> void:
 	_overlay_material = ShaderMaterial.new()
 	_overlay_material.shader = OVERLAY_SHADER
 	_overlay.material = _overlay_material
+	_overlay.visible = false
 	add_child(_overlay)
 
 	_crosshair = Panel.new()
@@ -107,9 +110,16 @@ func _process(delta: float) -> void:
 	if _flash > 0.0:
 		_flash = maxf(_flash - FLASH_DECAY * delta, 0.0)
 		_overlay_material.set_shader_parameter(&"flash", _flash)
-	var view: Vector2 = size
-	if view.y > 0.0:
-		_overlay_material.set_shader_parameter(&"aspect", view.x / view.y)
+		_sync_overlay()
+	if _overlay != null and _overlay.visible:
+		var view: Vector2 = size
+		if view.y > 0.0:
+			_overlay_material.set_shader_parameter(&"aspect", view.x / view.y)
+
+
+func _sync_overlay() -> void:
+	if _overlay != null:
+		_overlay.visible = _grab > 0.001 or _flash > 0.001 or _fade > 0.001
 
 
 func _label(font_size: int) -> Label:
@@ -167,18 +177,23 @@ func set_crosshair(shown: bool) -> void:
 
 ## The red edge while held (0..1) and the heartbeat's pulse.
 func set_fear(grab: float, pulse: float) -> void:
-	_overlay_material.set_shader_parameter(&"grab", clampf(grab, 0.0, 1.0))
+	_grab = clampf(grab, 0.0, 1.0)
+	_overlay_material.set_shader_parameter(&"grab", _grab)
 	_overlay_material.set_shader_parameter(&"pulse", clampf(pulse, 0.0, 1.0))
+	_sync_overlay()
 
 
 func bite_flash(strength: float = 1.0) -> void:
 	_flash = maxf(_flash, strength)
 	_overlay_material.set_shader_parameter(&"flash", _flash)
+	_sync_overlay()
 
 
 ## Black over the view (0..1).
 func set_fade(amount: float) -> void:
-	_overlay_material.set_shader_parameter(&"fade", clampf(amount, 0.0, 1.0))
+	_fade = clampf(amount, 0.0, 1.0)
+	_overlay_material.set_shader_parameter(&"fade", _fade)
+	_sync_overlay()
 
 
 func _build_end() -> void:

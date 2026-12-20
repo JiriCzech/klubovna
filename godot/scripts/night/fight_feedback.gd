@@ -4,7 +4,7 @@ extends Node
 ## real time, hit-stop routed through `App`, 2D kill confirmation layers (low thump, wet head crack), and blood bursts
 ## / persistent snow stains. Every tunable lives in `FinaleConfig`.
 
-enum Tier { SHOT, HIT, KILL, HEAD_KILL }
+enum Tier { SHOT, HIT, KILL, HEAD_KILL, GRAB, BITE }
 
 const FIGHT_DIR: String = "res://assets/sounds/fight/"
 
@@ -19,6 +19,8 @@ var tier_counts: Dictionary[int, int] = {
 	Tier.HIT: 0,
 	Tier.KILL: 0,
 	Tier.HEAD_KILL: 0,
+	Tier.GRAB: 0,
+	Tier.BITE: 0,
 }
 
 var _player: PlayerController = null
@@ -116,6 +118,10 @@ func fire(tier: Tier, point: Vector3 = Vector3.ZERO, normal: Vector3 = Vector3.U
 	match tier:
 		Tier.SHOT:
 			add_trauma(config.trauma_shot)
+		Tier.GRAB:
+			add_trauma(config.trauma_grab)
+		Tier.BITE:
+			add_trauma(config.trauma_bite)
 		Tier.HIT:
 			add_trauma(config.trauma_hit)
 			if _audio != null and not headless_silent:

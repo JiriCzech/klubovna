@@ -1163,8 +1163,13 @@ func strike_crate() -> void:
 		_player.add_look(0.0, -0.012)
 
 
-## The left button with nothing else to do under the crosshair pulls the trigger.
+## The left button with nothing else to do under the crosshair pulls the trigger (or struggles while grabbed).
 func primary_click() -> void:
+	if _fight != null and _fight.is_player_dead():
+		return
+	if _fight != null and _fight.is_player_grabbed():
+		_fight.struggle()
+		return
 	if not _act(_player, VERB_PRIMARY) and _gun != null and _gun.has_gun:
 		_gun.fire()
 
@@ -1181,15 +1186,20 @@ func _tick_crate_and_gun(_delta: float) -> void:
 		if _crate.lifting and not _test_hold and (not _autotest_dir.is_empty() or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
 			_crate.end_lift()
 	if _gun != null:
+		var combat_locked: bool = _fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead())
 		_gun.set_busy(_phone.is_up() or _menu.visible or _player.is_focused() or _station != null
 				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
-		_ammo.visible = _gun.has_gun and not _menu.visible
+		_ammo.visible = _gun.has_gun and not _menu.visible and not combat_locked
 		_ammo.text = _gun.ammo_text()
 		# The right button aims when the hands have nothing else to do with it (putting a thing down comes first).
 		var held: bool = _test_aim or (_autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 				and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
-		_gun.aiming = held and _gun.has_gun and not _options(_player).has(VERB_SECONDARY)
+		_gun.aiming = held and _gun.has_gun and not combat_locked and not _options(_player).has(VERB_SECONDARY)
 		_tick_crosshair()
+		if combat_locked:
+			_crosshair.visible = false
+		elif not _menu.visible and not _player.is_focused() and _station == null:
+			_crosshair.visible = true
 
 
 ## The dot in the middle with the gun in the hand: it opens with every shot, closes while aiming, and jumps red for
@@ -2022,10 +2032,122 @@ func _run_threat_test() -> void:
 	get_tree().quit(0 if problems.is_empty() else 1)
 
 
-## Placeholder hook wired in Stage F3.
+## --grab-test: verifies Stage F3 (locked gun, shake-free readability, friend rescue + immunity, solo death snow view & end card).
 func _run_grab_test() -> void:
-	print("GRAB_FAIL not implemented yet (Stage F3)")
-	get_tree().quit(1)
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	var old_shake: float = GameSettings.screen_shake()
+	GameSettings.set_value(GameSettings.KEY_SHAKE, 0.0)
+	await _seconds(1.0)
+	if not start_range(true, false):
+		GameSettings.set_value(GameSettings.KEY_SHAKE, old_shake)
+		print("GRAB_FAIL could not start range")
+		get_tree().quit(1)
+		return
+	_fight.up_at_once = 0
+	_fight.grab_sabotage = _grab_sabotage
+	await _seconds(NightGun.TAKE_SECONDS + 0.5)
+	if not await _wait_for(_fight.ring_out, 4.0):
+		problems.append("navigation map never became ready")
+	# 1. Solo grab with camera shake disabled: gun locked, fear edge active, view pulled to holder's face.
+	var aim_fwd: Vector3 = Vector3(NightRange.FACING.x, 0.0, NightRange.FACING.z).normalized()
+	var right: Vector3 = aim_fwd.cross(Vector3.UP).normalized()
+	var r1: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 2.4, &"runner")
+	var grabbed1: bool = await _wait_for(_fight.is_player_grabbed, 4.5)
+	var fired_while_held: bool = false
+	var reloaded_while_held: bool = false
+	var fear_now: float = 0.0
+	var face_dot: float = -1.0
+	var cam_off: float = 0.0
+	if not grabbed1:
+		problems.append("runner did not grab player (mode=%d dist=%.2f)" % [r1.mode, _range_distance(r1)])
+	else:
+		var rounds_before: int = _gun.rounds
+		var can_fire_held: bool = _gun.can_fire()
+		var fire_ret: bool = _gun.fire()
+		primary_click()
+		fired_while_held = can_fire_held or fire_ret or (_gun.rounds != rounds_before)
+		reloaded_while_held = _gun.reload()
+		if fired_while_held:
+			problems.append("gun fired while grabbed (can_fire=%s fire=%s rounds=%d->%d)" % [can_fire_held, fire_ret, rounds_before, _gun.rounds])
+		if reloaded_while_held:
+			problems.append("gun reloaded while grabbed")
+		await _seconds(0.45)
+		fear_now = _fight.fear_level()
+		var holder: ZombieActor = _fight.zombie_by_id(_fight.state.held_by(_fight.player_id))
+		if holder != null:
+			var to_face: Vector3 = (holder.head_point() - _player.eye_position()).normalized()
+			face_dot = _player.view_direction().dot(to_face)
+		var cam: Camera3D = _player.active_camera()
+		cam_off = maxf(absf(cam.h_offset), absf(cam.v_offset))
+		if fear_now < 0.30:
+			problems.append("fear overlay too low while grabbed (%.2f)" % fear_now)
+		if face_dot < 0.70:
+			problems.append("view did not pull to holder face (dot=%.2f)" % face_dot)
+		if cam_off >= 0.0005:
+			problems.append("camera shook despite KEY_SHAKE=0 (offset=%.5f)" % cam_off)
+		await _shot("g01_grabbed_face", true)
+	# 2. Rescue by 1 SurvivorAI friend with pistol: shouts, frees player, unlocks gun, 1 s immunity holds.
+	var spoke_flag: Dictionary = {"heard": false}
+	_fight.spoke.connect(func(_who: String, _text: String) -> void: spoke_flag["heard"] = true)
+	var freed_ok: bool = false
+	var immune_after: float = 0.0
+	if grabbed1:
+		var friend_at: Vector3 = _player.global_position + right * 2.8 - aim_fwd * 1.4
+		var ai: SurvivorAI = _fight.spawn_friend(SurvivorAI.Role.PISTOL, "Pavel", friend_at, 12)
+		if ai == null:
+			problems.append("could not spawn rescue friend")
+		else:
+			freed_ok = await _wait_for(func() -> bool:
+				return not _fight.is_player_grabbed() and not _fight.is_player_dead(), 6.0)
+			if not freed_ok:
+				problems.append("friend failed to rescue grabbed player within 6.0 s")
+			else:
+				immune_after = float(_fight.state.survivors[_fight.player_id]["immune"])
+				if _gun.locked:
+					problems.append("gun stayed locked after rescue")
+				if immune_after <= 0.0:
+					problems.append("no grab immunity after rescue (%.2f)" % immune_after)
+				if not bool(spoke_flag["heard"]):
+					problems.append("friend did not speak during rescue")
+				await _shot("g02_friend_rescue", true)
+	# 3. Solo grab with no friend -> death, snow view, and range end card.
+	_fight.clear_friends()
+	GameSettings.set_value(GameSettings.KEY_SHAKE, old_shake)
+	for z: ZombieActor in _fight.active_zombies():
+		_fight.state.remove_zombie(z.zombie_id)
+		z.die(Vector3.BACK, true)
+		z.visible = false
+		z.process_mode = Node.PROCESS_MODE_DISABLED
+	_fight.state.survivors[_fight.player_id]["immune"] = 0.0
+	await _frames(4)
+	var r2: ZombieActor = _fight.spawn_at(_player.global_position + aim_fwd * 2.2, &"runner")
+	var grabbed2: bool = await _wait_for(_fight.is_player_grabbed, 4.5)
+	var died_ok: bool = false
+	var end_ok: bool = false
+	if not grabbed2:
+		problems.append("second runner did not grab player (mode=%d)" % r2.mode)
+	else:
+		died_ok = await _wait_for(_fight.is_player_dead, 8.0)
+		if not died_ok:
+			problems.append("solo grab did not kill player within 8.0 s")
+		else:
+			await _seconds(0.7)
+			await _shot("g03_death_snow", true)
+			var wait_end: float = NightFight.DEATH_VIEW_SECONDS + _fight.config.death_fade_seconds + 2.5
+			end_ok = await _wait_for(_fight_hud.is_end_shown, wait_end)
+			if not end_ok:
+				problems.append("range end card did not appear after death")
+			else:
+				await _seconds(0.9)
+				await _shot("g04_end_card", true)
+	print("GRAB_REPORT grabbed1=%s fired_held=%s fear=%.2f face_dot=%.2f cam_off=%.5f freed=%s immune=%.2f spoke=%s died=%s end=%s" % [
+			grabbed1, fired_while_held, fear_now, face_dot, cam_off, freed_ok, immune_after, bool(spoke_flag["heard"]), died_ok, end_ok])
+	if problems.is_empty():
+		print("GRAB_OK")
+	else:
+		print("GRAB_FAIL " + "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
 
 
 ## --range-test with --range-crowd=N: N of the dead up at once on the range, then the frame rate over six seconds
@@ -2531,6 +2653,35 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event is InputEventMouse:
 			_station_mouse(event)
 		return
+	if _fight != null and _fight.is_player_dead():
+		if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo \
+				and (event as InputEventKey).physical_keycode == KEY_ESCAPE:
+			if _fight_hud == null or not _fight_hud.is_end_shown():
+				_set_menu_open(not _menu.visible)
+		return
+	var player_grabbed: bool = _fight != null and _fight.is_player_grabbed()
+	if player_grabbed and not _menu.visible:
+		if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+			var gkey: Key = (event as InputEventKey).physical_keycode
+			if gkey == KEY_ESCAPE:
+				if _settings.visible:
+					_show_settings(false)
+				else:
+					_set_menu_open(not _menu.visible)
+			elif gkey == KEY_E or gkey == KEY_SPACE:
+				_fight.struggle()
+			return
+		if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			var gturn: Vector2 = (event as InputEventMouseMotion).screen_relative * LOOK_SPEED * GameSettings.mouse_sensitivity() * 0.15
+			_player.add_look(-gturn.x, -gturn.y)
+			return
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				return
+			if (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+				_fight.struggle()
+		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
 		if _phone.is_up():
@@ -2687,7 +2838,9 @@ func _process(delta: float) -> void:
 	_tick_crate_and_gun(delta)
 	_update_talk_hud()
 	_notice_left = maxf(_notice_left - delta, 0.0)
-	if _phone.is_aiming():
+	if _fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead()):
+		_prompt.text = ""
+	elif _phone.is_aiming():
 		_prompt.text = AIM_PROMPT
 	elif _phone.is_up():
 		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
@@ -2699,9 +2852,10 @@ func _process(delta: float) -> void:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
 
 
-## The keys move the player: not in the menu, not at the arcade or the PC, and with the phone up only in the camera mode.
+## The keys move the player: not in the menu, not at the arcade or the PC, not while grabbed/dead, and with the phone up only in the camera mode.
 func _can_walk() -> bool:
-	return not _menu.visible and _station == null and (not _phone.is_up() or _phone.is_aiming())
+	return not _menu.visible and _station == null and (not _phone.is_up() or _phone.is_aiming()) \
+			and not (_fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead()))
 
 
 ## The camera mode (Foťák open with the phone up): the mouse turns the view, the left button takes a

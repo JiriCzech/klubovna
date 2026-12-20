@@ -80,6 +80,7 @@ var _target_bs_frown: float = 0.0
 var _cur_bs_smile: float = 0.0
 var _cur_bs_shock: float = 0.0
 var _cur_bs_frown: float = 0.0
+var _mouth_dirty: bool = true
 
 var _blink_timer: float = 3.2
 var _blink_elapsed: float = -1.0
@@ -166,6 +167,7 @@ func _apply_age(look: CharacterAppearance) -> void:
 	if _posture != null:
 		_posture.stoop_degrees = CharacterAge.stoop_degrees(look.age)
 		_posture.head_scale = CharacterAge.head_scale(look.age)
+		_posture.active = absf(_posture.stoop_degrees) > 0.01 or absf(_posture.head_scale - 1.0) > 0.005
 	_update_model_rest()
 
 
@@ -443,6 +445,7 @@ func set_eye_tracking_enabled(enabled: bool) -> void:
 
 func set_expression(state: ExpressionState) -> void:
 	_expression_state = state
+	_mouth_dirty = true
 	if _face_modifier == null:
 		return
 
@@ -623,6 +626,7 @@ func _resolve_rig_nodes() -> void:
 
 
 func _resolve_head_mesh() -> void:
+	_mouth_dirty = true
 	_head_mesh = _skeleton.get_node_or_null("Char_Head") as MeshInstance3D if _skeleton != null else null
 	_idx_bs_smile = -1
 	_idx_bs_shock = -1
@@ -805,6 +809,8 @@ func _schedule_next_blink() -> void:
 func _update_blink(delta: float) -> void:
 	if _face_modifier == null:
 		return
+	if _blink_elapsed < 0.0 and not auto_blink_enabled:
+		return
 
 	if _blink_elapsed >= 0.0:
 		_blink_elapsed += delta
@@ -828,10 +834,21 @@ func _update_blink(delta: float) -> void:
 func _update_mouth_blend_shapes(delta: float) -> void:
 	if _head_mesh == null:
 		return
-	var w: float = 1.0 - exp(-12.0 * delta)
-	_cur_bs_smile = lerpf(_cur_bs_smile, _target_bs_smile, w)
-	_cur_bs_shock = lerpf(_cur_bs_shock, _target_bs_shock, w)
-	_cur_bs_frown = lerpf(_cur_bs_frown, _target_bs_frown, w)
+	var settled: bool = (absf(_cur_bs_smile - _target_bs_smile) < 0.001
+			and absf(_cur_bs_shock - _target_bs_shock) < 0.001
+			and absf(_cur_bs_frown - _target_bs_frown) < 0.001)
+	if settled and not _mouth_dirty:
+		return
+	if settled:
+		_cur_bs_smile = _target_bs_smile
+		_cur_bs_shock = _target_bs_shock
+		_cur_bs_frown = _target_bs_frown
+		_mouth_dirty = false
+	else:
+		var w: float = 1.0 - exp(-12.0 * delta)
+		_cur_bs_smile = lerpf(_cur_bs_smile, _target_bs_smile, w)
+		_cur_bs_shock = lerpf(_cur_bs_shock, _target_bs_shock, w)
+		_cur_bs_frown = lerpf(_cur_bs_frown, _target_bs_frown, w)
 
 	if _idx_bs_smile >= 0:
 		_head_mesh.set_blend_shape_value(_idx_bs_smile, _cur_bs_smile)
@@ -865,6 +882,14 @@ func _update_spring_impulse(delta: float) -> void:
 		_model_root.rotation = _model_rest_rot + Vector3(deg_to_rad(3.2 * hop), deg_to_rad(4.2 * osc), deg_to_rad(-2.4 * osc)) * _impulse_strength
 		_spring_simulator.set_external_force(Vector3(0.42 * osc, 0.22 * hop, 0.28 * env) * _impulse_strength)
 	else:
+		if _model_root.position.distance_squared_to(_model_rest_pos) < 0.000001 \
+				and _model_root.rotation.distance_squared_to(_model_rest_rot) < 0.000001:
+			_model_root.position = _model_rest_pos
+			_model_root.rotation = _model_rest_rot
+			if _spring_simulator.active:
+				_spring_simulator.set_external_force(Vector3.ZERO)
+			return
 		_model_root.position = _model_root.position.lerp(_model_rest_pos, 1.0 - exp(-16.0 * delta))
 		_model_root.rotation = _model_root.rotation.lerp(_model_rest_rot, 1.0 - exp(-16.0 * delta))
-		_spring_simulator.set_external_force(Vector3.ZERO)
+		if _spring_simulator.active:
+			_spring_simulator.set_external_force(Vector3.ZERO)

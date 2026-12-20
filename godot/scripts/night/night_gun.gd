@@ -54,6 +54,8 @@ const HIT_FLASH_SECONDS: float = 0.16
 var has_gun: bool = false
 ## The right button is held with nothing else to do on it (the game sets it).
 var aiming: bool = false
+## The player cannot fire or reload while held or dead (`NightFight` sets this).
+var locked: bool = false
 ## How open the crosshair is (0 to 1), and a hit just made: 1 right after it, falling to 0; `hit_head` for a head.
 var bloom: float = 0.0
 var hit_flash: float = 0.0
@@ -175,8 +177,26 @@ func set_busy(busy: bool) -> void:
 	_busy = busy
 
 
+## Pins or frees the gun hand (while grabbed or dead): clears queued trigger pulls and aiming.
+func set_locked(is_locked: bool) -> void:
+	locked = is_locked
+	if locked:
+		_queued = false
+		aiming = false
+
+
+## Shows or hides the held pistol mesh; when hidden, releases the character's item hold so nothing floats in death views.
+func set_rig_visible(shown: bool) -> void:
+	if _pistol != null and is_instance_valid(_pistol):
+		_pistol.visible = shown
+	if not shown and _player != null and _player.rig != null:
+		var hold: CharacterItemHold = _player.rig.item_hold()
+		if hold != null:
+			hold.drop()
+
+
 func can_fire() -> bool:
-	return has_gun and not _busy and _take_t < 0.0 and _reload_left <= 0.0 and _fire_left <= 0.0
+	return has_gun and not _busy and not locked and _take_t < 0.0 and _reload_left <= 0.0 and _fire_left <= 0.0
 
 
 func reloading() -> bool:
@@ -187,7 +207,7 @@ func reloading() -> bool:
 func fire() -> bool:
 	if not can_fire():
 		# Clicked a moment too early: the round goes as soon as the gun is ready.
-		if has_gun and not _busy and _take_t < 0.0 and _reload_left <= 0.0 and rounds > 0 and _fire_left <= FIRE_BUFFER:
+		if has_gun and not _busy and not locked and _take_t < 0.0 and _reload_left <= 0.0 and rounds > 0 and _fire_left <= FIRE_BUFFER:
 			_queued = true
 		return false
 	_queued = false
@@ -235,7 +255,7 @@ func fire() -> bool:
 
 ## A new magazine. True when one went in.
 func reload() -> bool:
-	if not has_gun or _busy or _reload_left > 0.0 or _take_t >= 0.0 or spare <= 0 or rounds >= _config.magazine_size:
+	if not has_gun or _busy or locked or _reload_left > 0.0 or _take_t >= 0.0 or spare <= 0 or rounds >= _config.magazine_size:
 		return false
 	var moved: int = mini(_config.magazine_size - rounds, spare)
 	rounds += moved
@@ -437,7 +457,7 @@ func _process(delta: float) -> void:
 		return
 	_fire_left = maxf(_fire_left - delta, 0.0)
 	_reload_left = maxf(_reload_left - delta, 0.0)
-	if _queued and _fire_left <= 0.0:
+	if _queued and not locked and _fire_left <= 0.0:
 		_queued = false
 		fire()
 	if _take_t >= 0.0:
@@ -464,7 +484,7 @@ func _process(delta: float) -> void:
 	var camera: Camera3D = _player.active_camera()
 	bloom *= exp(-BLOOM_CLOSE * delta)
 	hit_flash = maxf(hit_flash - delta / HIT_FLASH_SECONDS, 0.0)
-	_aim = move_toward(_aim, 1.0 if aiming and not _busy and _take_t < 0.0 and _reload_left <= 0.0 else 0.0, delta * AIM_SPEED)
+	_aim = move_toward(_aim, 1.0 if aiming and not _busy and not locked and _take_t < 0.0 and _reload_left <= 0.0 else 0.0, delta * AIM_SPEED)
 	_punch *= exp(-14.0 * delta)
 	_update_fov(camera)
 	_update_view(delta, camera)
@@ -473,7 +493,7 @@ func _process(delta: float) -> void:
 ## The view narrows while aiming and jumps a little wider at a shot. The camera's own field of view is kept and
 ## put back: with the hands busy (a focus view blends its own) it is let go at once.
 func _update_fov(camera: Camera3D) -> void:
-	var wanted: bool = not _busy and (_aim > 0.001 or _punch > 0.02)
+	var wanted: bool = not _busy and not locked and (_aim > 0.001 or _punch > 0.02)
 	if _fov_camera != null and (not wanted or camera != _fov_camera):
 		if is_instance_valid(_fov_camera):
 			_fov_camera.fov = _fov_base
@@ -491,7 +511,7 @@ func _update_view(delta: float, camera: Camera3D) -> void:
 	var hold: CharacterItemHold = _player.rig.item_hold()
 	if hold == null or hold.card == null:
 		return
-	_lowered = move_toward(_lowered, 1.0 if _busy else 0.0, delta * 3.0)
+	_lowered = move_toward(_lowered, 1.0 if (_busy or locked) else 0.0, delta * (8.0 if locked else 3.0))
 	var speed: float = Vector2(_player.velocity.x, _player.velocity.z).length()
 	_bob_time += delta * (4.0 + speed * 2.6)
 	var sway: float = clampf(speed / PlayerController.RUN_SPEED, 0.0, 1.0)
