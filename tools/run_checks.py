@@ -18,6 +18,12 @@ fails on any GDScript warning; the windowed autotests do not show warnings. Then
     window    card hold look-check, game autotest, room look-check, wardrobe line-up, creator autotest,
               finale autotest (window)
     all       headless and window (default)
+    fight     what the shooting and the dead depend on, none of it in "all": the finale logic and fight voices
+              tests, then the range, the turn of the evening, the crate and the policeman, the night's props (window)
+    building  what depends on the room's and the yard's shape, most of it not in "all": the evening and arcade/PC
+              logic tests, the arrival, the arcade and PC, the turn, the policeman, the night's props, the room
+              look-check and the three outside look-checks (window). The devices part is left out: its lights-off
+              check fails when it runs alone, with a cold stove.
 
 Writes one log per step and summary.txt into DIR (pictures of the window steps into subfolders).
 The last line of summary.txt is CHECKS_OK (exit code 0) or CHECKS_FAIL (exit code 1). It fails on a
@@ -63,6 +69,13 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "devices": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--devices-test={out}"]),
     "creator": (300, ["res://scenes/creator/character_creator.tscn", *WINDOW, "--", "--autotest={out}"]),
     "finale": (300, ["res://scenes/finale/zombie_finale.tscn", *WINDOW, "--", "--finale-test={out}"]),
+    "range": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--range-test={out}"]),
+    "turn": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--turn-test={out}"]),
+    "police": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--police-test={out}"]),
+    "night_props": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--night-props-test={out}"]),
+    "outside": (400, [*WINDOW, "--script", "res://tests/outside_evening_look.gd", "--", "--out={out}"]),
+    "front_window": (300, [*WINDOW, "--script", "res://tests/front_window_outside_look.gd", "--", "--out={out}"]),
+    "title": (300, [*WINDOW, "--script", "res://tests/title_look.gd", "--", "--out={out}"]),
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
@@ -79,12 +92,17 @@ MODES: dict[str, list[str]] = {
     "finale": ["warnings", "finale_logic", "finale"],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
             "finale_logic", "intro_logic", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
+    "fight": ["warnings", "finale_logic", "fight_audio", "range", "turn", "police", "night_props"],
+    "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
+                 "outside", "front_window", "title"],
 }
-WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale"}
+WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale", "range", "turn",
+                 "police", "night_props", "outside", "front_window", "title"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
     r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
+    r"|FIGHT_VOICES_OK|RANGE_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
