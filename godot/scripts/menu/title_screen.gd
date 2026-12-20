@@ -58,18 +58,18 @@ var _credits_layer: Control = null
 var _credits: CreditsPanel = null
 var _time: float = 0.0
 var _shots_dir: String = ""
+var _force_ruined: bool = false
 
 
 func _ready() -> void:
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--shots="):
 			_shots_dir = arg.trim_prefix("--shots=")
-		elif arg.begins_with("--autotest="):
-			# The exported game cannot be started on another scene; this is how its game test runs.
+		elif arg == "--ruined":
+			_force_ruined = true
+		elif arg.begins_with("--autotest=") or arg.begins_with("--evening-fight-test="):
+			# The exported game cannot be started on another scene; this is how its game tests run.
 			get_tree().change_scene_to_file.call_deferred(App.CLUBHOUSE_SCENE)
-			return
-		elif arg.begins_with("--finale-test=") or arg.begins_with("--finale-look="):
-			get_tree().change_scene_to_file.call_deferred(App.FINALE_SCENE)
 			return
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	theme = UiKit.theme()
@@ -154,7 +154,10 @@ func _build_backdrop() -> void:
 			night.name = "Night"
 			_world.add_child(night)
 			night.setup(_room, _arena)
-			night.set_waiting()
+			if EveningStart.ruined or _force_ruined:
+				night.set_ruined(_world)
+			else:
+				night.set_waiting()
 			# The one who comes: the player's character, as dressed in Šatní skříň.
 			arrival = ArrivalScene.new()
 			arrival.name = "Arrival"
@@ -232,9 +235,15 @@ func _build_menu() -> void:
 	_menu.add_child(_first_item)
 	# The evening at the moment it turns (plan_konec_vecera): the same game, started late. For testing the ending.
 	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
+		EveningStart.ruined = false
+		if night != null:
+			night.clear_ruined()
 		EveningStart.mode = EveningStart.Mode.TURN
 		App.go_to(App.CLUBHOUSE_SCENE)))
 	_menu.add_child(UiKit.menu_item("Střelnice", func() -> void:
+		EveningStart.ruined = false
+		if night != null:
+			night.clear_ruined()
 		EveningStart.mode = EveningStart.Mode.RANGE
 		EveningStart.range_no_grab = false
 		App.go_to(App.CLUBHOUSE_SCENE)))
@@ -299,6 +308,12 @@ func _show_credits(open: bool) -> void:
 func _play() -> void:
 	if _arriving:
 		return
+	if EveningStart.ruined or _force_ruined:
+		EveningStart.ruined = false
+		_force_ruined = false
+		if night != null:
+			night.clear_ruined()
+			night.set_waiting()
 	var has_character: bool = CharacterStore.load_character() != null
 	if not has_character and CharacterCatalog.load_default() != null:
 		App.go_to(App.CREATOR_SCENE)

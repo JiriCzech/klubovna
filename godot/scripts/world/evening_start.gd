@@ -19,11 +19,13 @@ extends RefCounted
 ## - `RANGE`: the standalone arcade shooting range ("Střelnice"): straight outside the gate with endless magazines,
 ##   waves, kill/streak counter, best score saved locally, and optional `range_no_grab` tuning switch.
 ##
+## - `FIGHT`: instant rematch straight outside into the evening fight ("Znovu ven").
+##
 ## Use: `EveningStart.mode = EveningStart.Mode.ARRIVED` (with `stand_at` and `look_at`), then change to the clubhouse
 ## scene. The scene reads the mode once with `take()`, which also puts it back to `DEFAULT`, so a later start never
 ## inherits it.
 
-enum Mode { DEFAULT, ARRIVAL, ARRIVED, TURN, RANGE }
+enum Mode { DEFAULT, ARRIVAL, ARRIVED, TURN, RANGE, FIGHT }
 
 ## Metres inside the door where the player stands at the start of `ARRIVAL`.
 const DOORWAY_DEPTH: float = 0.7
@@ -31,6 +33,8 @@ const DOORWAY_DEPTH: float = 0.7
 static var mode: Mode = Mode.DEFAULT
 ## When `mode == Mode.RANGE`, disables grabs for gun tuning.
 static var range_no_grab: bool = false
+## Set to true when the evening fight ends in death so the title screen renders the ruined clubhouse state.
+static var ruined: bool = false
 ## For `ARRIVED`: the floor point the player stands on and the point the eyes look at.
 static var stand_at: Vector3 = Vector3.ZERO
 static var look_at: Vector3 = Vector3.FORWARD

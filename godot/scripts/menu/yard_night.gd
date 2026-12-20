@@ -38,6 +38,8 @@ var _time: float = 0.0
 var _gust_start: float = 6.0
 var _gust_length: float = 3.2
 var _dust: Array[GPUParticles3D] = []
+var _ruined_boards: NightBoards = null
+var _ruined_police: NightPolice = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -63,6 +65,53 @@ func set_waiting() -> void:
 		_arena.set_porch_light(0.0)
 		_arena.set_window_light(0.0)
 		_arena.set_house_smoke(false)
+		_arena.set_aftermath(false)
+
+
+## After the evening fight ends in death: open door, dying embers, tucked front curtains, boarded front window,
+## mains out, gate swung open, aftermath debris and the silent patrol car with its beacon turning.
+func set_ruined(world: Node) -> void:
+	if _room != null:
+		_room.set_lamp_level(0.0)
+		for light_id: String in RoomLook.LIGHTS:
+			_room.set_light_level(light_id, 0.0)
+		_room.set_fire_level(0.12)
+		_room.set_door_open(0.82)
+		_room.set_curtains_tucked("front_window", 1.0)
+		if _ruined_boards == null and _room.data.has("front_window"):
+			_ruined_boards = NightBoards.new()
+			_ruined_boards.name = "RuinedBoards_front"
+			add_child(_ruined_boards)
+			_ruined_boards.setup(_room, "front_window", 4, 0.0)
+			_ruined_boards.seal_instantly()
+	if _arena != null:
+		_arena.set_porch_light(0.0)
+		_arena.set_window_light(0.05)
+		_arena.set_street_power(0.0)
+		_arena.set_house_smoke(false)
+		_arena.set_gate_open(1.0)
+		_arena.set_aftermath(true)
+		if _ruined_police == null and world != null and NightPolice.assets_available():
+			_ruined_police = NightPolice.new()
+			_ruined_police.name = "RuinedPolice"
+			_ruined_police.arena_override = _arena
+			world.add_child(_ruined_police)
+			_ruined_police.setup(_room, world, null)
+			_ruined_police.place_aftermath_ready(true)
+
+
+func clear_ruined() -> void:
+	if _ruined_boards != null and is_instance_valid(_ruined_boards):
+		_ruined_boards.queue_free()
+		_ruined_boards = null
+	if _ruined_police != null and is_instance_valid(_ruined_police):
+		_ruined_police.queue_free()
+		_ruined_police = null
+	if _room != null:
+		_room.set_curtains_tucked("front_window", 0.0)
+	if _arena != null:
+		_arena.set_street_power(1.0)
+		_arena.set_gate_open(0.0)
 		_arena.set_aftermath(false)
 
 

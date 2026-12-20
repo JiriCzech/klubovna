@@ -85,6 +85,8 @@ var sounds_played: Dictionary[StringName, int] = {}
 var _room: ClubhouseRoom = null
 var _world: Node = null
 var _yard: NightYard = null
+## Optional arena when used outside `NightYard` (for the ruined title screen).
+var arena_override: FinaleArena = null
 var _info: Dictionary = {}
 var _car: Node3D = null
 var _door: Node3D = null
@@ -126,15 +128,22 @@ static func assets_available() -> bool:
 	return ResourceLoader.exists(CAR_SCENE) and FileAccess.file_exists(CAR_JSON)
 
 
+func _arena_ref() -> FinaleArena:
+	if _yard != null and _yard.arena != null:
+		return _yard.arena
+	return arena_override
+
+
 ## Builds the car and the policeman ahead of time, out of sight. Safe to call twice.
 func prepare() -> void:
-	if _prepared or not assets_available() or _yard == null or _yard.arena == null:
+	if _prepared or not assets_available() or _arena_ref() == null:
 		return
 	_prepared = true
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(CAR_JSON))
 	_info = parsed if parsed is Dictionary else {}
 	_build_car()
-	_build_policeman()
+	if _yard != null:
+		_build_policeman()
 	_build_sounds()
 	_car.visible = false
 
@@ -170,6 +179,62 @@ func call_out() -> void:
 ## Where the car stands when it has stopped (on the ground).
 func car_stop() -> Vector3:
 	return _ground(CAR_STOP)
+
+
+## World point at the patrol car's driver door (used by the evening fight).
+func driver_door_point() -> Vector3:
+	if _car != null:
+		return _ground(_car.global_transform * ClubhouseRoom._vec(_info.get("driver_out", [-1.45, 0.0, -0.475])))
+	return car_stop() + Vector3(-1.45, 0.0, -0.48)
+
+
+## Places the patrol car stopped with its door open, siren silent, and beacon flashing (`for_menu` omits the policeman).
+func place_aftermath_ready(for_menu: bool = false) -> void:
+	prepare()
+	if not _prepared or _car == null:
+		return
+	_car.visible = true
+	_place_car(1.0)
+	if _door != null:
+		_door.rotation.y = deg_to_rad(-float(_info.get("door_open_deg", 62.0)))
+	if _siren != null:
+		_siren.stop()
+	if for_menu:
+		if policeman != null:
+			policeman.visible = false
+			policeman.process_mode = Node.PROCESS_MODE_DISABLED
+	else:
+		_step_out()
+		_aiming = false
+		_fall = 1.0
+		policeman.collision_layer = 0
+		policeman.rig.transform = CharacterAction.fall_transform(Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO), Vector3.BACK, 1.0)
+		if not _dropped and _pistol != null:
+			_dropped = true
+			var hold: CharacterItemHold = policeman.rig.item_hold()
+			if hold != null:
+				hold.drop()
+			var where: Vector3 = policeman.global_position + Vector3(0.45, 0.0, 0.35)
+			_pistol.top_level = false
+			_pistol.reparent(self, true)
+			_pistol.global_transform = Transform3D(Basis(Vector3.UP, _rng.randf() * TAU) * Basis(Vector3.BACK, PI * 0.5), _ground(where) + Vector3.UP * 0.02)
+	phase = Phase.DONE
+	_tick_beacon()
+
+
+## Hands the fallen policeman over to rise as one of the dead; keeps his dropped pistol on the snow.
+func take_policeman_for_rise() -> Dictionary:
+	if policeman == null:
+		return {}
+	var data: Dictionary = {
+		"position": policeman.global_position,
+		"facing": -policeman.global_basis.z,
+		"appearance": policeman.appearance,
+	}
+	policeman.visible = false
+	policeman.process_mode = Node.PROCESS_MODE_DISABLED
+	policeman.collision_layer = 0
+	return data
 
 
 func policeman_down() -> bool:
@@ -537,7 +602,7 @@ func _step_out() -> void:
 	policeman.process_mode = Node.PROCESS_MODE_INHERIT
 	policeman.visible = true
 	var out: Vector3 = _car.global_transform * ClubhouseRoom._vec(_info.get("driver_out", [-1.45, 0.0, -0.475]))
-	var gate: Vector3 = _yard.arena.point("gate_middle")
+	var gate: Vector3 = _arena_ref().point("gate_middle")
 	policeman.place_at(_ground(out), Vector3(gate.x - out.x, 0.0, gate.z - out.z))
 	_voice.global_position = policeman.global_position + Vector3.UP * 1.5
 	_say_sound("radio_chatter", -8.0)
@@ -726,7 +791,8 @@ func _say_sound(sound: String, volume_db: float, at: Vector3 = Vector3.INF) -> v
 
 
 func _ground(p: Vector3) -> Vector3:
-	return Vector3(p.x, _yard.arena.ground_height(p.x, p.z, p.y) + 0.02, p.z)
+	var a: FinaleArena = _arena_ref()
+	return Vector3(p.x, a.ground_height(p.x, p.z, p.y) + 0.02, p.z) if a != null else p
 
 
 static func _flat_distance(a: Vector3, b: Vector3) -> float:

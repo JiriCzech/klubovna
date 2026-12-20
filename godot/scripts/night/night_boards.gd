@@ -166,6 +166,38 @@ func inward() -> Vector3:
 	return _inward
 
 
+## Seals every remaining board instantly with plain nails driven home (used by the ruined menu state).
+func seal_instantly() -> void:
+	_loose = -1
+	_nails.clear()
+	_hot_nail = -1
+	_swing = -1.0
+	active = false
+	if _ghost != null:
+		_ghost.visible = false
+	if _hammer != null:
+		_hammer.visible = false
+	while boards_up < slots:
+		var index: int = boards_up
+		var pivot: Node3D = Node3D.new()
+		pivot.name = "Board_%d" % index
+		add_child(pivot)
+		var look: MeshInstance3D = _board_visual()
+		if look != null:
+			pivot.add_child(look)
+		_boards.append(pivot)
+		pivot.global_transform = _board_pose(index, _tilts[index], 0.0)
+		var plain: StandardMaterial3D = _nail_plain()
+		for side: int in range(2):
+			var nail: Node3D = _make_nail()
+			pivot.add_child(nail)
+			var x: float = (_length * 0.5 - NAIL_FROM_END) * (-1.0 if side == 0 else 1.0)
+			var out: float = NAIL_OUT[BLOWS_PER_NAIL] + BOARD_SIZE.z * 0.5 + 0.002
+			nail.position = Vector3(x, 0.0, out)
+			(nail.get_child(1) as MeshInstance3D).material_override = plain
+		boards_up += 1
+
+
 ## Boarding starts: the first board shows.
 func begin() -> void:
 	if active or is_done():

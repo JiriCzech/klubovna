@@ -1,13 +1,19 @@
 class_name NightFight
 extends Node
-## Owner of outdoor zombie combat (`plan_finale_arkada`, F2–F3): wraps `FinaleState` as the single
-## authority for zombie health, grabs, bites, and survival, drives hunting waves, directional cues,
-## behind-player audio warnings, kill streaks, and best-score persistence for "Střelnice".
-## Also implements the host interface expected by `SurvivorAI` for Stage F3.
+## Owner of outdoor zombie combat (`plan_finale_arkada`, F2–F5): wraps `FinaleState` as the single
+## authority for zombie health, grabs, bites, and survival, drives hunting waves for "Střelnice" and
+## the escalated evening fight outside (`start_evening()`): policeman rising, ammo pickups, friend
+## magazine throws, directional side calls, patrol car last stand, risen friends, end card and tune.
 
 signal spoke(speaker: String, text: String)
 
+enum EveningStage { NONE, YARD, TO_CAR, LAST_STAND }
+
 const BEST_PATH: String = "user://range_best.json"
+const END_TUNE: AudioStream = preload("res://assets/music/end_tune.ogg")
+const END_TUNE_DB: float = -12.0
+const END_TUNE_FADE_IN_SEC: float = 4.0
+const END_TUNE_FADE_OUT_SEC: float = 0.6
 const DEFAULT_BODIES: int = 34
 const DEFAULT_UP_AT_ONCE: int = 14
 const RING_WAIT_STEPS: int = 180
@@ -17,11 +23,22 @@ const DEATH_VIEW_SECONDS: float = 2.2
 const DEATH_CAMERA_FAR: float = 90.0
 const LOWPASS_NORMAL_HZ: float = 20500.0
 const LOWPASS_GRAB_HZ: float = 850.0
+const CUT_OFF_Z: float = 23.5
+const CAR_TRY_DISTANCE: float = 3.4
+const CAR_AUTO_TRY_SEC: float = 4.5
+const AMMO_PICKUP_ROUNDS: int = 24
+const FRIEND_MAG_ROUNDS: int = 12
+const MAX_FRIEND_THROWS: int = 2
+const SIDE_CALL_COOLDOWN: float = 7.5
+const FRIEND_ROLES: Array[SurvivorAI.Role] = [SurvivorAI.Role.PISTOL, SurvivorAI.Role.HATCHET, SurvivorAI.Role.TORCH]
 const WAVE_CUES: Array[StringName] = [&"z_growl_long", &"z_moan_long"]
 const BEHIND_STEPS: Array[StringName] = [&"step_snow_1", &"step_snow_2", &"step_snow_3"]
 const WAVE_SIDES: Array[Vector3] = [Vector3(-1.0, 0.0, 0.35), Vector3(1.0, 0.0, 0.35), Vector3(0.0, 0.0, 1.0)]
 
 var running: bool = false
+var evening_mode: bool = false
+var evening_stage: EveningStage = EveningStage.NONE
+var evening_sabotage: bool = false
 var grab_enabled: bool = true
 var grab_sabotage: bool = false
 var wave_mode: bool = true
@@ -33,8 +50,11 @@ var send_gap: float = 0.25
 
 var config: FinaleConfig = null
 var state: FinaleState = null
+var director: FinaleDirector = null
 var yard: NightYard = null
 var arena: FinaleArena = null
+var police: NightPolice = null
+var room: ClubhouseRoom = null
 var gun: NightGun = null
 var audio: FinaleAudio = null
 var player: PlayerController = null
@@ -59,6 +79,13 @@ var best_kills: int = 0
 var best_wave: int = 0
 var best_streak_saved: int = 0
 var best_path: String = BEST_PATH
+var policeman_zombie: ZombieActor = null
+var risen_friends: int = 0
+var side_calls: int = 0
+var friend_throws: int = 0
+var starter_tried: bool = false
+var cut_off_triggered: bool = false
+var ammo_taken: Dictionary[String, bool] = {}
 
 var _send_left: float = 0.0
 var _rest_left: float = 0.0
@@ -68,6 +95,9 @@ var _wave_side: Vector3 = Vector3.BACK
 var _ring_due: int = 0
 var _use_first_ring: bool = false
 var _behind_left: float = 0.0
+var _side_call_left: float = 0.0
+var _car_near_time: float = 0.0
+var _throw_cooldown: float = 0.0
 var _last_part_by_zombie: Dictionary[int, StringName] = {}
 var _fear: float = 0.0
 var _last_fear_sent: float = -1.0
@@ -80,8 +110,16 @@ var _lowpass_hz: float = LOWPASS_NORMAL_HZ
 var _lowpass_target: float = LOWPASS_NORMAL_HZ
 var _lowpass_active: bool = false
 var _ring_player: AudioStreamPlayer = null
+var _end_tune: AudioStreamPlayer = null
+var _end_tune_tween: Tween = null
 var _ai_by_id: Dictionary[int, SurvivorAI] = {}
+var _adopted_friends: Dictionary[int, bool] = {}
+var _risen_actors: Array[ZombieActor] = []
+var _ammo_nodes: Dictionary[String, Dictionary] = {}
+var _car_zone: InteractZone = null
+var _flying_mags: Array[Dictionary] = []
 var _next_friend_id: int = 2
+var _next_extra_zombie_id: int = 900
 var _catalog: CharacterCatalog = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
@@ -164,6 +202,7 @@ func _make_ring_stream() -> AudioStreamWAV:
 
 
 func _exit_tree() -> void:
+	stop_end_tune(true)
 	var idx: int = _lowpass_index()
 	if idx >= 0:
 		AudioServer.remove_bus_effect(0, idx)
@@ -173,26 +212,16 @@ func _exit_tree() -> void:
 		_ring_player.stream = null
 
 
-## Starts the shooting range on the lane outside the gate (`grab_enabled` off keeps the gun-tuning mode).
-func start_range(p_grab_enabled: bool = true, p_wave_mode: bool = true, p_crowd_target: int = 0,
-		p_use_first_ring: bool = false) -> bool:
-	if running or yard == null or not yard.is_dark():
-		return false
+func _reset_common_state(p_grab_enabled: bool) -> void:
 	config = FinaleConfig.load_default()
-	arena = yard.arena
+	arena = yard.arena if yard != null else null
 	grab_enabled = p_grab_enabled
-	wave_mode = p_wave_mode and p_crowd_target <= 0
-	crowd_benchmark = p_crowd_target > 0
-	crowd_target = p_crowd_target
-	_use_first_ring = p_use_first_ring
 	running = true
-
 	state = FinaleState.new(config)
 	state.add_survivor(player_id, "Hráč", true)
 	state.give_gun(player_id, config.magazine_size, 999)
 	yard.set_state(state)
 	_connect_state()
-
 	sent = 0
 	seen_starts = 0
 	kills = 0
@@ -205,7 +234,17 @@ func start_range(p_grab_enabled: bool = true, p_wave_mode: bool = true, p_crowd_
 	wave_resting = false
 	elapsed = 0.0
 	behind_alerts = 0
+	risen_friends = 0
+	side_calls = 0
+	friend_throws = 0
+	starter_tried = false
+	cut_off_triggered = false
+	policeman_zombie = null
+	ammo_taken.clear()
 	_behind_left = 0.0
+	_side_call_left = 0.0
+	_car_near_time = 0.0
+	_throw_cooldown = 0.0
 	_last_part_by_zombie.clear()
 	_cue_pending = false
 	_cue_left = 0.0
@@ -216,12 +255,31 @@ func start_range(p_grab_enabled: bool = true, p_wave_mode: bool = true, p_crowd_
 	_dying_time = 0.0
 	_end_shown = false
 	_set_lowpass(LOWPASS_NORMAL_HZ, false, true)
+	stop_end_tune(true)
 	if audio != null:
 		audio.heart_interval = 0.0
 	clear_friends()
+	_clear_evening_extras()
 	if gun != null:
 		gun.set_locked(false)
 		gun.set_rig_visible(true)
+
+
+## Starts the shooting range on the lane outside the gate (`grab_enabled` off keeps the gun-tuning mode).
+func start_range(p_grab_enabled: bool = true, p_wave_mode: bool = true, p_crowd_target: int = 0,
+		p_use_first_ring: bool = false) -> bool:
+	if running or yard == null or not yard.is_dark():
+		return false
+	evening_mode = false
+	evening_stage = EveningStage.NONE
+	director = null
+	police = null
+	room = null
+	wave_mode = p_wave_mode and p_crowd_target <= 0
+	crowd_benchmark = p_crowd_target > 0
+	crowd_target = p_crowd_target
+	_use_first_ring = p_use_first_ring
+	_reset_common_state(p_grab_enabled)
 
 	var wanted_bodies: int = (crowd_target + 2) if crowd_benchmark else maxi(bodies, DEFAULT_BODIES)
 	yard.prepare_horde(wanted_bodies)
@@ -231,7 +289,50 @@ func start_range(p_grab_enabled: bool = true, p_wave_mode: bool = true, p_crowd_
 		_prepare_wave(0)
 	if hud != null:
 		hud.hide_end_card()
+		hud.set_evening_objective("")
 		hud.set_active(true)
+		_refresh_hud()
+	return true
+
+
+## Starts the escalated evening fight once the front door unlocks (`plan_finale_arkada`, F4).
+func start_evening(friend_controllers: Array[PlayerController], p_police: NightPolice, p_room: ClubhouseRoom) -> bool:
+	if evening_sabotage:
+		return false
+	if running or yard == null or not yard.is_dark():
+		return false
+	evening_mode = true
+	evening_stage = EveningStage.YARD
+	wave_mode = false
+	crowd_benchmark = false
+	crowd_target = 0
+	_use_first_ring = false
+	police = p_police
+	room = p_room
+	_reset_common_state(true)
+	director = FinaleDirector.new(config)
+	_ring_due = 0
+	yard.prepare_horde(config.max_zombies)
+	yard.set_gate_open(1.0)
+	# Register any still-living yard figures with the combat state so they can be shot and fight cleanly.
+	for fig: ZombieActor in yard.living_figures():
+		fig.allow_lunge = true
+		fig.stop_distance = 0.0
+		fig.hunt(player, player_id)
+	# Adopt the evening's friends as armed AI companions.
+	for idx: int in range(friend_controllers.size()):
+		var ctrl: PlayerController = friend_controllers[idx]
+		if ctrl == null or not is_instance_valid(ctrl):
+			continue
+		var role: SurvivorAI.Role = FRIEND_ROLES[idx % FRIEND_ROLES.size()]
+		var f_name: String = ctrl.appearance.display_name if ctrl.appearance != null else ("Kamarád %d" % (idx + 1))
+		_attach_friend_ai(ctrl, f_name, role, -1, true)
+	# Place spare magazine pickups and the patrol car interact zone.
+	_build_evening_pickups()
+	if hud != null:
+		hud.hide_end_card()
+		hud.set_active(true)
+		hud.set_evening_objective("Vyjdi ven")
 		_refresh_hud()
 	return true
 
@@ -278,6 +379,7 @@ func _connect_state() -> void:
 	state.survivor_bitten.connect(_on_bitten)
 	state.survivor_freed.connect(_on_freed)
 	state.survivor_died.connect(_on_died)
+	state.survivor_rose.connect(_on_rose)
 
 
 func _on_zombie_hit(zombie_id: int, part: StringName, _damage: int, _killed: bool) -> void:
@@ -415,12 +517,39 @@ func _on_died(survivor_id: int, zombie_id: int) -> void:
 	ai.fall_towards(away.normalized() if away.length() > 0.01 else Vector3.FORWARD)
 	if audio != null:
 		audio.play_at(&"cry", ai.controller.eye_position(), 0.0, _rng.randf_range(0.8, 0.95), 6.0)
+	for other: SurvivorAI in friends:
+		if other != ai and is_instance_valid(other) and not other.is_dead():
+			other.mourn(ai.display_name)
+			break
+
+
+func _on_rose(survivor_id: int) -> void:
+	var ai: SurvivorAI = _ai_by_id.get(survivor_id, null)
+	if ai == null or ai.controller == null or not is_instance_valid(ai.controller):
+		return
+	var body: PlayerController = ai.controller
+	var actor: ZombieActor = _spawn_extra_zombie(body.appearance, body.global_position, -body.global_basis.z, &"common", survivor_id * 131)
+	if actor == null:
+		return
+	actor.rise(ai.fall_direction())
+	var neck: Vector3 = _bone_world(actor.rig, "Neck", body.global_position + Vector3.UP * 0.3)
+	for _bite: int in range(clampi(state.bites_of(survivor_id), 1, 3)):
+		var offset: Vector3 = Vector3(_rng.randf_range(-0.05, 0.05), 0.04, _rng.randf_range(-0.05, 0.05))
+		CharacterWounds.add(actor.rig, neck + offset, Vector3.UP, CharacterWounds.Kind.BITE, "Neck")
+	body.visible = false
+	body.process_mode = Node.PROCESS_MODE_DISABLED
+	body.collision_layer = 0
+	risen_friends += 1
+	if player != null:
+		actor.hunt(player, player_id)
 
 
 func _player_died(killer: ZombieActor) -> void:
 	_dying = true
 	_dying_time = 0.0
 	_end_shown = false
+	if evening_mode:
+		EveningStart.ruined = true
 	if gun != null:
 		gun.set_locked(true)
 		gun.set_rig_visible(false)
@@ -502,10 +631,14 @@ func _tick_death(delta: float) -> void:
 		hud.set_fade(fade)
 	if fade >= 1.0 and not _end_shown:
 		_end_shown = true
-		var is_new: bool = save_best()
 		if hud != null:
 			hud.set_fear(0.0, 0.0)
-			hud.show_range_end(range_stats(), is_new)
+			if evening_mode:
+				hud.show_evening_end(range_stats(), _party_names())
+				_start_end_tune()
+			else:
+				var is_new: bool = save_best()
+				hud.show_range_end(range_stats(), is_new)
 		if audio != null:
 			audio.loop(&"drone_loop", -80.0, 3.0)
 		var app_ref: Node = _app_node()
@@ -514,19 +647,64 @@ func _tick_death(delta: float) -> void:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
+func _party_names() -> PackedStringArray:
+	var names: PackedStringArray = PackedStringArray()
+	if player != null and player.appearance != null and not player.appearance.display_name.is_empty():
+		names.append(player.appearance.display_name)
+	else:
+		names.append("Hráč")
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.display_name.is_empty():
+			names.append(ai.display_name)
+	return names
+
+
+func _start_end_tune() -> void:
+	if END_TUNE == null:
+		return
+	if _end_tune == null:
+		_end_tune = AudioStreamPlayer.new()
+		_end_tune.name = "EndTune"
+		_end_tune.stream = END_TUNE
+		_end_tune.bus = &"Music" if AudioServer.get_bus_index(&"Music") >= 0 else &"Master"
+		add_child(_end_tune)
+	if _end_tune_tween != null:
+		_end_tune_tween.kill()
+	_end_tune.volume_db = -60.0
+	_end_tune.play()
+	_end_tune_tween = create_tween()
+	_end_tune_tween.tween_property(_end_tune, "volume_db", END_TUNE_DB, END_TUNE_FADE_IN_SEC)
+
+
+func end_tune_playing() -> bool:
+	return _end_tune != null and is_instance_valid(_end_tune) and _end_tune.playing
+
+
+func stop_end_tune(immediate: bool = false) -> void:
+	if _end_tune == null or not is_instance_valid(_end_tune):
+		return
+	if _end_tune_tween != null:
+		_end_tune_tween.kill()
+		_end_tune_tween = null
+	if immediate or not _end_tune.playing:
+		_end_tune.stop()
+		return
+	_end_tune_tween = create_tween()
+	_end_tune_tween.tween_property(_end_tune, "volume_db", -60.0, END_TUNE_FADE_OUT_SEC)
+	_end_tune_tween.finished.connect(_end_tune.stop)
+
+
 func spawn_friend(role: SurvivorAI.Role, display_name: String, at: Vector3, rounds: int = -1) -> SurvivorAI:
 	if yard == null or arena == null or state == null:
 		return null
 	if _catalog == null:
 		_catalog = CharacterCatalog.load_default()
-	var friend_id: int = _next_friend_id
-	_next_friend_id += 1
 	var friend_ages: Array[int] = [CharacterAge.DEFAULT_AGE]
-	var look: CharacterAppearance = CharacterGenerator.random_appearance(1811 + friend_id * 307, _catalog, friend_ages)
+	var look: CharacterAppearance = CharacterGenerator.random_appearance(1811 + _next_friend_id * 307, _catalog, friend_ages)
 	look.display_name = display_name
 	var friend: PlayerController = PlayerController.new()
-	friend.name = "FightFriend_%d" % friend_id
-	friend.participant_id = friend_id
+	friend.name = "FightFriend_%d" % _next_friend_id
+	friend.participant_id = _next_friend_id
 	friend.has_view = false
 	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
 	friend.appearance = look
@@ -535,11 +713,19 @@ func spawn_friend(role: SurvivorAI.Role, display_name: String, at: Vector3, roun
 	var start: Vector3 = Vector3(at.x, ground_y + 0.02, at.z)
 	var face_to: Vector3 = player.global_position if player != null else start + Vector3.BACK
 	friend.place_at(start, face_to - start)
+	return _attach_friend_ai(friend, display_name, role, rounds, false)
+
+
+func _attach_friend_ai(friend: PlayerController, display_name: String, role: SurvivorAI.Role, rounds: int, adopted: bool) -> SurvivorAI:
+	var friend_id: int = _next_friend_id
+	_next_friend_id += 1
+	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	friend.collision_layer = FinaleArena.PHYSICS_PARTY
+	friend.collision_mask = friend.world_mask
 	state.add_survivor(friend_id, display_name, false)
 	if role == SurvivorAI.Role.PISTOL:
 		var count: int = config.friend_rounds if rounds < 0 else rounds
 		state.give_gun(friend_id, count, 0)
-
 	var ai: SurvivorAI = SurvivorAI.new()
 	ai.name = "AI_%d" % friend_id
 	friend.add_child(ai)
@@ -551,27 +737,54 @@ func spawn_friend(role: SurvivorAI.Role, display_name: String, at: Vector3, roun
 	ai.active = true
 	friends.append(ai)
 	_ai_by_id[friend_id] = ai
+	_adopted_friends[friend_id] = adopted
 	return ai
 
 
 func clear_friends() -> void:
 	for ai: SurvivorAI in friends:
 		if is_instance_valid(ai):
+			var sid: int = ai.survivor_id
+			var adopted: bool = bool(_adopted_friends.get(sid, false))
 			if state != null:
-				state.survivors.erase(ai.survivor_id)
-				state.ammo.erase(ai.survivor_id)
-			if ai.controller != null and is_instance_valid(ai.controller):
+				state.survivors.erase(sid)
+				state.ammo.erase(sid)
+			if not adopted and ai.controller != null and is_instance_valid(ai.controller):
 				ai.controller.queue_free()
 			else:
 				ai.queue_free()
 	friends.clear()
 	_ai_by_id.clear()
+	_adopted_friends.clear()
+
+
+func _clear_evening_extras() -> void:
+	for actor: ZombieActor in _risen_actors:
+		if is_instance_valid(actor):
+			actor.queue_free()
+	_risen_actors.clear()
+	for key: String in _ammo_nodes:
+		var entry: Dictionary = _ammo_nodes[key]
+		for obj_key: String in ["mesh", "zone"]:
+			var obj: Node = entry.get(obj_key) as Node
+			if obj != null and is_instance_valid(obj):
+				obj.queue_free()
+	_ammo_nodes.clear()
+	if _car_zone != null and is_instance_valid(_car_zone):
+		_car_zone.queue_free()
+	_car_zone = null
+	for fm: Dictionary in _flying_mags:
+		var m: Node3D = fm.get("node") as Node3D
+		if m != null and is_instance_valid(m):
+			m.queue_free()
+	_flying_mags.clear()
 
 
 func _physics_process(delta: float) -> void:
 	if not running:
 		return
 	_tick_lowpass(delta)
+	_tick_flying_mags(delta)
 	if state != null:
 		state.step(delta)
 	if _ring_due > 0:
@@ -585,7 +798,9 @@ func _physics_process(delta: float) -> void:
 		streak_left = maxf(streak_left - delta, 0.0)
 		if streak_left <= 0.0:
 			streak = 0
-	if crowd_benchmark:
+	if evening_mode:
+		_tick_evening(delta)
+	elif crowd_benchmark:
 		_tick_crowd(delta)
 	elif wave_mode:
 		_tick_waves(delta)
@@ -595,6 +810,254 @@ func _physics_process(delta: float) -> void:
 	_tick_fear(delta)
 	_tick_behind_alert(delta)
 	_refresh_hud()
+
+
+# --------------------------------------------------------------------------------------------
+# Evening fight outside (Stage F4)
+# --------------------------------------------------------------------------------------------
+
+func _build_evening_pickups() -> void:
+	var zones: Node = world_node().get_node_or_null("Zones") if world_node() != null else null
+	var parent: Node = zones if zones != null else world_node()
+	var police_pos: Vector3 = police.policeman.global_position + Vector3(0.55, 0.0, 0.45) if (police != null and police.policeman != null) else Vector3(-6.0, 0.0, 15.6)
+	var car_pos: Vector3 = police.driver_door_point() + Vector3(0.35, 0.0, -0.55) if police != null else Vector3(-5.8, 0.0, 14.8)
+	_spawn_ammo_pickup("policeman", police_pos, parent)
+	_spawn_ammo_pickup("car", car_pos, parent)
+	if police != null:
+		var door_at: Vector3 = police.driver_door_point() + Vector3.UP * 0.9
+		_car_zone = InteractZone.create(InteractZone.KIND_POLICE_CAR, "", Vector3(1.5, 1.8, 1.6), Transform3D(Basis.IDENTITY, door_at))
+		parent.add_child(_car_zone)
+
+
+func _spawn_ammo_pickup(pickup_id: String, approx_pos: Vector3, parent: Node) -> void:
+	var gy: float = arena.ground_height(approx_pos.x, approx_pos.z, approx_pos.y) if arena != null else approx_pos.y
+	var at: Vector3 = Vector3(approx_pos.x, gy + 0.03, approx_pos.z)
+	var mesh: MeshInstance3D = FinalePistol.make_item("Item_GunMag")
+	mesh.name = "AmmoPickup_" + pickup_id
+	mesh.transform = Transform3D(Basis(Vector3.UP, 0.5) * Basis(Vector3.BACK, PI * 0.5), at)
+	world_node().add_child(mesh)
+	NightYard.mark_yard(mesh)
+	var zone: InteractZone = InteractZone.create(InteractZone.KIND_AMMO, pickup_id, Vector3(0.95, 0.95, 0.95), Transform3D(Basis.IDENTITY, at + Vector3.UP * 0.25))
+	parent.add_child(zone)
+	_ammo_nodes[pickup_id] = {"mesh": mesh, "zone": zone}
+
+
+func take_ammo(pickup_id: String) -> bool:
+	if bool(ammo_taken.get(pickup_id, false)) or not _ammo_nodes.has(pickup_id):
+		return false
+	ammo_taken[pickup_id] = true
+	var entry: Dictionary = _ammo_nodes[pickup_id]
+	var mesh: Node3D = entry.get("mesh") as Node3D
+	if mesh != null and is_instance_valid(mesh):
+		mesh.visible = false
+	var zone: InteractZone = entry.get("zone") as InteractZone
+	if zone != null and is_instance_valid(zone):
+		zone.collision_layer = 0
+	if gun != null:
+		gun.spare += AMMO_PICKUP_ROUNDS
+	if state != null and state.ammo.has(player_id):
+		var cur: Vector2i = state.ammo[player_id]
+		state.ammo[player_id] = Vector2i(cur.x, cur.y + AMMO_PICKUP_ROUNDS)
+	if audio != null:
+		audio.play(&"mag_in", -3.0, 1.0)
+	say("Hráč", "+%d nábojů" % AMMO_PICKUP_ROUNDS)
+	return true
+
+
+func try_start_car() -> bool:
+	if not evening_mode or starter_tried or police == null:
+		return false
+	starter_tried = true
+	evening_stage = EveningStage.LAST_STAND
+	if audio != null:
+		audio.play_at(&"car_starter", police.car_stop() + Vector3.UP * 0.7, 0.0, 1.0, 10.0)
+	if hud != null:
+		hud.set_evening_objective("Drž se!")
+	var speaker: String = _first_living_friend_name()
+	say(speaker, "Nechytá… Baterka je mrtvá!")
+	if director != null:
+		director.cut_off()
+		cut_off_triggered = true
+	return true
+
+
+func _first_living_friend_name() -> String:
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead():
+			return ai.display_name
+	return "Kamarád"
+
+
+func _tick_evening(delta: float) -> void:
+	if evening_stage == EveningStage.YARD:
+		if player != null and not in_room(player.global_position):
+			evening_stage = EveningStage.TO_CAR
+			if director != null:
+				director.start()
+			_spawn_policeman_rise()
+			if arena != null:
+				var lane_w: Vector3 = arena.on_navigation(Vector3(-14.0, 0.0, 16.5))
+				var lane_e: Vector3 = arena.on_navigation(Vector3(6.5, 0.0, 16.2))
+				var s1: ZombieActor = _spawn_hunting(lane_w, player.global_position, &"common")
+				var s2: ZombieActor = _spawn_hunting(lane_e, player.global_position, &"common")
+				if s1 != null:
+					s1.speed = config.shamble_speed_min * 0.85
+				if s2 != null:
+					s2.speed = config.shamble_speed_min * 0.85
+			if hud != null:
+				hud.set_evening_objective("K autu!")
+			say(_first_living_friend_name(), "K autu!")
+		return
+	if evening_stage == EveningStage.TO_CAR and police != null and not starter_tried and player != null:
+		var dist: float = Vector2(player.global_position.x - police.driver_door_point().x, player.global_position.z - police.driver_door_point().z).length()
+		if dist <= CAR_TRY_DISTANCE:
+			if hud != null:
+				hud.set_evening_objective("Zkus nastartovat")
+			_car_near_time += delta
+			if _car_near_time >= CAR_AUTO_TRY_SEC:
+				try_start_car()
+		else:
+			_car_near_time = 0.0
+	if evening_stage == EveningStage.LAST_STAND and not cut_off_triggered and player != null and player.global_position.z >= CUT_OFF_Z:
+		cut_off_triggered = true
+		if director != null:
+			director.cut_off()
+	_tick_director(delta)
+	_tick_friend_mag_throw(delta)
+	_tick_side_calls(delta)
+
+
+func _spawn_policeman_rise() -> void:
+	if police == null:
+		return
+	var data: Dictionary = police.take_policeman_for_rise()
+	if data.is_empty():
+		return
+	var pos: Vector3 = data["position"]
+	var facing: Vector3 = data["facing"]
+	var look: CharacterAppearance = data["appearance"] as CharacterAppearance
+	policeman_zombie = _spawn_extra_zombie(look, pos, facing, &"common", 9090)
+	if policeman_zombie != null:
+		policeman_zombie.rise(facing)
+		if player != null:
+			policeman_zombie.hunt(player, player_id)
+
+
+func _spawn_extra_zombie(look: CharacterAppearance, pos: Vector3, facing: Vector3, kind: StringName, seed_id: int) -> ZombieActor:
+	if arena == null or state == null:
+		return null
+	var actor: ZombieActor = ZombieActor.new()
+	actor.name = "Risen_%d" % _next_extra_zombie_id
+	actor.appearance = look
+	actor.config = config
+	actor.decay = 0.9
+	actor.look_seed = seed_id
+	actor.audio = audio
+	world_node().add_child(actor)
+	NightYard.mark_yard(actor)
+	var gy: float = arena.ground_height(pos.x, pos.z, pos.y)
+	actor.place(Vector3(pos.x, gy + 0.02, pos.z), facing)
+	actor.apply_kind(kind)
+	actor.zombie_id = _next_extra_zombie_id
+	_next_extra_zombie_id += 1
+	state.add_zombie(actor.zombie_id, kind)
+	actor.allow_lunge = true
+	actor.stop_distance = 0.0
+	_risen_actors.append(actor)
+	return actor
+
+
+func _tick_director(delta: float) -> void:
+	if director == null or arena == null or player == null:
+		return
+	var alive: Array[ZombieActor] = active_zombies()
+	var requests: Array[Dictionary] = director.step(delta, alive.size(), kills)
+	var living_pos: Array[Vector3] = [player.global_position]
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead():
+			living_pos.append(ai.controller.global_position)
+	for req: Dictionary in requests:
+		var group: String = String(req.get("group", "road"))
+		var pts: Array[Vector3] = arena.spawn_points(group)
+		var idx: int = director.choose_point(pts, living_pos)
+		if idx < 0:
+			continue
+		var is_runner: bool = bool(req.get("runner", false))
+		var kind: StringName = &"runner" if is_runner else (&"tough" if director.phase() >= 2 and _rng.randf() < 0.2 else &"common")
+		var actor: ZombieActor = _spawn_hunting(pts[idx], player.global_position, kind)
+		if actor != null:
+			_maybe_side_call(pts[idx], group)
+
+
+func _maybe_side_call(spawn_pos: Vector3, group: String) -> void:
+	if _side_call_left > 0.0 or player == null:
+		return
+	var speaker: String = _first_living_friend_name()
+	var call_text: String = ""
+	if group == "road":
+		call_text = "Od silnice!"
+	elif group == "forest_north" or group == "forest_west":
+		call_text = "Od lesa!"
+	else:
+		var right: Vector3 = player.active_camera().global_basis.x
+		var to_s: Vector3 = (spawn_pos - player.global_position).normalized()
+		call_text = "Zprava!" if to_s.dot(right) >= 0.0 else "Zleva!"
+	_side_call_left = SIDE_CALL_COOLDOWN
+	side_calls += 1
+	say(speaker, call_text)
+
+
+func _tick_side_calls(delta: float) -> void:
+	_side_call_left = maxf(_side_call_left - delta, 0.0)
+
+
+func _tick_friend_mag_throw(delta: float) -> void:
+	_throw_cooldown = maxf(_throw_cooldown - delta, 0.0)
+	if _throw_cooldown > 0.0 or gun == null or player == null or friend_throws >= MAX_FRIEND_THROWS:
+		return
+	if gun.rounds + gun.spare > config.magazine_size:
+		return
+	var thrower: SurvivorAI = null
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead() and ai.controller.global_position.distance_to(player.global_position) <= 16.0:
+			thrower = ai
+			break
+	if thrower == null:
+		return
+	friend_throws += 1
+	_throw_cooldown = 8.0
+	var mag: MeshInstance3D = FinalePistol.make_item("Item_GunMag")
+	mag.name = "ThrownMag_%d" % friend_throws
+	world_node().add_child(mag)
+	NightYard.mark_yard(mag)
+	var from: Vector3 = thrower.controller.eye_position() + Vector3.DOWN * 0.25
+	mag.global_position = from
+	_flying_mags.append({"node": mag, "from": from, "t": 0.0})
+	gun.spare += FRIEND_MAG_ROUNDS
+	if state != null and state.ammo.has(player_id):
+		var cur: Vector2i = state.ammo[player_id]
+		state.ammo[player_id] = Vector2i(cur.x, cur.y + FRIEND_MAG_ROUNDS)
+	say(thrower.display_name, "Tady, zásobník!")
+
+
+func _tick_flying_mags(delta: float) -> void:
+	var keep: Array[Dictionary] = []
+	for fm: Dictionary in _flying_mags:
+		var node: Node3D = fm.get("node") as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		var t: float = float(fm["t"]) + delta / 0.45
+		fm["t"] = t
+		if t >= 1.0 or player == null:
+			node.queue_free()
+			continue
+		var start: Vector3 = fm["from"]
+		var dest: Vector3 = player.eye_position() + Vector3.DOWN * 0.25
+		var pos: Vector3 = start.lerp(dest, t) + Vector3.UP * sin(t * PI) * 0.85
+		node.global_position = pos
+		node.rotate_y(delta * 10.0)
+		keep.append(fm)
+	_flying_mags = keep
 
 
 func _tick_wait_nav() -> void:
@@ -711,7 +1174,7 @@ func _spawn_hunting(from: Vector3, toward: Vector3, kind: StringName) -> ZombieA
 	return actor
 
 
-## Test / helper spawn at an exact yard position (used by `--threat-test` and `--grab-test`).
+## Test / helper spawn at an exact yard position (used by `--threat-test`, `--grab-test`, `--evening-fight-test`).
 func spawn_at(pos: Vector3, kind: StringName = &"common") -> ZombieActor:
 	if yard == null or not yard.is_dark():
 		return null
@@ -751,17 +1214,21 @@ func _tick_behind_alert(delta: float) -> void:
 		var pos: Vector3 = nearest.global_position + Vector3.UP * 1.1
 		audio.play_at(BEHIND_STEPS[_rng.randi_range(0, BEHIND_STEPS.size() - 1)], nearest.global_position, config.behind_step_db, _rng.randf_range(0.92, 1.08), 5.0)
 		audio.play_at(ZombieActor.VOICE_SNARL[_rng.randi_range(0, ZombieActor.VOICE_SNARL.size() - 1)], pos, config.behind_snarl_db, _rng.randf_range(0.9, 1.1), 5.5)
+		if evening_mode and _side_call_left <= 0.0:
+			_side_call_left = SIDE_CALL_COOLDOWN
+			side_calls += 1
+			say(_first_living_friend_name(), "Za tebou!")
 
 
 func _refresh_hud() -> void:
 	if hud == null or is_player_dead():
 		return
 	var alpha_step: int = int(round(clampf(streak_left, 0.0, 1.0) * 20.0)) if streak >= 2 else 0
-	var key: String = "%d|%d|%d|%d|%d|%d|%d" % [wave_index, kills, streak, alpha_step, best_kills, int(grab_enabled), int(wave_mode)]
+	var key: String = "%d|%d|%d|%d|%d|%d|%d|%d" % [wave_index, kills, streak, alpha_step, best_kills, int(grab_enabled), int(wave_mode), int(evening_mode)]
 	if key == _last_hud_key:
 		return
 	_last_hud_key = key
-	hud.update_stats(wave_index + 1, kills, streak, streak_left, best_kills, grab_enabled, wave_mode)
+	hud.update_stats(wave_index + 1, kills, streak, streak_left, best_kills, grab_enabled, wave_mode and not evening_mode)
 
 
 func range_stats() -> Dictionary:
@@ -803,33 +1270,45 @@ func save_best() -> bool:
 
 
 # --------------------------------------------------------------------------------------------
-# `SurvivorAI` host interface (used in Stage F3+)
+# `SurvivorAI` host interface
 # --------------------------------------------------------------------------------------------
 
 func zombie_by_id(zombie_id: int) -> ZombieActor:
-	if yard == null:
-		return null
-	for actor: ZombieActor in yard.horde:
-		if actor.zombie_id == zombie_id:
-			return actor
-	for actor: ZombieActor in yard.figures:
-		if actor.zombie_id == zombie_id:
+	if yard != null:
+		for actor: ZombieActor in yard.horde:
+			if actor.zombie_id == zombie_id:
+				return actor
+		for actor: ZombieActor in yard.figures:
+			if actor.zombie_id == zombie_id:
+				return actor
+	for actor: ZombieActor in _risen_actors:
+		if is_instance_valid(actor) and actor.zombie_id == zombie_id:
 			return actor
 	return null
 
 
 func active_zombies() -> Array[ZombieActor]:
 	var out: Array[ZombieActor] = []
-	if yard == null:
-		return out
-	for actor: ZombieActor in yard.horde:
-		if actor.visible and actor.is_active():
+	if yard != null:
+		for actor: ZombieActor in yard.horde:
+			if actor.visible and actor.is_active():
+				out.append(actor)
+		if evening_mode:
+			for actor: ZombieActor in yard.figures:
+				if actor.visible and actor.is_active():
+					out.append(actor)
+	for actor: ZombieActor in _risen_actors:
+		if is_instance_valid(actor) and actor.visible and actor.is_active():
 			out.append(actor)
 	return out
 
 
-func in_room(_pos: Vector3) -> bool:
-	return false
+func in_room(pos: Vector3) -> bool:
+	if not evening_mode or room == null:
+		return false
+	var outward: Vector3 = room.door_outside(1.0) - room.door_outside(0.0)
+	var dist_out: float = (pos - room.door_outside(0.0)).dot(outward)
+	return dist_out < room.wall_thickness() * 0.75
 
 
 func world_node() -> Node:

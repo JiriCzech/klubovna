@@ -21,6 +21,8 @@ const KIND_CRATE: StringName = &"crate"                 # grandpa's crate by the
 const KIND_DOOR: StringName = &"door"                   # the front door from inside: locked when the night turns
 const KIND_GATE: StringName = &"gate"                   # the yard fence gate during the evening
 const KIND_BOARDING: StringName = &"boarding"           # id: "front_window" or "window"; live while that window is boarded up
+const KIND_AMMO: StringName = &"ammo"                   # id: "policeman" or "car" spare magazines during the evening fight
+const KIND_POLICE_CAR: StringName = &"police_car"       # the patrol car driver door during the evening fight
 
 var kind: StringName = &""
 ## Which one of its kind (a seat id); empty when there is only one.

@@ -73,7 +73,7 @@ func _test_streams() -> void:
 	for stream: AudioStream in looped:
 		var length: float = stream.get_length()
 		_check(length >= 10.0 and length <= 90.0, "%s: a loop of %.1f s" % [stream.resource_path.get_file(), length])
-	var finale: Dictionary = (load("res://scripts/finale/zombie_finale.gd") as Script).get_script_constant_map()
+	var finale: Dictionary = (load("res://scripts/night/night_fight.gd") as Script).get_script_constant_map()
 	var end_tune: AudioStreamOggVorbis = finale.get("END_TUNE") as AudioStreamOggVorbis
 	_check(end_tune != null and end_tune.get_length() > 100.0 and not end_tune.loop, "the end card's tune is missing or loops")
 	# The three sets of snow steps: each loads, has 5-6 short single steps, none loops.

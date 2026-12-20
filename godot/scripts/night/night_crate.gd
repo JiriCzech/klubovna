@@ -56,6 +56,9 @@ var _size: Vector3 = Vector3.ONE
 var _frame: Basis = Basis.IDENTITY
 var _contents: Node3D = null
 var _gun: Node3D = null
+var _second_gun: Node3D = null
+var _torch_item: Node3D = null
+var _mags: Array[Node3D] = []
 ## The padlock: blows landed on it and beside it, and whether it is off; the lid is held by the hand.
 var lock_blows: int = 0
 var misses: int = 0
@@ -210,6 +213,17 @@ func take_gun() -> Transform3D:
 ## Where to look to take the pistol (for the test and the hint).
 func gun_point() -> Vector3:
 	return _gun.global_position if _gun != null else _centre
+
+
+## Hides the second pistol, magazines and torch when the friends arm up for the evening fight.
+func take_friends_gear() -> void:
+	if _second_gun != null:
+		_second_gun.visible = false
+	if _torch_item != null:
+		_torch_item.visible = false
+	for mag: Node3D in _mags:
+		if mag != null:
+			mag.visible = false
 
 
 func _process(delta: float) -> void:
@@ -376,13 +390,16 @@ func _fill() -> void:
 	var floor_y: float = -_size.y * 0.5 + 0.105
 	_gun = _pistol()
 	_place(_gun, Vector3(-0.17, floor_y + 0.016, 0.03), -24.0)
-	_place(_pistol(), Vector3(0.10, floor_y + 0.016, -0.05), 18.0)
+	_second_gun = _pistol()
+	_place(_second_gun, Vector3(0.10, floor_y + 0.016, -0.05), 18.0)
+	_mags.clear()
 	for index: int in range(2):
 		var mag: MeshInstance3D = FinalePistol.make_item("Item_GunMag")
 		_place(mag, Vector3(0.27 + 0.045 * float(index), floor_y + 0.012, 0.07 - 0.03 * float(index)), 62.0 + 30.0 * float(index))
-	var torch: MeshInstance3D = FinalePistol.make_item("Item_Torch")
-	_contents.add_child(torch)
-	torch.transform = Transform3D(_frame * Basis(Vector3.UP, deg_to_rad(74.0)), _frame * Vector3(-0.33, floor_y + 0.02, -0.07))
+		_mags.append(mag)
+	_torch_item = FinalePistol.make_item("Item_Torch")
+	_contents.add_child(_torch_item)
+	_torch_item.transform = Transform3D(_frame * Basis(Vector3.UP, deg_to_rad(74.0)), _frame * Vector3(-0.33, floor_y + 0.02, -0.07))
 
 
 func _pistol() -> Node3D:

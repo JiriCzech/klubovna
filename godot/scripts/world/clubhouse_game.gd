@@ -63,6 +63,7 @@ const NEON_HUM_MAX_DISTANCE: float = 3.0
 ## The friends of the evening: the seat each likes -> seed of their looks, in the order they come in
 ## (G3 slice B; the phone's roles a, b, c).
 const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
+const FRIEND_STANDS: Array[Vector3] = [Vector3(-1.35, 0.0, 0.35), Vector3(0.25, 0.0, -1.35), Vector3(1.35, 0.0, 0.4)]
 const FRIEND_OUTFIT_SEED: int = 7
 ## The friends stay young adults (`plan_engine_postav.md`, E7): the generator draws their age from this list only.
 const FRIEND_AGES: Array[int] = [CharacterAge.DEFAULT_AGE]
@@ -220,6 +221,8 @@ var _threat_only: bool = false               # --threat-test
 var _threat_sabotage: bool = false           # --threat-sabotage
 var _grab_only: bool = false                 # --grab-test
 var _grab_sabotage: bool = false             # --grab-sabotage
+var _evening_fight_only: bool = false        # --evening-fight-test
+var _evening_fight_sabotage: bool = false    # --evening-fight-sabotage
 var _range_crowd: int = 0                    # --range-crowd=N with --range-test: measure the frame rate with N up
 var _test_hold: bool = false                 # a test holds E down
 var _test_aim: bool = false                  # a test holds the right button down
@@ -277,6 +280,12 @@ func _ready() -> void:
 			_grab_only = true
 		elif arg == "--grab-sabotage":
 			_grab_sabotage = true
+		elif arg.begins_with("--evening-fight-test="):
+			_autotest_dir = arg.trim_prefix("--evening-fight-test=")
+			_evening_fight_only = true
+			_start_mode = EveningStart.Mode.TURN
+		elif arg == "--evening-fight-sabotage":
+			_evening_fight_sabotage = true
 		elif arg.begins_with("--range-crowd="):
 			_range_crowd = int(arg.trim_prefix("--range-crowd="))
 		elif arg.begins_with("--phone-test="):
@@ -340,6 +349,8 @@ func _ready() -> void:
 			_run_threat_test.call_deferred()
 		elif _grab_only:
 			_run_grab_test.call_deferred()
+		elif _evening_fight_only:
+			_run_evening_fight_test.call_deferred()
 		elif _turn_only:
 			_run_turn_test.call_deferred()
 		elif _night_props_only:
@@ -736,7 +747,7 @@ func _point_friends_at_player() -> void:
 ## The friends come in one by one after the start (G3 slice B). The phone test and the menu pictures keep
 ## them at the table from the start.
 func _friends_come_in() -> bool:
-	return not _phone_only and not _menu_shots and _start_mode != EveningStart.Mode.TURN
+	return not _phone_only and not _menu_shots and _start_mode != EveningStart.Mode.TURN and _start_mode != EveningStart.Mode.FIGHT
 
 
 ## A friend before it comes in: out of sight, no body in the world, not running.
@@ -802,8 +813,10 @@ func _build_night() -> void:
 	add_child(_torch_sound)
 	_build_boarding()
 	_build_crate_and_gun()
-	if _start_mode == EveningStart.Mode.TURN and not _turn_only:
+	if _start_mode == EveningStart.Mode.TURN and not _turn_only and not _evening_fight_only:
 		_turn_due = TURN_START_SEC
+	elif _start_mode == EveningStart.Mode.FIGHT:
+		get_tree().create_timer(0.4).timeout.connect(_start_evening_fight_instant)
 
 
 ## The door's lock and the windows' boards: their zones sleep until the night asks for them.
@@ -996,6 +1009,8 @@ func _tick_outside(delta: float) -> void:
 	if now_outside != _player_outside:
 		_player_outside = now_outside
 		NightYard.set_yard_lit(_player.rig, _player_outside)
+		if _gun != null:
+			NightYard.set_yard_lit(_gun, _player_outside)
 		var held_body: PropBody = _props.get(_state.held_prop(LOCAL_PARTICIPANT))
 		if held_body != null:
 			NightYard.set_yard_lit(held_body, _player_outside)
@@ -1061,6 +1076,8 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			_police.start()
 		NightTurn.Stage.CALL:
 			_police.call_out()
+		NightTurn.Stage.OPEN:
+			_start_evening_fight(false)
 
 
 ## The east window's scene (the blows on the glass, the break, the arms), made when it is first needed. Null
@@ -1096,10 +1113,18 @@ func _build_crate_and_gun() -> void:
 	_fight_hud = NightFightHud.new()
 	_fight_hud.name = "NightFightHud"
 	_fight_hud.restart_requested.connect(func() -> void:
-		EveningStart.mode = EveningStart.Mode.RANGE
-		EveningStart.range_no_grab = _range_no_grab
+		if _fight != null:
+			_fight.stop_end_tune(true)
+		if _fight != null and _fight.evening_mode:
+			EveningStart.mode = EveningStart.Mode.FIGHT
+		else:
+			EveningStart.mode = EveningStart.Mode.RANGE
+			EveningStart.range_no_grab = _range_no_grab
 		App.go_to(App.CLUBHOUSE_SCENE))
-	_fight_hud.menu_requested.connect(func() -> void: App.go_to(App.TITLE_SCENE))
+	_fight_hud.menu_requested.connect(func() -> void:
+		if _fight != null:
+			_fight.stop_end_tune(true)
+		App.go_to(App.TITLE_SCENE))
 	add_child(_fight_hud)
 	if _menu != null:
 		move_child(_fight_hud, _menu.get_index())
@@ -1150,8 +1175,90 @@ func take_gun() -> bool:
 func unlock_door() -> bool:
 	if _night == null or not _night.unlock_door():
 		return false
+	_door_user_open = true
 	_play_door(&"lock")
 	return true
+
+
+func _prepare_friends_for_fight(on_porch: bool) -> Array[PlayerController]:
+	var controllers: Array[PlayerController] = []
+	var axe_prop: PropBody = _props.get("axe")
+	if axe_prop != null:
+		axe_prop.visible = false
+		axe_prop.freeze = true
+		axe_prop.collision_layer = 0
+		axe_prop.collision_mask = 0
+	if _crate != null:
+		_crate.take_friends_gear()
+	var porch_offsets: Array[Vector2] = [Vector2(-1.05, 1.85), Vector2(1.05, 1.95), Vector2(-0.15, 2.75)]
+	for idx: int in range(_friend_order.size()):
+		var pid: int = _friend_order[idx]
+		var friend: PlayerController = _participants.get(pid, null)
+		if friend == null:
+			continue
+		if not _state.seat_of(pid).is_empty():
+			_state.request_stand(pid)
+		_outside.erase(pid)
+		_walks.erase(pid)
+		friend.process_mode = Node.PROCESS_MODE_INHERIT
+		friend.visible = true
+		if friend.rig != null:
+			friend.rig.set_eye_target(null)
+		if on_porch:
+			var po: Vector2 = porch_offsets[idx % porch_offsets.size()]
+			var at: Vector3 = _room.door_outside(po.y) + Vector3(po.x, 0.0, 0.0)
+			var gy: float = _yard.arena.ground_height(at.x, at.z, at.y) if (_yard != null and _yard.arena != null) else at.y
+			friend.place_at(Vector3(at.x, gy + 0.02, at.z), Vector3.BACK)
+		else:
+			var stand: Vector3 = FRIEND_STANDS[idx % FRIEND_STANDS.size()]
+			friend.place_at(stand, _room.door_outside(0.0) - stand)
+		controllers.append(friend)
+	return controllers
+
+
+func _start_evening_fight(on_porch: bool = false) -> bool:
+	if _fight == null or _fight.running or _yard == null or not _yard.is_dark():
+		return false
+	_fight.evening_sabotage = _evening_fight_sabotage
+	var controllers: Array[PlayerController] = _prepare_friends_for_fight(on_porch)
+	_player.world_mask |= FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	_player.collision_mask = _player.world_mask
+	if _gun != null:
+		_gun.endless = false
+		if not _gun.has_gun:
+			_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
+	return _fight.start_evening(controllers, _police, _room)
+
+
+func _start_evening_fight_instant() -> void:
+	if _yard == null or not FinaleArena.assets_available():
+		return
+	EveningStart.ruined = false
+	_state.set_power(false)
+	_yard.go_dark(_state.stove_lit)
+	for key: String in BOARDS_ON:
+		var b: NightBoards = _boards.get(key)
+		if b != null:
+			b.seal_instantly()
+	_room.set_curtains_tucked("front_window", 1.0)
+	_room.set_curtains_tucked("window", 1.0)
+	_door_user_open = true
+	_room.set_door_open(1.0)
+	_room.set_doorway_solid(false)
+	if _police != null:
+		_police.place_aftermath_ready(false)
+	var porch: Vector3 = _room.door_outside(1.15)
+	var gy: float = _yard.arena.ground_height(porch.x, porch.z, porch.y) if _yard.arena != null else porch.y
+	_player.place_at(Vector3(porch.x, gy + 0.02, porch.z), Vector3.BACK)
+	_player_outside = true
+	NightYard.mark_yard(_player)
+	if _room.environment != null:
+		_room.environment.fog_depth_begin = FinaleArena.FOG_BEGIN
+	if _gun != null and not _gun.has_gun:
+		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
+	if _gun != null:
+		NightYard.mark_yard(_gun)
+	_start_evening_fight(true)
 
 
 ## A blow of the crowbar at the crate, along the view (the padlock must be aimed at). The view dips with it.
@@ -2150,6 +2257,167 @@ func _run_grab_test() -> void:
 	get_tree().quit(0 if problems.is_empty() else 1)
 
 
+## --evening-fight-test=<dir>: full end-to-end evening fight from unlocking the door through the ruined end card.
+func _run_evening_fight_test() -> void:
+	var t0: int = Time.get_ticks_msec()
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	var problems: PackedStringArray = PackedStringArray()
+	await _seconds(0.8)
+	_state.set_power(false)
+	_yard.go_dark(_state.stove_lit)
+	for key: String in BOARDS_ON:
+		var b: NightBoards = _boards.get(key)
+		if b != null:
+			b.seal_instantly()
+	_room.set_curtains_tucked("front_window", 1.0)
+	_room.set_curtains_tucked("window", 1.0)
+	if _police != null:
+		_police.place_aftermath_ready(false)
+	if _gun != null and not _gun.has_gun:
+		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
+	_night.stage = NightTurn.Stage.CALL
+	var unlocked: bool = unlock_door()
+	await _seconds(1.0)
+	if not unlocked or not _fight.running or not _fight.evening_mode:
+		problems.append("evening fight did not start on unlock_door (unlocked=%s running=%s)" % [unlocked, _fight.running])
+		print("EVENING_FIGHT_FAIL " + "; ".join(problems))
+		get_tree().quit(1)
+		return
+	var axe_prop: PropBody = _props.get("axe")
+	if axe_prop != null and axe_prop.visible:
+		problems.append("room axe prop stayed visible after friends armed up")
+	if _fight.friends.size() < 3:
+		problems.append("expected 3 armed friends, got %d" % _fight.friends.size())
+	if _gun.endless:
+		problems.append("player gun should not be endless in evening fight")
+	_player.place_at(_door_inside() + Vector3(0.0, 0.0, -1.2), Vector3.BACK)
+	await _seconds(0.6)
+	await _shot("ef01_door_open_friends", true)
+	# Wait for navigation map readiness and step onto the porch.
+	var nav_wait: float = 0.0
+	while nav_wait < 4.0 and NavigationServer3D.map_get_iteration_id(_yard.arena.get_world_3d().navigation_map) == 0:
+		await _seconds(0.1)
+		nav_wait += 0.1
+	var porch: Vector3 = _room.door_outside(1.15)
+	_player.place_at(Vector3(porch.x, _yard.arena.ground_height(porch.x, porch.z, porch.y) + 0.02, porch.z), Vector3.BACK)
+	var to_car_ok: bool = await _wait_for(func() -> bool:
+		return _fight.evening_stage == NightFight.EveningStage.TO_CAR and _fight.policeman_zombie != null, 3.0)
+	if not to_car_ok:
+		problems.append("exiting to porch did not trigger TO_CAR and policeman rise")
+	if _fight_hud.evening_objective_text() != "K autu!":
+		problems.append("expected objective 'K autu!', got '%s'" % _fight_hud.evening_objective_text())
+	await _seconds(0.9)
+	if _fight.policeman_zombie != null:
+		_fight._turn_view_towards(_fight.policeman_zombie.head_point(), 1.0)
+	await _shot("ef02_policeman_rises", true)
+	# Wait for policeman to finish rising before shooting him.
+	var police_ready: bool = await _wait_for(func() -> bool:
+		return _fight.policeman_zombie != null and _fight.policeman_zombie.is_active(), 4.0)
+	var kills_before: int = _fight.kills
+	if police_ready:
+		for _i: int in range(3):
+			if _fight.policeman_zombie.is_active():
+				_yard.hit_figure(_fight.policeman_zombie, FinaleState.PART_HEAD, _fight.policeman_zombie.head_point(), Vector3.UP, Vector3.FORWARD, 1.0, "Head")
+	await _frames(4)
+	if _fight.kills <= kills_before:
+		problems.append("killing risen policeman did not increment kills (ready=%s)" % police_ready)
+	# Move near patrol car (1.8 m back facing it for clean framing), take ammo pickups, trigger friend mag throw and side call.
+	var car_door: Vector3 = _police.driver_door_point()
+	var car_view: Vector3 = car_door + Vector3(0.0, 0.0, -1.8)
+	_fight.set_grab_enabled(false)
+	_player.place_at(Vector3(car_view.x, _yard.arena.ground_height(car_view.x, car_view.z, car_view.y) + 0.02, car_view.z), car_door - car_view)
+	var spare_start: int = _gun.spare
+	var got_p: bool = _fight.take_ammo("policeman")
+	var got_c: bool = _fight.take_ammo("car")
+	var spare_gain: int = _gun.spare - spare_start
+	if not (got_p and got_c and spare_gain == NightFight.AMMO_PICKUP_ROUNDS * 2):
+		problems.append("ammo pickups failed (policeman=%s car=%s gain=%d)" % [got_p, got_c, spare_gain])
+	# Drain spare to trigger friend mag throw.
+	_gun.rounds = 2
+	_gun.spare = 0
+	var threw_ok: bool = await _wait_for(func() -> bool: return _fight.friend_throws >= 1, 3.0)
+	if not threw_ok:
+		problems.append("friend did not throw spare magazine when player ran low")
+	# Ensure a side call fires from a spawned horde zombie.
+	_fight._maybe_side_call(_player.global_position + Vector3(10.0, 0.0, 2.0), "lane_east")
+	await _seconds(0.3)
+	await _shot("ef03_at_police_car", true)
+	# Try patrol car starter -> LAST_STAND and cut-off crowd.
+	var started_car: bool = _fight.try_start_car()
+	if not started_car or _fight.evening_stage != NightFight.EveningStage.LAST_STAND or not _fight.cut_off_triggered:
+		problems.append("patrol car starter did not trigger LAST_STAND/cut_off")
+	_fight.spawn_at(_player.global_position + Vector3(-4.0, 0.0, 5.5), &"runner")
+	for offs: Vector3 in [Vector3(-4.5, 0.0, 5.0), Vector3(4.5, 0.0, 5.5), Vector3(0.0, 0.0, 7.0)]:
+		_fight.spawn_at(_player.global_position + offs, &"common")
+	await _seconds(0.9)
+	await _shot("ef04_last_stand_horde", true)
+	_fight.set_grab_enabled(true)
+	# Friend dies and rises as a zombie with neck wounds.
+	var target_ai: SurvivorAI = _fight.friends[0] if not _fight.friends.is_empty() else null
+	var rose_ok: bool = false
+	if target_ai != null:
+		var sid: int = target_ai.survivor_id
+		var killer: ZombieActor = _fight.spawn_at(target_ai.controller.global_position + Vector3(0.9, 0.0, 0.0), &"common")
+		if killer != null:
+			_fight.state.survivors[sid]["immune"] = 0.0
+			_fight.state.survivors[sid]["life"] = FinaleState.Life.ALIVE
+			_fight.state.grab(killer.zombie_id, sid)
+			for _b: int in range(4):
+				if _fight.state.life_of(sid) == FinaleState.Life.GRABBED:
+					_fight.state.step(_fight.config.bite_interval + 0.1)
+			_fight.state.step(_fight.config.rise_seconds + 0.5)
+			rose_ok = await _wait_for(func() -> bool: return _fight.risen_friends >= 1, 3.0)
+	if not rose_ok:
+		problems.append("fallen friend did not rise as a zombie")
+	await _seconds(0.6)
+	if target_ai != null and is_instance_valid(target_ai.controller):
+		_fight._turn_view_towards(target_ai.controller.global_position + Vector3.UP * 0.4, 1.0)
+	await _shot("ef05_friend_rising", true)
+	# Clear remaining friends and trigger player death -> snow view -> end card + tune + ruined flag.
+	_fight.clear_friends()
+	for z: ZombieActor in _fight.active_zombies():
+		_fight.state.release(z.zombie_id)
+	_fight.state.survivors[_fight.player_id]["immune"] = 0.0
+	var final_z: ZombieActor = _fight.spawn_at(_player.global_position + Vector3(0.0, 0.0, 2.0), &"runner")
+	var died_ok: bool = false
+	var end_ok: bool = false
+	if final_z != null:
+		await _wait_for(func() -> bool: return is_instance_valid(final_z) and final_z.is_active(), 1.0)
+		_fight.state.survivors[_fight.player_id]["immune"] = 0.0
+		_fight.state.grab(final_z.zombie_id, _fight.player_id)
+		for _b: int in range(6):
+			if _fight.is_player_grabbed():
+				_fight.state.step(_fight.config.bite_interval + 0.1)
+		died_ok = _fight.is_player_dead()
+	if not died_ok:
+		problems.append("player did not die in final grab")
+	else:
+		await _seconds(0.7)
+		await _shot("ef06_death_snow", true)
+		var wait_end: float = NightFight.DEATH_VIEW_SECONDS + _fight.config.death_fade_seconds + 3.0
+		end_ok = await _wait_for(_fight_hud.is_end_shown, wait_end)
+		if not end_ok:
+			problems.append("evening end card did not appear")
+		else:
+			await _seconds(1.2)
+			await _shot("ef07_end_card", true)
+			if _fight_hud.end_title_text() != "Konec večera":
+				problems.append("end card title was '%s', expected 'Konec večera'" % _fight_hud.end_title_text())
+			if not _fight.end_tune_playing():
+				problems.append("end tune did not start on evening end card")
+			if not EveningStart.ruined:
+				problems.append("EveningStart.ruined was not set on evening death")
+	var secs: int = roundi(float(Time.get_ticks_msec() - t0) / 1000.0)
+	print("EVENING_FIGHT_REPORT unlocked=%s to_car=%s kills=%d spare_gain=%d threw=%s side_calls=%d starter=%s risen=%d died=%s end=%s ruined=%s tune=%s" % [
+			unlocked, to_car_ok, _fight.kills, spare_gain, threw_ok, _fight.side_calls, started_car, _fight.risen_friends, died_ok, end_ok, EveningStart.ruined, _fight.end_tune_playing()])
+	if problems.is_empty():
+		print("FINALE_OK in %d s" % secs)
+		print("EVENING_FIGHT_OK")
+	else:
+		print("EVENING_FIGHT_FAIL " + "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
+
+
 ## --range-test with --range-crowd=N: N of the dead up at once on the range, then the frame rate over six seconds
 ## (no pictures, no shooting). A measurement, not a check: it only fails when the crowd does not come.
 func _measure_range_crowd() -> void:
@@ -2486,8 +2754,8 @@ func _tick_evening(delta: float) -> void:
 		text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
 	if _night != null and _night.is_running() and not _menu.visible and not _phone.is_up():
 		text = _night.objective()
-	# The range is outside the evening: nothing to do there but shoot.
-	if _range != null and _range.running:
+	# The range and evening fight own their own compact HUD top-left.
+	if (_range != null and _range.running) or (_fight != null and _fight.running):
 		text = ""
 	_objective.visible = not text.is_empty()
 	_objective.text = text
@@ -3239,6 +3507,13 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 			InteractZone.KIND_GATE:
 				if player == _player:
 					_gate_option(out)
+			InteractZone.KIND_AMMO:
+				if player == _player and _fight != null and _fight.evening_mode and not bool(_fight.ammo_taken.get(zone.id, false)):
+					var pickup_id: String = zone.id
+					out[VERB_INTERACT] = {"text": "Vzít zásobníky", "run": func() -> void: _fight.take_ammo(pickup_id)}
+			InteractZone.KIND_POLICE_CAR:
+				if player == _player and _fight != null and _fight.evening_mode and not _fight.starter_tried:
+					out[VERB_INTERACT] = {"text": "Zkusit nastartovat", "run": func() -> void: _fight.try_start_car()}
 			InteractZone.KIND_BOARDING:
 				var boards: NightBoards = _boards.get(zone.id)
 				var camera: Camera3D = player.active_camera()
