@@ -15,7 +15,7 @@ func setup(holder: PlayerController, player_name: String) -> void:
 	text = player_name
 	billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	fixed_size = true
-	pixel_size = 0.0009
+	pixel_size = 0.0014
 	font_size = 34
 	outline_size = 10
 	modulate = Color(UiKit.COL_TEXT, 0.0)

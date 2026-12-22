@@ -491,8 +491,16 @@ func _drive() -> void:
 	for side: Desk in _sides:
 		_check(side.fight.evening_stage == NightFight.EveningStage.ESCAPED and side.hud.is_end_shown() and side.hud._end_title.text.contains("Unikli"), "side %d: no end card ('%s')" % [side.id, side.hud._end_title.text])
 		_check(side.hud.end_names_text() == "Přežili: Alfa  ·  Bravo\nNepřežili: Cyril", "side %d: names '%s'" % [side.id, side.hud.end_names_text()])
-		_check(not side.hud._end_restart.visible and side.hud._end_menu.visible, "side %d: the card offers to play again" % side.id)
+		_check_again(side)
 		_check(side.fight.team_kills == host.fight.team_kills, "side %d: %d kills of all, the host %d" % [side.id, side.fight.team_kills, host.fight.team_kills])
+
+
+## The end card: the host can start the next round, the others only read who does it; the menu is there for everybody.
+func _check_again(side: Desk) -> void:
+	var button: Button = side.hud._end_restart
+	_check(side.hud._end_menu.visible and button.visible, "side %d: a button is missing on the end card" % side.id)
+	_check(button.disabled == (side.id != 1), "side %d: starting again is %s" % [side.id, "off" if button.disabled else "on"])
+	_check(button.text == ("Znovu od setmění" if side.id == 1 else "Další kolo spustí Alfa"), "side %d: the button says '%s'" % [side.id, button.text])
 
 
 ## A second fight on the same boards: they die one after another, the host first.
@@ -521,7 +529,8 @@ func _all_dead() -> void:
 	await _seconds(NightFight.DEATH_VIEW_SECONDS + NightFight.EVENING_DEATH_FADE_SEC + 1.0)
 	for side: Desk in _sides.slice(0, 2):
 		_check(side.fight.is_evening_death_finished() and side.hud.is_end_shown() and side.hud._end_title.text.contains("Konec"), "side %d: no end when all are dead ('%s')" % [side.id, side.hud._end_title.text])
-		_check(side.hud.end_names_text() == "Alfa  ·  Bravo" and not side.hud._end_restart.visible, "side %d: names '%s'" % [side.id, side.hud.end_names_text()])
+		_check(side.hud.end_names_text() == "Alfa  ·  Bravo", "side %d: names '%s'" % [side.id, side.hud.end_names_text()])
+		_check_again(side)
 
 
 # --------------------------------------------------------------------------------------------

@@ -132,10 +132,21 @@ func _finish(reason: String = "") -> void:
 func _on_starting(start_mode: int) -> void:
 	if get_tree().current_scene != null and get_tree().current_scene.has_method("net_in"):
 		return          # another round: the game scene does it
+	if mode == "menu":
+		_arrive()
+		return
 	EveningStart.mode = start_mode as EveningStart.Mode
 	EveningStart.stand_at = Vector3(-1.6, 0.0, 2.86)
 	EveningStart.look_at = Vector3(0.0, 1.6, -3.6)
 	get_tree().change_scene_to_file(App.CLUBHOUSE_SCENE)
+
+
+## The menu starts the arrival by itself; the second player skips it, so the players come in at different times.
+func _arrive() -> void:
+	await wait(3.0)
+	await shot("arrival")
+	if slot == 2:
+		(get_tree().current_scene.get("arrival") as ArrivalScene).skip()
 
 
 func _run() -> void:

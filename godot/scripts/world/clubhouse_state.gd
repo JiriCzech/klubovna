@@ -49,6 +49,8 @@ var curtains_closed: bool = false
 var front_curtains_closed: bool = false
 ## Prop id of the game box whose game lies on the table, or "". The box cannot be carried meanwhile.
 var table_game_prop: String = ""
+## (prop id) -> bool: somebody at the table has their hands on it (the card box while its lid comes off).
+var prop_busy: Callable = Callable()
 
 var _props: Dictionary[String, Dictionary] = {}     # prop id -> {kind, holder, gone}
 var _seats: Dictionary[String, int] = {}            # seat id -> participant (0 = free)
@@ -116,7 +118,8 @@ func seat_is_free(seat_id: String) -> bool:
 
 func can_pick_up(participant: int, prop_id: String) -> bool:
 	return (prop_exists(prop_id) and int(_props[prop_id]["holder"]) == 0 and prop_id != table_game_prop
-			and held_prop(participant).is_empty() and seat_of(participant).is_empty())
+			and held_prop(participant).is_empty() and seat_of(participant).is_empty()
+			and not (prop_busy.is_valid() and bool(prop_busy.call(prop_id))))
 
 
 func request_pick_up(participant: int, prop_id: String) -> bool:

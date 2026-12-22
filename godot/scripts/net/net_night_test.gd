@@ -82,10 +82,12 @@ func evening_turn() -> void:
 		g.call("set_torch", true)
 		var window: Vector3 = ClubhouseRoom._vec((room.data["front_window"] as Dictionary)["center"])
 		await stand(window + Vector3(-0.35, 0.0, -0.75), window + Vector3(-0.35, 0.0, 3.0))
-	await t.until("the figures are on their way", func() -> bool: return night.figures_out)
+	# With the curtains drawn nobody sees them, they come all the same, only later.
+	await t.until("the figures are on their way", func() -> bool:
+		return night.figures_out or yard.figures.any(func(actor: ZombieActor) -> bool: return actor.visible), 40.0)
 	await t.wait(4.0)
 	await t.shot("figures")
-	await t.until("they bang on the door", func() -> bool: return night.stage >= NightTurn.Stage.BANGING, 25.0)
+	await t.until("they bang on the door", func() -> bool: return night.stage >= NightTurn.Stage.BANGING, 45.0)
 	var seen: int = 0
 	for actor: ZombieActor in yard.figures:
 		seen += 1 if actor.visible else 0

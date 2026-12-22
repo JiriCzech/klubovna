@@ -77,8 +77,12 @@ func _ready() -> void:
 			return
 		elif arg.begins_with("--net-test="):
 			# Two or more copies of the game play together from code (`NetAutotest`).
+			# With --net-mode=menu they go through this menu and the arrival, as people do.
+			if get_tree().root.has_node("NetAutotest"):
+				continue
 			NetAutotest.begin.call_deferred(get_tree())
-			return
+			if not OS.get_cmdline_user_args().has("--net-mode=menu"):
+				return
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	theme = UiKit.theme()
 	App.set_ui_base()

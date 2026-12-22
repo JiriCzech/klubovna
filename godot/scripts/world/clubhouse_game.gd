@@ -3361,6 +3361,7 @@ func _build_card_table() -> void:
 	_card_table.set_box(_props.get(CARD_BOX_ID))
 	_card_table.my_id = _me
 	_card_table.asked_by = _me
+	_state.prop_busy = func(prop_id: String) -> bool: return prop_id == CARD_BOX_ID and _card_table.owns_box()
 	_card_table.open_requested.connect(func() -> void: _on_open_requested())
 	_card_table.open_refused.connect(func() -> void: _show_notice(NOT_ALL_SEATED_NOTICE))
 	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_card_table.asked_by))

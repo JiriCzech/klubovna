@@ -20,6 +20,7 @@ const POSE_BYTES: int = 20
 var own_pose: Callable = Callable()
 
 var _parts: Dictionary[StringName, Object] = {}
+var _over: Dictionary[StringName, bool] = {}            # parts that were put away: what still comes for them is late
 var _waiting: Dictionary[StringName, Array] = {}         # part -> messages that came before the part was made
 var _streams: Dictionary[StringName, Dictionary] = {}    # name -> {pack, show}
 var _poses: Dictionary[int, PackedByteArray] = {}
@@ -47,6 +48,7 @@ func close() -> void:
 ## computer. Messages that came before the part existed reach it now.
 func add_part(part_name: StringName, part: Object) -> void:
 	_parts[part_name] = part
+	_over.erase(part_name)
 	part.set(&"mirror", Net.is_client())
 	part.connect(&"net_out", _on_part_says.bind(part_name))
 	for message: Array in _waiting.get(part_name, []):
@@ -61,6 +63,7 @@ func remove_part(part_name: StringName) -> void:
 		part.disconnect(&"net_out", _on_part_says.bind(part_name))
 	_parts.erase(part_name)
 	_waiting.erase(part_name)
+	_over[part_name] = true
 
 
 ## A stream from the host: `pack` () -> PackedByteArray (empty = nothing to send), `show` (PackedByteArray).
@@ -88,6 +91,8 @@ func _on_received(kind: StringName, from: int, data: Array) -> void:
 		KIND_PART:
 			var part_name: StringName = data[0]
 			var part: Object = _parts.get(part_name)
+			if _over.has(part_name):
+				return
 			if part == null or not is_instance_valid(part):
 				if not _waiting.has(part_name):
 					_waiting[part_name] = []
