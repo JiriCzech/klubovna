@@ -62,13 +62,6 @@ const BUTTON_PRESS_SEC: float = 0.12
 ## Leafing through the crate: how long a sleeve takes over the others, and how high it goes above them.
 const BROWSE_SEC: float = 0.5
 const BROWSE_CLEAR: float = 0.045
-## A small light over the chest while the player stands at it (turntable frame), so the covers and the controls show.
-const LAMP_AT: Vector3 = Vector3(-0.28, 1.05, 0.50)
-const LAMP_TO: Vector3 = Vector3(-0.20, 0.08, -0.02)
-const LAMP_COLOR: Color = Color(1.0, 0.86, 0.66)
-const LAMP_ENERGY: float = 1.6
-const LAMP_NO_POWER: float = 0.35
-const LAMP_SEC: float = 0.5
 const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"tt_button": preload("res://assets/sounds/tt_button.wav"),
 	&"tt_needle_drop": preload("res://assets/sounds/tt_needle_drop.wav"),
@@ -142,8 +135,6 @@ var _dusty_sleeve: MeshInstance3D = null
 var _browsed: int = -1                                  # the record whose sleeve is on its way over the others, or -1
 var _browse_time: float = 0.0
 var _browse_from: Transform3D = Transform3D.IDENTITY
-var _lamp: SpotLight3D = null
-var _lamp_level: float = 0.0
 
 # What stands round the record's way, in the turntable's frame (`_read_surroundings`).
 var _lid_hinge: Vector3 = Vector3(0.0, 0.099, -0.176)
@@ -248,17 +239,6 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 	_pointer_view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pointer_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layer.add_child(_pointer_view)
-	_lamp = SpotLight3D.new()
-	_lamp.name = "ChestLight"
-	_lamp.light_color = LAMP_COLOR
-	_lamp.light_energy = 0.0
-	_lamp.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
-	_lamp.spot_range = 2.2
-	_lamp.spot_angle = 50.0
-	_lamp.spot_angle_attenuation = 0.7
-	_lamp.visible = false
-	add_child(_lamp)
-	_lamp.global_transform = Transform3D(Basis.looking_at(_to_world(LAMP_TO) - _to_world(LAMP_AT), Vector3.UP), _to_world(LAMP_AT))
 	_hand_point = _over_spindle()
 	_sync_devices(0.0)
 	_update_visuals(0.0)
@@ -301,9 +281,6 @@ func _process(delta: float) -> void:
 		return
 	_update_visuals(delta)
 	_update_audio()
-	_lamp_level = move_toward(_lamp_level, 1.0 if _focused else 0.0, delta / LAMP_SEC)
-	_lamp.visible = _lamp_level > 0.0
-	_lamp.light_energy = LAMP_ENERGY * smoothstep(0.0, 1.0, _lamp_level) * (1.0 if state.powered else LAMP_NO_POWER)
 	if _focused:
 		# The view moves while a record is handled: what is under the pointer changes with it.
 		_update_hover()
@@ -452,7 +429,7 @@ func prompt() -> String:
 				VinylRecords.side_name(state.platter_side())])
 	var action: String = hint()
 	if not action.is_empty():
-		parts.append("[LMB] " + action)
+		parts.append("[LTM] " + action)
 	if state.can_flip() and not record_busy():
 		parts.append("[F] Otočit desku")
 	if _sleeve_order.size() > 1 and state.in_hand < 0 and _drag.is_empty():
@@ -882,8 +859,10 @@ func _update_visuals(delta: float) -> void:
 	_lid_open_now = state.lid_open and _devices.part_transform("lid").basis.is_equal_approx(_devices.pose("lid", "open").basis)
 	if _focused and camera_free:
 		_view_mix = move_toward(_view_mix, 1.0 if _handling() else 0.0, delta / VIEW_SEC)
-	_update_record(delta)
+	# The sleeves first: a record in the crate goes where its sleeve is now, not where it was in the last picture (while
+	# leafing it stuck out through the cover).
 	_update_sleeves(delta)
+	_update_record(delta)
 
 
 ## A record is in the hand or on its way between the crate and the hand: the view steps back.

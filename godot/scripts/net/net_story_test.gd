@@ -169,8 +169,16 @@ func tea() -> void:
 	var anchors: Dictionary = (g.get("_room") as ClubhouseRoom).data["anchors"]
 	var props: Dictionary = g.get("_props")
 	var station: TeaStation = g.get("_tea_station")
+	# On foot first: the cabinet's door.
+	var frame: Transform3D = ClubhouseRoom.transform_from(anchors["tea_counter"])
 	if at_work:
-		player().place_at(Vector3(-2.75, 0.0, -3.42), Vector3.LEFT)
+		player().place_at(Vector3(-3.03, 0.0, -3.42), Vector3.LEFT)
+		player().look_at_point(frame * Vector3(-0.54, 0.80, 0.25))
+		await t.wait(0.4)
+		g.call("_act", player(), &"interact")
+	await t.until("the cabinet is open everywhere", func() -> bool: return pot.door_open)
+	if at_work:
+		player().look_at_point(frame * Vector3(-0.1, 0.1, 0.35))
 		await t.wait(0.3)
 		g.call("_enter_station", station)
 	await t.until("the worktop is taken", func() -> bool: return station.is_focused() if at_work else bool(g.call("_station_busy", &"tea")))
@@ -236,9 +244,21 @@ func tea() -> void:
 	t.check((props["mug_2"] as PropBody).global_position.distance_to(body_of(cook).eye_position()) < 0.5, "the mug is at the mouth")
 	await t.shot("tea_sip")
 	await t.wait(1.2)
+	# The mug goes back on the worktop, on foot, and stands there for everybody.
 	if at_work:
-		state().request_release(me, ClubhouseState.RELEASE_PUT)
+		player().place_at(Vector3(-3.03, 0.0, -3.42), Vector3.LEFT)
+		player().look_at_point(frame * Vector3(-0.1, 0.0, 0.40))
+		await t.wait(0.4)
+		g.call("_act", player(), &"primary")
 	await t.until("the hands are free again", func() -> bool: return state().held_prop(cook).is_empty())
+	await t.wait(0.8)
+	var mug: PropBody = props["mug_2"]
+	var off: float = INF
+	for place: Transform3D in station.get("_places"):
+		off = minf(off, (frame * place.origin).distance_to(mug.global_position))
+	print("NET the mug is %.3f m from its place, upright %.3f" % [off, mug.uprightness()])
+	t.check(off < 0.01 and mug.uprightness() > 0.99, "the mug stands in a place on the worktop (%.3f m off)" % off)
+	await t.shot("tea_done")
 
 
 ## The box goes to the table, all sit down, the last player pulls the lid off, and a whole round is played with

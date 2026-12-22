@@ -110,6 +110,11 @@ func held_prop(participant: int) -> String:
 	return ""
 
 
+## Who has the prop in their hands, or 0.
+func holder_of(prop_id: String) -> int:
+	return int(_props[prop_id]["holder"]) if _props.has(prop_id) else 0
+
+
 ## Id of the seat the participant sits on, or "".
 func seat_of(participant: int) -> String:
 	for seat_id: String in _seats:

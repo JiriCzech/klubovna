@@ -77,7 +77,7 @@ func run(game: Control) -> PackedStringArray:
 	await _carry_to(Vector3(-2.75, 0.0, -3.42), Vector3.LEFT)
 	player.look_at_point(frame * Vector3(-0.1, 0.1, 0.25))
 	await game._seconds(0.4)
-	_prompt("back with the kettle", "S konví k lince")
+	_prompt("back with the kettle", "Postavit na linku")
 	_key(KEY_E)
 	await game._seconds(0.8)
 	await _click(frame * Vector3(-0.07, 0.0, 0.35), "Postavit na linku")
@@ -150,7 +150,7 @@ func _carry_to(at: Vector3, facing: Vector3) -> void:
 	_game._player.place_at(at, facing)
 	await _game._frames(3)
 	if not held.is_empty():
-		_game._props[held].fixed = true          # it comes straight into the hands
+		_game._props[held].global_position = _game._player.hands().global_position
 		_game._state.request_pick_up(1, held)
 
 

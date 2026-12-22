@@ -34,13 +34,15 @@ const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", 
 		"kettle": "konev", "mug": "hrnek"}
 ## Props that start stuck in something (the axe with its edge in the chopping block): they do not move, whatever
 ## bumps into them, until somebody takes them in the hands.
-const STUCK_KINDS: PackedStringArray = ["axe"]
+const STUCK_KINDS: PackedStringArray = ["axe", "kettle", "mug"]
+## Things that hold water: in the hands they push nothing and catch on nothing, and set down they stand fast. (A kettle
+## pressed against the worktop tipped over and fell behind the counter.)
+const VESSEL_KINDS: PackedStringArray = ["kettle", "mug"]
+const COLLIDES_WITH: int = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER | ClubhouseRoom.PHYSICS_DOORWAY
 const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4, "kettle": 1.2, "mug": 0.3}
 
 var prop_id: String = ""
 var kind: String = ""
-## Set down at a fixed place (the kettle on the stove): nothing pushes it from there until somebody takes it.
-var fixed: bool = false
 var breakable: bool = false
 ## Distance from the origin down to the surface the prop stands on when put down upright.
 var rest_offset: float = 0.0
@@ -57,6 +59,10 @@ var mirror: bool = false
 
 var _follow_to: Transform3D = Transform3D.IDENTITY
 var _following: bool = false
+## Where the thing was just put (`_just_set`). A key press comes right before the physics reports its last step, and that
+## report puts the thing back where the hands held it; so the place is given once more after it.
+var _set_at: Transform3D = Transform3D.IDENTITY
+var _just_set: bool = false
 var _hold_point: Node3D = null
 var _carrier: PhysicsBody3D = null
 var _previous_velocity: Vector3 = Vector3.ZERO
@@ -74,7 +80,7 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	body.mesh_names = room.prop_mesh_names(definition)
 	body.mass = MASSES.get(body.kind, 0.5)
 	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
-	body.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_PLAYER | ClubhouseRoom.PHYSICS_DOORWAY
+	body.collision_mask = COLLIDES_WITH
 	body.continuous_cd = true
 	body.contact_monitor = true
 	body.max_contacts_reported = 4
@@ -129,6 +135,11 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	return body
 
 
+## A kettle or a mug (`VESSEL_KINDS`).
+func is_vessel() -> bool:
+	return kind in VESSEL_KINDS
+
+
 func label() -> String:
 	return LABELS.get(kind, "věc")
 
@@ -142,14 +153,17 @@ func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 	_hold_point = hold_point
 	_carrier = carrier
 	_carry_time = 0.0
+	_just_set = false
+	if is_vessel():
+		collision_layer = 0
+		collision_mask = 0
+		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+		freeze = true
+		return
 	physics_material_override.friction = CARRY_FRICTION
 	freeze = false
 	sleeping = false
 	gravity_scale = 0.0
-	if fixed:
-		# From a place that things may be built around (the sink): straight into the hands.
-		fixed = false
-		global_transform = Transform3D(hold_point.global_basis.orthonormalized() * rest_tilt, hold_point.global_position)
 	if mirror:
 		collision_mask &= ~ClubhouseRoom.PHYSICS_PROPS       # the other things stand still here; the host's copy pushes them
 	if _carrier != null:
@@ -158,10 +172,14 @@ func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 
 ## Let go with this velocity (zero = dropped).
 func stop_carry(velocity: Vector3) -> void:
-	if _carrier != null:
+	if _carrier != null and not is_vessel():
 		remove_collision_exception_with(_carrier)
 	_hold_point = null
 	_carrier = null
+	if is_vessel():
+		collision_layer = ClubhouseRoom.PHYSICS_PROPS
+		collision_mask = COLLIDES_WITH
+		freeze = mirror
 	if mirror:
 		collision_mask |= ClubhouseRoom.PHYSICS_PROPS
 		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
@@ -176,20 +194,30 @@ func stop_carry(velocity: Vector3) -> void:
 	_previous_velocity = velocity
 
 
-## Stand the prop on a surface point the way it rests, turned by `yaw`, at rest.
-func put_on(surface_point: Vector3, yaw: float) -> void:
-	stop_carry(Vector3.ZERO)
-	global_transform = Transform3D(Basis(Vector3.UP, yaw) * rest_tilt, surface_point + Vector3.UP * (rest_offset + 0.004))
+## Stand the prop on a surface point the way it rests, turned by `yaw`, at rest. `stay`: it stands fast there.
+func put_on(surface_point: Vector3, yaw: float, stay: bool = false) -> void:
+	set_down(Transform3D(Basis(Vector3.UP, yaw) * rest_tilt, surface_point + Vector3.UP * (rest_offset + (0.001 if stay else 0.004))), stay)
 
 
-## Set the thing down exactly here. `stay`: it is held at the place (`fixed`).
+## Set the thing down exactly here. `stay`: it stands fast, nothing pushes it from there until somebody takes it.
 func set_down(at: Transform3D, stay: bool) -> void:
 	stop_carry(Vector3.ZERO)
-	global_transform = at
-	fixed = stay
 	if stay and not mirror:
 		freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 		freeze = true
+	global_transform = at
+	_set_at = at
+	_just_set = true
+
+
+## The carrier was put somewhere else at once: the thing in the hands comes along instead of being torn from them.
+func bring_along() -> void:
+	if _hold_point == null:
+		return
+	_set_at = Transform3D(global_basis, _hold_point.global_position)
+	_just_set = true
+	global_transform = _set_at
+	linear_velocity = Vector3.ZERO
 
 
 ## The prop's own axis that points up when it rests the way it should (`rest_tilt`).
@@ -225,11 +253,19 @@ func _glide(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if _just_set:
+		_just_set = false
+		global_transform = _set_at
 	if _hold_point == null:
 		if mirror and _following:
 			_glide(delta)
 		return
 	_carry_time += delta
+	if is_vessel():
+		var share: float = 1.0 - exp(-CARRY_GAIN * delta)
+		var turned: Basis = global_basis.orthonormalized().slerp(_hold_point.global_basis.orthonormalized() * rest_tilt, share)
+		global_transform = Transform3D(turned, global_position.lerp(_hold_point.global_position, share))
+		return
 	var to_hands: Vector3 = _hold_point.global_position - global_position
 	if to_hands.length() > CARRY_MAX_STRETCH:
 		pulled_away.emit(self)

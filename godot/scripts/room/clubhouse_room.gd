@@ -56,6 +56,7 @@ const PHYSICS_DOORWAY: int = 16
 var data: Dictionary = {}
 var environment: Environment = null
 var _dark_eyes: float = 0.0
+var _outside: float = 0.0
 ## Material names in the model that `RoomLook` does not know (should stay empty).
 var missing_materials: PackedStringArray = PackedStringArray()
 
@@ -452,7 +453,7 @@ func set_light_level(light_id: String, level: float) -> void:
 	_light_levels[light_id] = clampf(level, 0.0, 1.0)
 	var cfg: Dictionary = RoomLook.LIGHTS[light_id]
 	for mat: ShaderMaterial in _lit_materials:
-		mat.set_shader_parameter(StringName(cfg["uniform"]), RoomLook.BASE_LIGHTMAP_ENERGY * _light_levels[light_id])
+		mat.set_shader_parameter(StringName(cfg["uniform"]), RoomLook.LAMPS_LIGHTMAP_ENERGY * _light_levels[light_id])
 	var emitters: Dictionary = _light_emitters.get(light_id, {})
 	for mat: ShaderMaterial in emitters:
 		var energy: Vector2 = emitters[mat]
@@ -482,14 +483,30 @@ func switch_light(light_id: String, on: bool) -> void:
 	_light_tweens[light_id] = tween
 
 
-## The flat ambient of characters and loose props: what always stays (moonlight, screens) plus each light's share.
+## The light that comes from everywhere: the flat ambient of characters and loose props (what always stays, moonlight and
+## screens, plus each light's share), and the even light on the room itself (`even_light` of `room_lit`).
 func _update_ambient() -> void:
+	var lamps: float = 0.0
+	for light_id: String in RoomLook.LAMPS_FILL_SHARE:
+		lamps += get_light_level(light_id) * RoomLook.LAMPS_FILL_SHARE[light_id]
+	var even: Color = RoomLook.LAMPS_FILL * lamps + RoomLook.DARK_EYES_FILL * _dark_eyes
+	for mat: ShaderMaterial in _lit_materials:
+		mat.set_shader_parameter(&"even_light", Vector3(even.r, even.g, even.b))
 	if environment == null:
 		return
-	var share: float = RoomLook.STEADY_AMBIENT + RoomLook.PENDANT_AMBIENT * _lamp_level
+	var share: float = RoomLook.PENDANT_AMBIENT * _lamp_level
 	for light_id: String in _light_levels:
 		share += float(RoomLook.LIGHTS[light_id]["ambient"]) * _light_levels[light_id]
-	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY * share * lerpf(1.0, RoomLook.DARK_EYES_AMBIENT, _dark_eyes)
+	environment.ambient_light_energy = (RoomLook.AMBIENT_STEADY_ENERGY + RoomLook.AMBIENT_ENERGY * share * lerpf(1.0, RoomLook.AMBIENT_OUTSIDE, _outside)) \
+			* lerpf(1.0, RoomLook.DARK_EYES_AMBIENT, _dark_eyes)
+
+
+## The player is out in the yard (0 = in the room, 1 = outside): less of the lamps' light is on people and things there.
+func set_outside(amount: float) -> void:
+	if is_equal_approx(amount, _outside):
+		return
+	_outside = amount
+	_update_ambient()
 
 
 ## How dark the room is: 0 with the lamp over the table on, 1 when nothing gives light. The small lights count less.
@@ -507,8 +524,11 @@ func set_dark_eyes(amount: float) -> void:
 	_dark_eyes = amount
 	for mat: ShaderMaterial in _lit_materials:
 		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY * lerpf(1.0, RoomLook.DARK_EYES_MOONLIGHT, amount))
-		mat.set_shader_parameter(&"dark_fill", Vector3(RoomLook.DARK_EYES_FILL.r, RoomLook.DARK_EYES_FILL.g, RoomLook.DARK_EYES_FILL.b) * amount)
 	_update_ambient()
+
+
+func outside_amount() -> float:
+	return _outside
 
 
 func dark_eyes() -> float:
@@ -665,7 +685,7 @@ func _make_material(mat_name: String) -> ShaderMaterial:
 				mat.set_shader_parameter(StringName("lightmap_" + kind), load(ASSET_DIR + String(lightmap[kind])))
 		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY)
 		for light_id: String in RoomLook.LIGHTS:
-			mat.set_shader_parameter(StringName(RoomLook.LIGHTS[light_id]["uniform"]), RoomLook.BASE_LIGHTMAP_ENERGY * _light_levels[light_id])
+			mat.set_shader_parameter(StringName(RoomLook.LIGHTS[light_id]["uniform"]), RoomLook.LAMPS_LIGHTMAP_ENERGY * _light_levels[light_id])
 		_lit_materials.append(mat)
 		return mat
 	if RoomLook.EXTERIOR.has(mat_name):
@@ -1015,7 +1035,7 @@ func _build_environment() -> void:
 		environment.background_mode = Environment.BG_SKY
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color = RoomLook.AMBIENT_COLOR
-	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY
+	_update_ambient()
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
 	environment.tonemap_exposure = RoomLook.EXPOSURE

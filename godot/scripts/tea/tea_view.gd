@@ -20,7 +20,7 @@ const KETTLE_FLOOR: float = 0.012
 const KETTLE_FULL: float = 0.088
 const KETTLE_RADIUS: Vector2 = Vector2(0.074, 0.081)
 const LID_AT: Vector3 = Vector3(0.0, 0.131, 0.0)
-const LID_ASIDE: Vector3 = Vector3(0.05, 0.003, 0.43)          # on the worktop while the kettle is under the tap
+const LID_ASIDE: Vector3 = Vector3(0.655, 0.003, 0.42)         # beside the sink while the kettle is under the tap
 const SPOUT: Vector3 = Vector3(0.150, 0.133, 0.0)
 ## A mug's inside in its own frame; the handle is on its +X, the tea bag's label hangs over the rim on +Z.
 const MUG_FLOOR: float = 0.014
@@ -103,6 +103,7 @@ func setup(room: ClubhouseRoom, state: ClubhouseState, props: Dictionary[String,
 	_tap_at = ClubhouseRoom.transform_from(anchors["tea_tap"]).origin
 	_sink_floor = ClubhouseRoom.transform_from(anchors["kettle_sink"]).origin.y
 	_saucer = ClubhouseRoom.transform_from(anchors["tea_saucer"])
+	TeaBoxLook.dress(_devices)
 	for prop_id: String in props:
 		var body: PropBody = props[prop_id]
 		if body.kind == ClubhouseState.KIND_KETTLE or body.kind == ClubhouseState.KIND_MUG:

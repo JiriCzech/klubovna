@@ -107,6 +107,8 @@ func _on_beat(kind: StringName, from: int, data: Array) -> void:
 
 func wait(seconds: float) -> void:
 	await get_tree().create_timer(seconds).timeout
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw      # as a key press comes: right before the physics
 
 
 func shot(shot_name: String) -> void:

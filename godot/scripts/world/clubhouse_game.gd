@@ -45,6 +45,13 @@ const START_STEPS: Array[Vector2] = [Vector2(0.8, 0.0), Vector2(-0.8, 0.0), Vect
 const ARCADE_PLAY: String = "Hrát Vesmírnou hlídku"
 const LOOK_SPEED: float = 0.0024
 const THROW_SPEED: float = 6.5
+## A kettle or a mug set down on foot: the room it needs (radius, height), and how far round the spot a free one is
+## looked for (steps of a ring, eight a ring). A kettle put down this near to the hot plate stands on it.
+const STAND_ROOM: Dictionary[String, Vector2] = {"kettle": Vector2(0.098, 0.15), "mug": Vector2(0.045, 0.085)}
+const STAND_TRIES: int = 16
+const STAND_STEP: float = 0.09
+const KETTLE_NEAR_PLATE: float = 0.22
+const COLD_STOVE: float = 0.05                # less heat than this does not warm the kettle
 const CURTAIN_SEC: float = 0.9
 ## Id of the front window's curtain zone (the east window's has none).
 const FRONT_CURTAINS_ID: String = "front"
@@ -136,6 +143,7 @@ const REACTION_KEYS: Dictionary[int, StringName] = {KEY_1: &"squint", KEY_2: &"l
 const FRIEND_COLORS: Array[Color] = [Color(1.0, 0.78, 0.40), Color(0.56, 0.85, 1.0), Color(0.76, 0.95, 0.52)]
 const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge up to the subtitle's
 const REACTIONS_ABOVE_PROMPT: float = 34.0    # ... to the reaction keys (the subtitle then goes above them)
+const PROMPT_LINE: float = 28.0               # every further line of the prompt pushes them up this much
 const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers a reaction
 ## The start of the evening (G3 slice B, `EveningPlan`): the autotest lets everything come this many times sooner.
 ## At 4 the knocks come 6.25 s apart, longer than one door cycle: each friend gets the door opened and shut.
@@ -154,6 +162,7 @@ const SIP_DRINK_SEC: float = 0.95
 const SIP_DOWN_SEC: float = 0.50
 const SIP_LEAN: Vector2 = Vector2(0.50, 1.15)
 const FOG_BLEND_SPEED: float = 12.0           # smoothly blends fog between indoor and outdoor depth
+const OUTSIDE_LIGHT_SPEED: float = 1.5        # ... and the light on people and things between the room's and the yard's (per second)
 const ENTER_AT_OPEN: float = 0.75             # a friend steps in once the door is this far open
 const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend is this far past the leaf's reach
 const DOOR_SHUT_LATEST_SEC: float = 6.0       # ... or this long after the friend stepped in
@@ -510,8 +519,10 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
-## A test in a file of its own (`tests/*_side.gd`): `run(game)` plays and returns what is wrong, one line per fault.
+## A test in a file of its own (`tests/*_side.gd`): `run(game)` plays and returns what is wrong, one line per fault. It
+## hands its key presses to `_unhandled_input` itself; the real mouse and keyboard over the window do not play along.
 func _run_side_test() -> void:
+	set_process_unhandled_input(false)
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	await _seconds(1.0)
 	var test: RefCounted = (load(_side_test) as GDScript).new()
@@ -762,6 +773,8 @@ func _enter_station(station: Node3D) -> void:
 		else:
 			_give_station(place, _me)
 		return
+	if station == _tea_station:
+		_tidy_tea()
 	_stand_at_station(station)
 
 
@@ -797,6 +810,8 @@ func _station_busy(place: StringName) -> bool:
 func _give_station(place: StringName, who: int) -> void:
 	if int(_station_users.get(place, 0)) != 0:
 		return
+	if place == &"tea":
+		_tidy_tea()
 	net_out.emit(&"station", [place, who], 0)
 	_take_station(place, who)
 
@@ -977,24 +992,49 @@ func _build_tea(zones: Node3D) -> void:
 	_tea_station.setup(_room, _state, _tea_view)
 	_state.tea_sipped.connect(_on_tea_sipped)
 	var frame: Transform3D = ClubhouseRoom.transform_from(_room.data["anchors"]["tea_counter"])
-	# The worktop with what stands on it, and the cabinet above it.
+	# The worktop with what stands on it, the cabinet above it, and the cabinet's door wherever it stands open.
 	zones.add_child(InteractZone.create(InteractZone.KIND_TEA, "worktop", Vector3(1.46, 0.42, 0.60), frame.translated_local(Vector3(0.0, 0.16, 0.30))))
-	zones.add_child(InteractZone.create(InteractZone.KIND_TEA, "cabinet", Vector3(0.76, 0.58, 0.32), frame.translated_local(Vector3(-0.36, 0.80, 0.16))))
+	zones.add_child(InteractZone.create(InteractZone.KIND_TEA, "cabinet", Vector3(0.76, 0.58, 0.27), frame.translated_local(Vector3(-0.36, 0.80, 0.135))))
+	var leaf: MeshInstance3D = _room.devices.part(TeaView.DOOR)
+	var bounds: AABB = leaf.mesh.get_aabb().grow(0.01)
+	leaf.add_child(InteractZone.create(InteractZone.KIND_TEA, "door", bounds.size, Transform3D(Basis.IDENTITY, bounds.get_center())))
 
 
-func _tea_option(out: Dictionary[StringName, Dictionary]) -> void:
+## The player looks at the worktop or the cabinet: what they see there can be used on foot (`TeaStation.foot_options`), and
+## [E] steps up to the worktop where it has nothing else to do.
+func _tea_options(zone: InteractZone, held: String, out: Dictionary[StringName, Dictionary]) -> void:
 	if _tea_station == null or (_gun != null and _gun.has_gun):
 		return
-	if _station_busy(&"tea"):
-		out[VERB_INFO] = {"text": STATION_BUSY}
+	var camera: Camera3D = _player.active_camera()
+	var here: Dictionary[StringName, Dictionary] = _tea_station.foot_options(_me, held, camera.global_position, -camera.global_basis.z)
+	if here.has(VERB_PRIMARY):
+		out.erase(VERB_SECONDARY)
+	out.merge(here, true)
+	var other: bool = not held.is_empty() and not _is_vessel(held)
+	if out.has(VERB_INTERACT) or other or zone.id == "door":
 		return
-	var text: String = "Vařit čaj"
-	match _state.prop_kind(_state.held_prop(_me)):
-		ClubhouseState.KIND_KETTLE:
-			text = "S konví k lince"
-		ClubhouseState.KIND_MUG:
-			text = "S hrnkem k lince"
-	out[VERB_INTERACT] = {"text": text, "run": func() -> void: _enter_station(_tea_station)}
+	if _station_busy(&"tea"):
+		if not out.has(VERB_INFO):
+			out[VERB_INFO] = {"text": STATION_BUSY}
+		return
+	out[VERB_INTERACT] = {"text": "Vařit čaj", "run": func() -> void: _enter_station(_tea_station)}
+
+
+func _is_vessel(prop_id: String) -> bool:
+	return _state.prop_kind(prop_id) in PropBody.VESSEL_KINDS
+
+
+## The kettle or a mug in the hand is stood down, not thrown: only an empty one, with nothing to stand it on in reach, can
+## fly.
+func _vessel_options(player: PlayerController, held: String, out: Dictionary[StringName, Dictionary]) -> void:
+	var who: int = player.participant_id
+	var put: Callable = func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)
+	out[VERB_SECONDARY] = {"text": "Postavit", "run": put}
+	var full: bool = _state.tea.level(held) > 0.0 if _state.tea.mugs.has(held) else _state.tea.water > 0.0
+	var hit: Dictionary = player.aim_hit(false)
+	if full or (not hit.is_empty() and (hit["normal"] as Vector3).y > 0.7):
+		out[VERB_PRIMARY] = {"text": "Postavit", "run": put}
+		out.erase(VERB_SECONDARY)
 
 
 ## The kettle in the hand at the stove: onto the hot plate.
@@ -1002,19 +1042,23 @@ func _kettle_to_stove_option(who: int, out: Dictionary[StringName, Dictionary]) 
 	if _state.tea.water < TeaState.WATER_MIN:
 		out[VERB_INFO] = {"text": "Nejdřív napusť do konve vodu"}
 		return
-	var put: Callable = func() -> void: _state.request_set_down(who, ClubhouseRoom.transform_from(_room.data["anchors"]["kettle_stove"]), TeaState.SPOT_STOVE)
+	var put: Callable = func() -> void:
+		_state.request_set_down(who, ClubhouseRoom.transform_from(_room.data["anchors"]["kettle_stove"]), TeaState.SPOT_STOVE)
+		if who == _me and _state.stove_heat() < COLD_STOVE:
+			_show_notice("V kamnech se netopí, voda se neohřeje")
 	out[VERB_INTERACT] = {"text": "Postavit konev na kamna", "run": put}
-	out[VERB_SECONDARY] = {"text": "Položit", "run": put}
+	out[VERB_PRIMARY] = {"text": "Postavit konev na kamna", "run": put, "quiet": true}
+	out.erase(VERB_SECONDARY)
 
 
-## The mug in the hand: a sip, or why not yet.
+## The mug in the hand: a sip, or first the bag out of it.
 func _drink_option(who: int, mug: String, out: Dictionary[StringName, Dictionary]) -> void:
 	if _drinks.has(who):
 		return
 	if _state.can_sip_tea(who):
 		out[VERB_INTERACT] = {"text": "Napít se", "run": func() -> void: _state.request_tea_sip(who)}
-	elif _state.tea.has_bag(mug) and _state.tea.level(mug) > TeaState.EMPTY:
-		out[VERB_INFO] = {"text": "Nejdřív vytáhni pytlík, u linky"}
+	elif _state.tea.has_bag(mug):
+		out[VERB_INTERACT] = {"text": "Vytáhnout pytlík", "run": func() -> void: _state.request_tea_bag(who, mug, false)}
 
 
 func _on_tea_sipped(participant: int, mug: String) -> void:
@@ -1040,7 +1084,9 @@ func _tick_drinks(delta: float) -> void:
 		var mug: String = _state.held_prop(participant)
 		if _state.prop_kind(mug) != ClubhouseState.KIND_MUG:
 			_drinks.erase(participant)
-			player.hold_at = PlayerController.HOLD_POINT
+			var kettle: bool = _state.prop_kind(mug) == ClubhouseState.KIND_KETTLE
+			player.hold_at = PlayerController.HOLD_KETTLE if kettle else PlayerController.HOLD_POINT
+			player.hold_upright = 1.0 if kettle else 0.0
 			player.hold_tilt = 0.0
 			continue
 		var up: float = 0.0
@@ -1053,6 +1099,7 @@ func _tick_drinks(delta: float) -> void:
 			up = smoothstep(0.0, SIP_UP_SEC, time) * (1.0 - smoothstep(SIP_UP_SEC + SIP_DRINK_SEC, SIP_UP_SEC + SIP_DRINK_SEC + SIP_DOWN_SEC, time))
 			if time >= SIP_UP_SEC + SIP_DRINK_SEC + SIP_DOWN_SEC:
 				_drinks.erase(participant)
+		player.hold_upright = 1.0 - up
 		player.hold_at = PlayerController.HOLD_MUG.lerp(PlayerController.HOLD_DRINK, up)
 		player.hold_tilt = up * lerpf(SIP_LEAN.y, SIP_LEAN.x, _tea_view.shown_level(mug))
 
@@ -1443,6 +1490,7 @@ func _tick_outside(delta: float) -> void:
 			# The mist is outside: from in here it begins behind the farthest wall in the view, never in the room.
 			fog_target = maxf(fog_target, _far_wall_in_view() + FOG_BEHIND_WALL)
 		_room.environment.fog_depth_begin = move_toward(_room.environment.fog_depth_begin, fog_target, delta * FOG_BLEND_SPEED)
+	_room.set_outside(move_toward(_room.outside_amount(), 1.0 if _player_outside else 0.0, delta * OUTSIDE_LIGHT_SPEED))
 
 
 ## How far the room reaches from the eyes in what the view shows (its middle and its corners).
@@ -3889,14 +3937,15 @@ func _process(delta: float) -> void:
 		_prompt.text = AIM_PROMPT
 	elif _phone.is_up():
 		_prompt.text = "[Tab] Schovat mobil    [Backspace] Zpět"
-	elif _notice_left > 0.0:
-		_prompt.text = _notice
 	elif _station != null:
 		_prompt.text = _station_prompt()
 	elif _fight != null and _fight.is_escaping():
 		_prompt.text = ""
 	else:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
+	if _notice_left > 0.0 and not _phone.is_up() and not (_fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead())):
+		# A notice stands above the keys and does not hide them.
+		_prompt.text = _notice if _prompt.text.is_empty() else "%s\n%s" % [_notice, _prompt.text]
 
 
 ## The keys move the player: not in the menu, not at the arcade or the PC, not while grabbed/dead/escaping/working under hood, and with the phone up only in the camera mode.
@@ -4209,8 +4258,9 @@ func _update_talk_hud() -> void:
 		(_reactions.get_child(0) as Label).text = _talk_names[target]
 		(_reactions.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[target])
 	_talk_hud_seats = Vector2i(speaker, target)
-	_reactions.offset_bottom = _prompt.offset_bottom - REACTIONS_ABOVE_PROMPT
-	_subtitle.offset_bottom = _reactions.offset_bottom - REACTIONS_ABOVE_PROMPT if target >= 0 else _prompt.offset_bottom - SUBTITLE_ABOVE_PROMPT
+	var more_lines: float = _prompt.text.count("\n") * PROMPT_LINE
+	_reactions.offset_bottom = _prompt.offset_bottom - REACTIONS_ABOVE_PROMPT - more_lines
+	_subtitle.offset_bottom = _reactions.offset_bottom - REACTIONS_ABOVE_PROMPT if target >= 0 else _prompt.offset_bottom - SUBTITLE_ABOVE_PROMPT - more_lines
 	_reactions.offset_top = _reactions.offset_bottom
 	_subtitle.offset_top = _subtitle.offset_bottom
 
@@ -4272,11 +4322,12 @@ func _aimed_options(player: PlayerController) -> Dictionary[StringName, Dictiona
 			_door_option(out)
 		if zone != null and zone.kind == InteractZone.KIND_GATE:
 			_gate_option(out)
+		if _is_vessel(held):
+			_vessel_options(player, held, out)
 		if _state.prop_kind(held) == ClubhouseState.KIND_MUG:
 			_drink_option(who, held, out)
-		if player == _player and zone != null and zone.kind == InteractZone.KIND_TEA \
-				and _state.prop_kind(held) in [ClubhouseState.KIND_KETTLE, ClubhouseState.KIND_MUG]:
-			_tea_option(out)
+		if player == _player and zone != null and zone.kind == InteractZone.KIND_TEA:
+			_tea_options(zone, held, out)
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_KETTLE:
 			_kettle_to_stove_option(who, out)
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_LOG:
@@ -4316,7 +4367,7 @@ func _aimed_options(player: PlayerController) -> Dictionary[StringName, Dictiona
 					out[VERB_PRIMARY] = {"text": "Vzít konev", "run": func() -> void: _state.request_pick_up(who, _tea_view.kettle_id())}
 			InteractZone.KIND_TEA:
 				if player == _player:
-					_tea_option(out)
+					_tea_options(zone, "", out)
 			InteractZone.KIND_CURTAINS:
 				if zone.id == FRONT_CURTAINS_ID:
 					out[VERB_INTERACT] = {"text": "Roztáhnout závěsy" if _state.front_curtains_closed else "Zatáhnout závěsy",
@@ -4431,7 +4482,7 @@ func _act(player: PlayerController, verb: StringName) -> bool:
 static func _prompt_text(options: Dictionary[StringName, Dictionary]) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	for verb: StringName in [VERB_INTERACT, VERB_PRIMARY, VERB_SECONDARY, VERB_FOCUS]:
-		if options.has(verb):
+		if options.has(verb) and not options[verb].get("quiet", false):
 			parts.append("[%s] %s" % [VERB_KEYS[verb], options[verb]["text"]])
 	if options.has(VERB_INFO):
 		parts.append(String(options[VERB_INFO]["text"]))
@@ -4450,8 +4501,6 @@ func _on_prop_picked(prop_id: String, participant: int) -> void:
 	if mirror and player != _player:
 		body.add_collision_exception_with(_player)      # it hangs in the air by the host's word; nobody bumps into it
 		return
-	if _tea_station != null and (_station == _tea_station if participant == _me else int(_station_users.get(&"tea", 0)) == participant):
-		body.fixed = true          # taken by the hand game: it does not push its way out between the other things
 	body.start_carry(player.hands(), player)
 	if player == _player:
 		NightYard.set_yard_lit(body, _player_outside)
@@ -4466,7 +4515,6 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		return
 	if mirror and how != ClubhouseState.RELEASE_BURN:
 		# It flies or stands where the host puts it.
-		body.fixed = how == ClubhouseState.RELEASE_SET and _stays_there(body)
 		if player == _player:
 			body.stop_carry(Vector3.ZERO)
 			player.set_aim_exclusions([])
@@ -4480,13 +4528,15 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		ClubhouseState.RELEASE_PUT:
 			# Stand it on the surface the participant looks at; with no surface in reach it just drops.
 			var hit: Dictionary = player.aim_hit(false)
-			if not hit.is_empty() and (hit["normal"] as Vector3).y > 0.7:
+			if body.is_vessel():
+				_stand_vessel(body, player, hit)
+			elif not hit.is_empty() and (hit["normal"] as Vector3).y > 0.7:
 				var towards_player: Vector3 = -player.view_direction()
 				body.put_on(hit["position"], atan2(towards_player.x, towards_player.z))
 			else:
 				body.stop_carry(player.velocity * 0.5)
 		ClubhouseState.RELEASE_SET:
-			body.set_down(_state.set_down_at[prop_id], _stays_there(body))
+			body.set_down(_tea_station.settled(prop_id, _state.set_down_at[prop_id]) if _tea_station != null else _state.set_down_at[prop_id], true)
 		ClubhouseState.RELEASE_BURN:
 			body.stop_carry(Vector3.ZERO)
 			_props.erase(prop_id)
@@ -4501,9 +4551,64 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		NightYard.set_yard_lit(body, outside)
 
 
-## The kettle stands fast on the stove, under the tap and at its place on the worktop.
-func _stays_there(body: PropBody) -> bool:
-	return body.kind == ClubhouseState.KIND_KETTLE and _state.tea.kettle_spot != TeaState.LOOSE
+## A kettle or a mug goes down upright on what the participant looks at, or on what is under their hands: it never just
+## falls. On the room itself it stands fast; on a loose thing it goes with it.
+func _stand_vessel(body: PropBody, player: PlayerController, aimed: Dictionary) -> void:
+	var under: Dictionary = aimed
+	if under.is_empty() or (under["normal"] as Vector3).y <= 0.7:
+		under = _surface_below(player.hands().global_position, player, body)
+	if under.is_empty():
+		body.stop_carry(player.velocity * 0.5)
+		return
+	var at: Vector3 = under["position"]
+	if body.kind == ClubhouseState.KIND_KETTLE and _room.data["anchors"].has("kettle_stove"):
+		var plate: Transform3D = ClubhouseRoom.transform_from(_room.data["anchors"]["kettle_stove"])
+		if at.distance_to(plate.origin) < KETTLE_NEAR_PLATE:
+			_state.tea.kettle_spot = TeaState.SPOT_STOVE
+			body.set_down(plate, true)
+			return
+	for index: int in range(1 + STAND_TRIES):
+		# The spot itself, then two rings round it: not into another thing that stands there.
+		var ring: Vector3 = Vector3.ZERO if index == 0 else Vector3.FORWARD.rotated(Vector3.UP, index * TAU / 8.0) * STAND_STEP * (1.0 + floorf((index - 1) / 8.0))
+		var found: Dictionary = _surface_below((under["position"] as Vector3) + ring + Vector3.UP * 0.12, player, body) if index > 0 else under
+		if not found.is_empty() and absf((found["position"] as Vector3).y - (under["position"] as Vector3).y) < 0.03 and _has_room(body, found["position"], player):
+			at = found["position"]
+			break
+	var towards_player: Vector3 = -player.view_direction()
+	body.put_on(at, atan2(towards_player.x, towards_player.z), under["collider"] is StaticBody3D)
+
+
+func _surface_below(from: Vector3, player: PlayerController, body: PropBody) -> Dictionary:
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 2.2, ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS,
+			[player.get_rid(), body.get_rid()])
+	var hit: Dictionary = player.get_world_3d().direct_space_state.intersect_ray(query)
+	return hit if not hit.is_empty() and (hit["normal"] as Vector3).y > 0.7 else {}
+
+
+## Whether nothing else stands where the body would (a little above the surface, so the surface itself does not count).
+func _has_room(body: PropBody, at: Vector3, player: PlayerController) -> bool:
+	var shape: CylinderShape3D = CylinderShape3D.new()
+	shape.radius = STAND_ROOM[body.kind].x
+	shape.height = STAND_ROOM[body.kind].y
+	var query: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.transform = Transform3D(Basis.IDENTITY, at + Vector3.UP * (shape.height * 0.5 + 0.015))
+	query.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS
+	query.exclude = [player.get_rid(), body.get_rid()]
+	return player.get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+
+## Host: a kettle or a mug that fell over, lies on the floor or in the sink is back in its place when somebody steps up
+## to the worktop. One that stands on a table stays there.
+func _tidy_tea() -> void:
+	if _tea_station == null or mirror:
+		return
+	for prop_id: String in _props:
+		var body: PropBody = _props[prop_id]
+		if body.is_vessel() and _state.holder_of(prop_id) == 0 and _tea_station.is_lost(body):
+			body.set_down(_tea_station.home_of(prop_id), true)
+			if body.kind == ClubhouseState.KIND_KETTLE:
+				_state.tea.kettle_spot = TeaState.SPOT_COUNTER
 
 
 func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
@@ -4955,8 +5060,12 @@ func _frames(count: int) -> void:
 		await get_tree().process_frame
 
 
+## For test runs: it ends at the moment of a frame when a key press comes, right before the physics. What a test does then
+## meets what a player meets (a thing put down from a timer stood well, one put down with a key sprang back to the hands).
 func _seconds(duration: float) -> void:
 	await get_tree().create_timer(duration).timeout
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
 
 
 func _physics_frames(count: int) -> void:
@@ -4992,8 +5101,7 @@ func _move_player(floor_point: Vector3, facing: Vector3) -> void:
 func _bring_carried() -> void:
 	var held: PropBody = _props.get(_state.held_prop(_player.participant_id))
 	if held != null:
-		held.global_position = _player.hands().global_position
-		held.linear_velocity = Vector3.ZERO
+		held.bring_along()
 
 
 func _lowest_hand_bone(rig: CharacterRig) -> float:
@@ -7490,8 +7598,10 @@ func _play_stations() -> Dictionary:
 	var screen: ArcadeScreen = _arcade.screen
 	_station_key(_key_event(KEY_ENTER))
 	_station_key(_key_event(KEY_ENTER, false))
-	if screen.state != ArcadeScreen.State.PLAYING:
+	if screen.state != ArcadeScreen.State.PLAYING or screen.game == null:
 		problems.append("Enter did not start a game at the arcade")
+		out["problems"] = problems
+		return out
 	screen.autoplay = true
 	await _seconds(8.0)
 	await _shot("s02_arcade_playing", true)

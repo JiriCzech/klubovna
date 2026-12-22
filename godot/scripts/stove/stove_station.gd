@@ -88,8 +88,8 @@ const LAY_SEC: float = 0.35
 const DONE_SEC: float = 0.8
 const NOTICE_SEC: float = 1.6
 const POINTER_SPEED: float = 1.0
-const HINT_OPEN: String = "[LMB] Táhni: otevřít dvířka"
-const HINT_SHUT: String = "[LMB] Táhni: zavřít dvířka"
+const HINT_OPEN: String = "[LTM] Táhni: otevřít dvířka"
+const HINT_SHUT: String = "[LTM] Táhni: zavřít dvířka"
 const FLAME_COLOR: Color = Color(1.0, 0.52, 0.12)
 const FLAME_CORE: Color = Color(1.0, 0.90, 0.58)
 const LIGHT_COLOR: Color = Color(1.0, 0.70, 0.36)
@@ -331,7 +331,7 @@ func hint() -> String:
 	if _piece != null:
 		if _lay_left >= 0.0:
 			return ""
-		return "[LMB] Položit polínko do kamen" if door_within_reach() else HINT_OPEN
+		return "[LTM] Položit polínko do kamen" if door_within_reach() else HINT_OPEN
 	match match_state:
 		MatchState.STRIKING:
 			return "Táhni rychle po škrtátku"

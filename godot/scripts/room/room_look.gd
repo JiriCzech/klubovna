@@ -62,9 +62,8 @@ const LIGHTS: Dictionary[String, Dictionary] = {
 	"neon": {"uniform": "neon_energy", "fill": "klubovna", "ambient": 0.05},
 	"arcade": {"uniform": "arcade_energy", "fill": "arcade", "ambient": 0.02},
 }
-## The pendant lamp's share of the flat ambient; what is left (moonlight, screens) always stays.
+## The pendant lamp's share of the flat ambient.
 const PENDANT_AMBIENT: float = 0.40
-const STEADY_AMBIENT: float = 0.15
 
 ## Materials of loose props (not lightmapped, lit like the characters): texture set and roughness.
 const DYNAMIC: Dictionary[String, Dictionary] = {
@@ -86,14 +85,23 @@ const PROP_PREFIX: String = "Room_Prop_"
 const SHADOW_CASTERS: PackedStringArray = ["Room_Furniture", "Room_Detail"]
 
 const EXPOSURE: float = 2.2
+## The baked light: of the moon, of the lamps that can be switched (`LIGHTS`), of the lamp over the table, of the fire.
 const BASE_LIGHTMAP_ENERGY: float = 0.75
-const KEY_LIGHTMAP_ENERGY: float = 1.45
-const FIRE_LIGHTMAP_ENERGY: float = 1.35
+const LAMPS_LIGHTMAP_ENERGY: float = 1.2
+const KEY_LIGHTMAP_ENERGY: float = 2.3
+const FIRE_LIGHTMAP_ENERGY: float = 1.6
+## The lamps' light bounced about the whole room: an even light in the corners the bake leaves nearly black (linear,
+## before albedo), and how much of it comes with each lamp.
+const LAMPS_FILL: Color = Color(0.090, 0.072, 0.052)
+const LAMPS_FILL_SHARE: Dictionary[String, float] = {"pendant": 0.5, "fairy": 0.3, "floor_lamp": 0.2}
 ## The fire's brightness wanders by this fraction around its level.
 const FIRE_FLICKER: float = 0.22
-## Flat fill for things that are not lightmapped (characters, loose props).
+## Flat fill for things that are not lightmapped (characters, loose props): with all lamps on, what of it reaches out into
+## the yard, and what always stays (moonlight, screens).
 const AMBIENT_COLOR: Color = Color(1.0, 0.76, 0.52)
-const AMBIENT_ENERGY: float = 0.095
+const AMBIENT_ENERGY: float = 0.155
+const AMBIENT_OUTSIDE: float = 0.6
+const AMBIENT_STEADY_ENERGY: float = 0.014
 ## How much a light keeps the eyes from getting used to the dark (`ClubhouseRoom.darkness`).
 const SHARE_AGAINST_DARK: Dictionary[String, float] = {"pendant": 1.0, "floor_lamp": 0.9, "fairy": 0.7, "neon": 0.35}
 const FIRE_AGAINST_DARK: float = 0.35
@@ -102,8 +110,8 @@ const DARK_EYES_MOONLIGHT: float = 2.6
 const DARK_EYES_AMBIENT: float = 2.2
 ## ... and this much light on walls and floor where the baked moonlight does not reach at all (linear, before albedo).
 const DARK_EYES_FILL: Color = Color(0.034, 0.042, 0.062)
-const FILL_LIGHT_SCALE: float = 0.36
-const PENDANT_BOUNCE_ENERGY: float = 0.20
+const FILL_LIGHT_SCALE: float = 0.45
+const PENDANT_BOUNCE_ENERGY: float = 0.30
 const BACKGROUND_COLOR: Color = Color(0.01, 0.008, 0.006)
 const GLOW_INTENSITY: float = 0.40
 const GLOW_BLOOM: float = 0.0

@@ -208,7 +208,7 @@ func _run() -> void:
 	await _shot("m12_piece_in_hand")
 	_station.move_pointer_to(_station.screen_point_of("inside"))
 	await _seconds(0.5)
-	_check(_station.hint() == "[LMB] Položit polínko do kamen", "with a piece at the open door the hint is '%s'" % _station.hint())
+	_check(_station.hint() == "[LTM] Položit polínko do kamen", "with a piece at the open door the hint is '%s'" % _station.hint())
 	await _click("inside")
 	await _seconds(StoveStation.LAY_SEC + 0.1)
 	_check(_state.stove.piece_count() == 1 and _station.pieces_laid == 1 and not _station.feeding() and _state.held_prop(WHO).is_empty(),
