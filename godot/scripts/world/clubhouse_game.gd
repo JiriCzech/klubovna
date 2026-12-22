@@ -4013,7 +4013,8 @@ func _update_talk_hud() -> void:
 		who = String(_evening_line["name"])
 		color = _evening_line["color"]
 		words = String(_evening_line["text"])
-	_subtitle.visible = not who.is_empty()
+	_subtitle.visible = not words.is_empty()
+	(_subtitle.get_child(0) as Label).visible = not who.is_empty()      # what everybody is told has no speaker
 	_reactions.visible = target >= 0
 	if _subtitle.visible:
 		(_subtitle.get_child(1) as Label).text = words

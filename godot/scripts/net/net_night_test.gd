@@ -187,7 +187,11 @@ func the_fight(dies: int) -> void:
 		await t.wait(0.3)
 	await t.until("the way to the car is free", func() -> bool: return fight.evening_stage >= NightFight.EveningStage.TO_CAR)
 	await t.together("to the car")
+	if (g.get("_phone") as PhoneCarry).is_up():
+		g.call("_phone_down")
 	t.check(fight.take_ammo("car"), "ammunition for each")
+	await t.until("what everybody is told can be read", func() -> bool: return (g.get("_subtitle") as Control).visible, 6.0)
+	await t.shot("told")
 
 	# One of the dead gets the last player; the host shoots it off them.
 	var car: Vector3 = police.driver_door_point()
