@@ -17,14 +17,13 @@ const KIND_SOCKET: StringName = &"socket"               # id: the socket's devic
 const KIND_DRAWER: StringName = &"drawer"               # id: "0" (top) .. "2" (bottom)
 const KIND_DUSTY_RECORD: StringName = &"dusty_record"
 const KIND_GRAMOPHONE: StringName = &"gramophone"
+const KIND_TEA: StringName = &"tea"                     # the kitchen worktop with the sink and the tea cabinet
 const KIND_CRATE: StringName = &"crate"                 # grandpa's crate by the north wall
 const KIND_KEY: StringName = &"crate_key"               # grandpa's brass key dropped from the shattered vase
 const KIND_DOOR: StringName = &"door"                   # the front door from inside: locked when the night turns
 const KIND_GATE: StringName = &"gate"                   # the yard fence gate during the evening
 const KIND_BOARDING: StringName = &"boarding"           # id: "front_window" or "window"; live while that window is boarded up
 const KIND_AMMO: StringName = &"ammo"                   # id: "policeman" or "car" spare magazines during the evening fight
-const KIND_POLICE_CAR: StringName = &"police_car"       # the patrol car driver door during the evening fight
-const KIND_CAR_HOOD: StringName = &"car_hood"           # the patrol car front hood for emergency jump-start repair
 
 var kind: StringName = &""
 ## Which one of its kind (a seat id); empty when there is only one.

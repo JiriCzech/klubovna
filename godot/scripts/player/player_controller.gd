@@ -32,6 +32,9 @@ const NECK_DROP: float = 0.10
 const HOLD_POINT: Vector3 = Vector3(0.22, NECK_DROP - 0.24, -0.72)
 ## Nearest the hands come to the eyes when furniture is in the way (see `set_hold_clearance`).
 const HOLD_NEAREST: float = 0.25
+## A mug is held nearer than other things, and this is where its bottom is with the rim at the mouth (the head's frame).
+const HOLD_MUG: Vector3 = Vector3(0.17, NECK_DROP - 0.23, -0.50)
+const HOLD_DRINK: Vector3 = Vector3(0.0, NECK_DROP - 0.125, -0.315)
 const PITCH_LIMIT: float = 1.45
 ## Downward pitch limits in first person: deep enough for floor/shards while keeping torso behind the frustum.
 const DOWN_PITCH_LIMIT: float = 1.32
@@ -247,7 +250,8 @@ func set_remote_view(first_person: bool) -> void:
 ## The hands at `HOLD_POINT`, or nearer to the eyes when furniture is in the way (play test v03: a box
 ## taken from close by stayed pressed into the shelf).
 func _place_hands() -> void:
-	_hold_point.position = HOLD_POINT
+	_hold_point.position = hold_at
+	_hold_point.rotation = Vector3(hold_tilt, 0.0, 0.0)
 	var from: Vector3 = eye_position()
 	var to: Vector3 = _hold_point.global_position
 	var reach: float = from.distance_to(to)
@@ -420,6 +424,11 @@ func _blend_focus(view: Transform3D, fov: float, seconds: float, then: Callable)
 	_focus_tween.tween_property(_camera_focus, "fov", fov, seconds)
 	if then.is_valid():
 		_focus_tween.chain().tween_callback(then)
+
+
+## Where the hands hold what they carry (the head's frame), and how far it leans towards the face (radians).
+var hold_at: Vector3 = HOLD_POINT
+var hold_tilt: float = 0.0
 
 
 ## The node in front of the eyes that a carried thing follows.

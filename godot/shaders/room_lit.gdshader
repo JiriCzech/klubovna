@@ -27,6 +27,7 @@ uniform vec3 fire_tint = vec3(1.0);  // the fire's colour against the baked full
 uniform float fairy_energy = 1.0;   // the fairy lights
 uniform float floor_energy = 1.0;   // the floor lamp
 uniform float neon_energy = 1.0;    // the neon sign
+uniform vec3 dark_fill = vec3(0.0); // a trace of light everywhere once the eyes are used to the dark
 uniform float arcade_energy = 1.0;  // the arcade's screen, marquee and neon edge (follows its plug)
 
 void fragment() {
@@ -42,6 +43,7 @@ void fragment() {
 	vec3 baked = texture(lightmap_base, UV2).rgb * base_energy + texture(lightmap_key, UV2).rgb * key_energy
 			+ texture(lightmap_fire, UV2).rgb * fire_tint * fire_energy + texture(lightmap_fairy, UV2).rgb * fairy_energy
 			+ texture(lightmap_floor, UV2).rgb * floor_energy + texture(lightmap_neon, UV2).rgb * neon_energy
-			+ texture(lightmap_arcade, UV2).rgb * arcade_energy;
+			+ texture(lightmap_arcade, UV2).rgb * arcade_energy
+			+ dark_fill;
 	EMISSION = albedo * baked * orm.r;
 }

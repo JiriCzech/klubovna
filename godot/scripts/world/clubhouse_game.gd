@@ -7,6 +7,8 @@ extends Control
 ##                             GAME_OK / GAME_FAIL
 ##   ... -- --shots=<dir>      saves the pause menu, the settings sheet and the fps counter as the
 ##                             player sees them, prints MENU_SHOTS_OK
+##   ... -- --side-test=res://tests/<name>_side.gd --side-out=<dir> a small test in a file of its own, prints
+##                             SIDE_OK / SIDE_FAIL
 ##   ... -- --phone-test=<dir> only the phone part of the autotest (also in --autotest), prints
 ##                             PHONE_OK / PHONE_FAIL
 ##   ... -- --arrival-test=<dir> only the start of the evening: the friends come in and sit (also
@@ -141,6 +143,16 @@ const EVENING_TEST_SPEED: float = 4.0
 const KNOCK_TO_OPEN_SEC: float = 1.6          # from the knock until the door starts to open
 const DOOR_SWING_SEC: float = 0.7             # the leaf swings open or shut in this time
 const GATE_SWING_SEC: float = 0.75            # the fence gate swings open or shut in this time
+## The mist seen from inside begins this far behind the farthest wall in the view (m).
+const FOG_BEHIND_WALL: float = 0.4
+const FOG_VIEW_POINTS: Array[Vector2] = [Vector2(0.5, 0.5), Vector2(0.0, 0.5), Vector2(1.0, 0.5), Vector2(0.0, 0.25), Vector2(1.0, 0.25),
+		Vector2(0.0, 0.75), Vector2(1.0, 0.75)]
+const DARK_EYES_SEC: float = 3.0              # so long until the eyes are used to the dark
+## A sip: the mug goes up, the tea goes down, the mug goes back (seconds), and how far it leans, full and nearly empty.
+const SIP_UP_SEC: float = 0.45
+const SIP_DRINK_SEC: float = 0.95
+const SIP_DOWN_SEC: float = 0.50
+const SIP_LEAN: Vector2 = Vector2(0.50, 1.15)
 const FOG_BLEND_SPEED: float = 12.0           # smoothly blends fog between indoor and outdoor depth
 const ENTER_AT_OPEN: float = 0.75             # a friend steps in once the door is this far open
 const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend is this far past the leaf's reach
@@ -195,6 +207,8 @@ var _settings: SettingsPanel = null
 var _resume_button: Button = null
 var _hint_left: float = HINT_SEC
 var _autotest_dir: String = ""
+var _test_real_seat: bool = false    # a side test plays with the player's own way of sitting down
+var _side_test: String = ""           # --side-test=<res path> with --side-out=<dir>: a test in a file of its own
 var _phone_only: bool = false        # --phone-test: only the phone part of the autotest
 var _arrival_only: bool = false      # --arrival-test: only the start of the evening
 var _phone: PhoneCarry = null
@@ -348,6 +362,9 @@ var _station: Node3D = null                  # the arcade, the PC or the gramoph
 var _station_only: bool = false              # --station-test: only the arcade and the PC
 var _controls: RoomControls = null           # the light switch, the sockets, the drawers and the gramophone
 var _record_player: RecordPlayer = null
+var _tea_view: TeaView = null
+var _tea_station: TeaStation = null          # making tea at the kitchen worktop
+var _drinks: Dictionary[int, float] = {}     # who drinks from the mug in their hand -> seconds since they began
 var _stove_station: StoveStation = null      # lighting and feeding the stove by hand
 var _stove_audio: StoveAudio = null
 var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
@@ -431,6 +448,10 @@ func _ready() -> void:
 		elif arg.begins_with("--devices-test="):
 			_autotest_dir = arg.trim_prefix("--devices-test=")
 			_devices_only = true
+		elif arg.begins_with("--side-test="):
+			_side_test = arg.trim_prefix("--side-test=")
+		elif arg.begins_with("--side-out="):
+			_autotest_dir = arg.trim_prefix("--side-out=")
 	if _start_mode == EveningStart.Mode.RANGE:
 		_range_start = true
 		_range_no_grab = EveningStart.range_no_grab
@@ -478,6 +499,8 @@ func _ready() -> void:
 			_run_night_props_test.call_deferred()
 		elif _devices_only:
 			_run_devices_test.call_deferred()
+		elif not _side_test.is_empty():
+			_run_side_test.call_deferred()
 		else:
 			_run_autotest.call_deferred()
 	else:
@@ -485,6 +508,17 @@ func _ready() -> void:
 		get_window().size_changed.connect(_fit_view)
 		_fit_view.call_deferred()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## A test in a file of its own (`tests/*_side.gd`): `run(game)` plays and returns what is wrong, one line per fault.
+func _run_side_test() -> void:
+	DirAccess.make_dir_recursive_absolute(_autotest_dir)
+	await _seconds(1.0)
+	var test: RefCounted = (load(_side_test) as GDScript).new()
+	@warning_ignore("unsafe_method_access")
+	var problems: PackedStringArray = await test.run(self)
+	print("SIDE_OK %s" % _side_test.get_file() if problems.is_empty() else "SIDE_FAIL %s" % "; ".join(problems))
+	get_tree().quit(0 if problems.is_empty() else 1)
 
 
 ## The mode this evening started in (`EveningStart`).
@@ -622,6 +656,7 @@ func _build_play() -> void:
 	_world.add_child(_controls)
 	_controls.setup(_room, _state, zones, func() -> void: _enter_station(_record_player))
 	_record_player = _controls.record_player
+	_build_tea(zones)
 	if _room.stove != null:
 		_stove_station = StoveStation.new()
 		_stove_station.name = "StoveStation"
@@ -735,6 +770,8 @@ func _station_name(station: Node3D) -> StringName:
 		return &"arcade"
 	if station == _record_player:
 		return &"gramophone"
+	if station == _tea_station:
+		return &"tea"
 	return &"stove" if station == _stove_station else &"pc"
 
 
@@ -746,6 +783,8 @@ func _station_of(place: StringName) -> Node3D:
 			return _record_player
 		&"stove":
 			return _stove_station
+		&"tea":
+			return _tea_station
 	return _pc
 
 
@@ -807,6 +846,9 @@ func _stand_at_station(station: Node3D) -> void:
 	elif station == _stove_station:
 		view = _stove_station.focus_view()
 		fov = _stove_station.focus_fov()
+	elif station == _tea_station:
+		view = _tea_station.focus_view()
+		fov = _tea_station.focus_fov()
 	else:
 		view = _pc.focus_view()
 		fov = RetroPc.FOCUS_FOV
@@ -815,6 +857,8 @@ func _stand_at_station(station: Node3D) -> void:
 	if station == _record_player:
 		# After the camera: the pointer starts in the middle of the view the player now sees.
 		_record_player.enter()
+	elif station == _tea_station:
+		_tea_station.enter(_player.participant_id)
 	elif station == _stove_station:
 		# A piece of wood carried to the stove is in the hand game's hand; the carried body hides meanwhile.
 		var carried: PropBody = _props.get(_state.held_prop(_player.participant_id))
@@ -836,6 +880,8 @@ func _leave_station() -> void:
 		_arcade.leave()
 	elif _station == _record_player:
 		_record_player.leave()
+	elif _station == _tea_station:
+		_tea_station.leave()
 	elif _station == _stove_station:
 		_stove_station.leave()
 		var carried: PropBody = _props.get(_state.held_prop(_player.participant_id))
@@ -860,6 +906,11 @@ func _station_key(event: InputEventKey) -> bool:
 		return _record_player.key(event)
 	if _station == _stove_station:
 		return _stove_station.key(event)
+	if _station == _tea_station:
+		if event.pressed and not event.echo and event.physical_keycode == KEY_E:
+			_leave_station()
+			return true
+		return _tea_station.key(event)
 	return _pc.key(event)
 
 
@@ -882,6 +933,11 @@ func _station_mouse(event: InputEvent) -> void:
 			_stove_station.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
 		elif event is InputEventMouseButton:
 			_stove_station.mouse_button(event as InputEventMouseButton)
+	elif _station == _tea_station:
+		if event is InputEventMouseMotion:
+			_tea_station.mouse_motion((event as InputEventMouseMotion).screen_relative * GameSettings.mouse_sensitivity())
+		elif event is InputEventMouseButton:
+			_tea_station.mouse_button(event as InputEventMouseButton)
 	elif event is InputEventMouseButton:
 		_arcade.mouse_button(event as InputEventMouseButton)
 
@@ -899,7 +955,106 @@ func _station_prompt() -> String:
 		return _record_player.prompt()
 	if _station == _stove_station:
 		return _stove_station.prompt()
+	if _station == _tea_station:
+		return _tea_station.prompt()
 	return _arcade.prompt() if _station == _arcade else _pc.prompt()
+
+
+# --------------------------------------------------------------------------------------------
+# Tea
+# --------------------------------------------------------------------------------------------
+
+func _build_tea(zones: Node3D) -> void:
+	if not _room.data["anchors"].has("tea_counter"):
+		return
+	_tea_view = TeaView.new()
+	_tea_view.name = "TeaView"
+	_world.add_child(_tea_view)
+	_tea_view.setup(_room, _state, _props)
+	_tea_station = TeaStation.new()
+	_tea_station.name = "TeaStation"
+	_world.add_child(_tea_station)
+	_tea_station.setup(_room, _state, _tea_view)
+	_state.tea_sipped.connect(_on_tea_sipped)
+	var frame: Transform3D = ClubhouseRoom.transform_from(_room.data["anchors"]["tea_counter"])
+	# The worktop with what stands on it, and the cabinet above it.
+	zones.add_child(InteractZone.create(InteractZone.KIND_TEA, "worktop", Vector3(1.46, 0.42, 0.60), frame.translated_local(Vector3(0.0, 0.16, 0.30))))
+	zones.add_child(InteractZone.create(InteractZone.KIND_TEA, "cabinet", Vector3(0.76, 0.58, 0.32), frame.translated_local(Vector3(-0.36, 0.80, 0.16))))
+
+
+func _tea_option(out: Dictionary[StringName, Dictionary]) -> void:
+	if _tea_station == null or (_gun != null and _gun.has_gun):
+		return
+	if _station_busy(&"tea"):
+		out[VERB_INFO] = {"text": STATION_BUSY}
+		return
+	var text: String = "Vařit čaj"
+	match _state.prop_kind(_state.held_prop(_me)):
+		ClubhouseState.KIND_KETTLE:
+			text = "S konví k lince"
+		ClubhouseState.KIND_MUG:
+			text = "S hrnkem k lince"
+	out[VERB_INTERACT] = {"text": text, "run": func() -> void: _enter_station(_tea_station)}
+
+
+## The kettle in the hand at the stove: onto the hot plate.
+func _kettle_to_stove_option(who: int, out: Dictionary[StringName, Dictionary]) -> void:
+	if _state.tea.water < TeaState.WATER_MIN:
+		out[VERB_INFO] = {"text": "Nejdřív napusť do konve vodu"}
+		return
+	var put: Callable = func() -> void: _state.request_set_down(who, ClubhouseRoom.transform_from(_room.data["anchors"]["kettle_stove"]), TeaState.SPOT_STOVE)
+	out[VERB_INTERACT] = {"text": "Postavit konev na kamna", "run": put}
+	out[VERB_SECONDARY] = {"text": "Položit", "run": put}
+
+
+## The mug in the hand: a sip, or why not yet.
+func _drink_option(who: int, mug: String, out: Dictionary[StringName, Dictionary]) -> void:
+	if _drinks.has(who):
+		return
+	if _state.can_sip_tea(who):
+		out[VERB_INTERACT] = {"text": "Napít se", "run": func() -> void: _state.request_tea_sip(who)}
+	elif _state.tea.has_bag(mug) and _state.tea.level(mug) > TeaState.EMPTY:
+		out[VERB_INFO] = {"text": "Nejdřív vytáhni pytlík, u linky"}
+
+
+func _on_tea_sipped(participant: int, mug: String) -> void:
+	_drinks[participant] = 0.0
+	if _tea_view != null:
+		_tea_view.hold_level(mug, SIP_UP_SEC + 0.1)
+	if participant != _me:
+		return
+	var left: float = _state.tea.level(mug)
+	if left <= 0.0:
+		_show_notice("Dopito.")
+	elif left > 1.0 - 1.5 / TeaState.SIPS:
+		var strength: float = _state.tea.strength(mug)
+		_show_notice("Horká voda." if strength < 0.12 else ("Slabý čaj." if strength < 0.75 else ("Akorát." if strength < 1.45 else "Hořký jak pelyněk.")))
+
+
+## The hands of everybody who carries a mug: near the body, and up to the mouth for a sip.
+func _tick_drinks(delta: float) -> void:
+	if _tea_view == null:
+		return
+	for participant: int in _participants:
+		var player: PlayerController = _participants[participant]
+		var mug: String = _state.held_prop(participant)
+		if _state.prop_kind(mug) != ClubhouseState.KIND_MUG:
+			_drinks.erase(participant)
+			player.hold_at = PlayerController.HOLD_POINT
+			player.hold_tilt = 0.0
+			continue
+		var up: float = 0.0
+		if _drinks.has(participant):
+			var before: float = _drinks[participant]
+			var time: float = before + delta
+			_drinks[participant] = time
+			if before < SIP_UP_SEC and time >= SIP_UP_SEC:
+				_tea_view.play(&"sip", player.eye_position() - Vector3.UP * 0.08)
+			up = smoothstep(0.0, SIP_UP_SEC, time) * (1.0 - smoothstep(SIP_UP_SEC + SIP_DRINK_SEC, SIP_UP_SEC + SIP_DRINK_SEC + SIP_DOWN_SEC, time))
+			if time >= SIP_UP_SEC + SIP_DRINK_SEC + SIP_DOWN_SEC:
+				_drinks.erase(participant)
+		player.hold_at = PlayerController.HOLD_MUG.lerp(PlayerController.HOLD_DRINK, up)
+		player.hold_tilt = up * lerpf(SIP_LEAN.y, SIP_LEAN.x, _tea_view.shown_level(mug))
 
 
 ## The other real players: bodies that go where their own computers say. Nobody else is here in a network game.
@@ -1258,6 +1413,7 @@ func _tick_night(delta: float) -> void:
 
 
 func _tick_outside(delta: float) -> void:
+	_room.set_dark_eyes(move_toward(_room.dark_eyes(), _room.darkness(), delta / DARK_EYES_SEC))
 	if _yard == null or not _yard.has_arena():
 		return
 	if not _yard.is_dark():
@@ -1283,7 +1439,30 @@ func _tick_outside(delta: float) -> void:
 	if _room.environment != null:
 		var fog_target: float = (NightYard.DARK_FOG_OUTSIDE_BEGIN if _player_outside else NightYard.DARK_FOG_INSIDE_BEGIN) \
 				if _yard.is_dark() else (FinaleArena.FOG_BEGIN if _player_outside else NightYard.INSIDE_FOG_BEGIN)
+		if not _player_outside:
+			# The mist is outside: from in here it begins behind the farthest wall in the view, never in the room.
+			fog_target = maxf(fog_target, _far_wall_in_view() + FOG_BEHIND_WALL)
 		_room.environment.fog_depth_begin = move_toward(_room.environment.fog_depth_begin, fog_target, delta * FOG_BLEND_SPEED)
+
+
+## How far the room reaches from the eyes in what the view shows (its middle and its corners).
+func _far_wall_in_view() -> float:
+	var camera: Camera3D = _player.active_camera()
+	var half: Vector3 = Vector3(float(_room.data["room"]["half_x"]), float(_room.data["room"].get("height", 2.6)), float(_room.data["room"]["half_z"]))
+	var box: AABB = AABB(Vector3(-half.x, 0.0, -half.z), Vector3(half.x * 2.0, half.y, half.z * 2.0))
+	var eye: Vector3 = camera.global_position
+	if not box.has_point(eye):
+		return 0.0
+	var picture: Vector2 = Vector2(_world.size)
+	var far: float = 0.0
+	for at: Vector2 in FOG_VIEW_POINTS:
+		var way: Vector3 = camera.project_ray_normal(picture * at)
+		var out: float = INF
+		for axis: int in 3:
+			if absf(way[axis]) > 0.0001:
+				out = minf(out, ((box.end[axis] if way[axis] > 0.0 else box.position[axis]) - eye[axis]) / way[axis])
+		far = maxf(far, out)
+	return far
 
 
 func _is_outside(player: PlayerController) -> bool:
@@ -3555,7 +3734,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif _card_table.rules_shown():
 				_card_table.close_rules()
 			elif _player.is_focused() and _station == null:
-				_leave_focus()
+				_get_up()
 			else:
 				_set_menu_open(not _menu.visible)
 		elif _menu.visible:
@@ -3576,6 +3755,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif _player.is_focused() and REACTION_KEYS.has(int(key)):
 			_react(REACTION_KEYS[int(key)])
 		elif _player.is_focused():
+			if key == KEY_E and not _card_table.rules_shown():
+				_get_up()
 			return
 		elif key == KEY_E:
 			_act(_player, VERB_INTERACT)
@@ -3632,6 +3813,7 @@ func _process(delta: float) -> void:
 		_arcade.tick(delta)
 	if _pc != null:
 		_pc.tick(delta)
+	_tick_drinks(delta)
 	# The neon hums while it gives light, with its flicker (the room's level follows its plug and its rocker).
 	var neon_level: float = _room.get_light_level("neon")
 	if neon_level > NEON_HUM_MIN_LEVEL:
@@ -3784,7 +3966,7 @@ func _seat_dir(seat_id: String) -> Vector3:
 
 func _enter_focus() -> void:
 	var seat_id: String = _state.seat_of(_player.participant_id)
-	if seat_id.is_empty():
+	if seat_id.is_empty() or _player.is_focused():
 		return
 	_focus_dir = _seat_dir(seat_id)
 	_zoom = 0.0
@@ -3874,7 +4056,7 @@ func _focus_click(button: MouseButton) -> void:
 func _focus_prompt() -> String:
 	var parts: PackedStringArray = PackedStringArray([_card_table.status_text()])
 	if _card_table.rules_shown():
-		parts.append_array(["[LTM] Zavřít pravidla", "[F] Zpět"])
+		parts.append("[LTM] Zavřít pravidla")
 		return "    ".join(parts)
 	var hovered: Dictionary = _card_table.hovered()
 	if not hovered.is_empty():
@@ -3884,7 +4066,8 @@ func _focus_prompt() -> String:
 	if _card_table.can_skip():
 		parts.append("[PTM] Nepoužít sílu")
 	parts.append("[Kolečko] Přiblížit")
-	parts.append("[F] Zpět")
+	parts.append("[F] Rozhlédnout se")
+	parts.append("[E] Vstát")
 	return "    ".join(parts)
 
 
@@ -4043,12 +4226,24 @@ func _on_quality_changed(preset: int) -> void:
 
 ## The actions open to a participant: verb -> {text, run}. `info` has a text only.
 func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
+	var out: Dictionary[StringName, Dictionary] = _aimed_options(player)
+	if player == _player and _fight != null and _fight.evening_mode and not out.has(VERB_INTERACT):
+		var car: Dictionary = _fight.car_offer(player.global_position)
+		if car.has("run"):
+			out[VERB_INTERACT] = car
+		elif car.has("info"):
+			out[VERB_INFO] = {"text": car["info"]}
+	return out
+
+
+## What the thing under the crosshair, the thing in the hand or the seat offers.
+func _aimed_options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 	var out: Dictionary[StringName, Dictionary] = {}
 	var who: int = player.participant_id
 	if not _state.seat_of(who).is_empty():
 		out[VERB_INTERACT] = {"text": "Vstát", "run": func() -> void: _state.request_stand(who)}
 		if player == _player and _card_table != null and _card_table.is_prepared():
-			if _card_table.is_open() or _card_table.box_on_table():
+			if _cards_on_table():
 				out[VERB_FOCUS] = {"text": "Ke kartám", "run": _enter_focus}
 			else:
 				out[VERB_INFO] = {"text": "Na stole chybí krabička s kartami"}
@@ -4077,6 +4272,13 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 			_door_option(out)
 		if zone != null and zone.kind == InteractZone.KIND_GATE:
 			_gate_option(out)
+		if _state.prop_kind(held) == ClubhouseState.KIND_MUG:
+			_drink_option(who, held, out)
+		if player == _player and zone != null and zone.kind == InteractZone.KIND_TEA \
+				and _state.prop_kind(held) in [ClubhouseState.KIND_KETTLE, ClubhouseState.KIND_MUG]:
+			_tea_option(out)
+		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_KETTLE:
+			_kettle_to_stove_option(who, out)
 		if zone != null and zone.kind == InteractZone.KIND_STOVE and _state.prop_kind(held) == ClubhouseState.KIND_LOG:
 			if _state.can_add_log(who):
 				if player == _player and _stove_station != null:
@@ -4109,6 +4311,12 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 					out[VERB_INTERACT] = {"text": "Připravit oheň", "run": func() -> void: _state.request_prepare_stove(who)}
 				else:
 					out[VERB_INFO] = {"text": "V kamnech je jen žhavo"}
+				if _state.tea.kettle_spot == TeaState.SPOT_STOVE and _tea_view != null and _state.can_pick_up(who, _tea_view.kettle_id()) \
+						and not (player == _player and _gun != null and _gun.has_gun):
+					out[VERB_PRIMARY] = {"text": "Vzít konev", "run": func() -> void: _state.request_pick_up(who, _tea_view.kettle_id())}
+			InteractZone.KIND_TEA:
+				if player == _player:
+					_tea_option(out)
 			InteractZone.KIND_CURTAINS:
 				if zone.id == FRONT_CURTAINS_ID:
 					out[VERB_INTERACT] = {"text": "Roztáhnout závěsy" if _state.front_curtains_closed else "Zatáhnout závěsy",
@@ -4135,18 +4343,6 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 				if player == _player and _fight != null and _fight.evening_mode and not bool(_fight.ammo_taken.get(zone.id, false)):
 					var pickup_id: String = zone.id
 					out[VERB_INTERACT] = {"text": "Vzít zásobníky", "run": func() -> void: _fight.take_ammo(pickup_id)}
-			InteractZone.KIND_POLICE_CAR:
-				if player == _player and _fight != null and _fight.evening_mode:
-					if _fight.can_try_car():
-						out[VERB_INTERACT] = {"text": "Zkusit nastartovat", "run": func() -> void: _fight.try_start_car()}
-					elif _fight.can_board_car():
-						out[VERB_INTERACT] = {"text": "Nastoupit a odjet", "run": func() -> void: _fight.board_and_escape()}
-			InteractZone.KIND_CAR_HOOD:
-				if player == _player and _fight != null and _fight.evening_mode:
-					if _fight.can_open_hood():
-						out[VERB_INTERACT] = {"text": "Otevřít kapotu", "run": func() -> void: _fight.open_car_hood()}
-					elif _fight.can_fix_hood():
-						out[VERB_INFO] = {"text": "Drž [E] — nastartovat motor"}
 			InteractZone.KIND_BOARDING:
 				var boards: NightBoards = _boards.get(zone.id)
 				var camera: Camera3D = player.active_camera()
@@ -4254,6 +4450,8 @@ func _on_prop_picked(prop_id: String, participant: int) -> void:
 	if mirror and player != _player:
 		body.add_collision_exception_with(_player)      # it hangs in the air by the host's word; nobody bumps into it
 		return
+	if _tea_station != null and (_station == _tea_station if participant == _me else int(_station_users.get(&"tea", 0)) == participant):
+		body.fixed = true          # taken by the hand game: it does not push its way out between the other things
 	body.start_carry(player.hands(), player)
 	if player == _player:
 		NightYard.set_yard_lit(body, _player_outside)
@@ -4268,6 +4466,7 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		return
 	if mirror and how != ClubhouseState.RELEASE_BURN:
 		# It flies or stands where the host puts it.
+		body.fixed = how == ClubhouseState.RELEASE_SET and _stays_there(body)
 		if player == _player:
 			body.stop_carry(Vector3.ZERO)
 			player.set_aim_exclusions([])
@@ -4286,6 +4485,8 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 				body.put_on(hit["position"], atan2(towards_player.x, towards_player.z))
 			else:
 				body.stop_carry(player.velocity * 0.5)
+		ClubhouseState.RELEASE_SET:
+			body.set_down(_state.set_down_at[prop_id], _stays_there(body))
 		ClubhouseState.RELEASE_BURN:
 			body.stop_carry(Vector3.ZERO)
 			_props.erase(prop_id)
@@ -4298,6 +4499,11 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 		var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
 		var outside: bool = _yard != null and _yard.has_arena() and (body.global_position - _room.door_outside(0.0)).dot(outward) > 0.0
 		NightYard.set_yard_lit(body, outside)
+
+
+## The kettle stands fast on the stove, under the tap and at its place on the worktop.
+func _stays_there(body: PropBody) -> bool:
+	return body.kind == ClubhouseState.KIND_KETTLE and _state.tea.kettle_spot != TeaState.LOOSE
 
 
 func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
@@ -4448,6 +4654,20 @@ func _on_seat_taken(seat_id: String, participant: int) -> void:
 	if participant == _me and _autotest_dir.is_empty() and (_night == null or not _night.is_running()):
 		_stretch_due = -1.0
 		_rally_friends_to_seats()
+	if participant == _me and (_autotest_dir.is_empty() or _test_real_seat) and (_night == null or not _night.is_running()) \
+			and _cards_on_table():
+		_enter_focus()
+
+
+## The cards (or their box) are on the table: whoever sits down looks at them at once.
+func _cards_on_table() -> bool:
+	return _card_table != null and _card_table.is_prepared() and (_card_table.is_open() or _card_table.box_on_table())
+
+
+## [E] or [Esc] at the cards: up from the table in one step.
+func _get_up() -> void:
+	_leave_focus()
+	_state.request_stand(_me)
 
 
 func _on_seat_left(_seat_id: String, participant: int) -> void:
@@ -6446,6 +6666,8 @@ func _phone_up() -> void:
 			refusal = "Od gramofonu nejdřív odejdi [Esc]"
 		elif _station == _stove_station:
 			refusal = "Od kamen nejdřív odejdi [Esc]"
+		elif _station == _tea_station:
+			refusal = "Od linky nejdřív odejdi [E]"
 		else:
 			refusal = "Od počítače nejdřív odejdi [Esc]"
 	elif _player.is_focused():
@@ -6739,7 +6961,7 @@ func _play_devices() -> Dictionary:
 	_move_player(Vector3(0.0, 0.0, 2.2), Vector3(0.0, 0.0, -1.0))
 	await _physics_frames(3)
 	_player.look_at_point(Vector3(0.0, 1.0, -2.0))
-	await _seconds(0.4)
+	await _seconds(DARK_EYES_SEC + 0.4)          # the eyes get used to the dark
 	await _shot("d02_lights_off")
 	var dark: float = await _view_luma()
 	_state.request_toggle_switch(LOCAL_PARTICIPANT, "pendant")

@@ -23,7 +23,7 @@ signal front_curtains_changed
 signal seat_taken(seat_id: String, participant: int)
 signal seat_left(seat_id: String, participant: int)
 signal prop_picked(prop_id: String, participant: int)
-## `how` is RELEASE_THROW, RELEASE_PUT or RELEASE_BURN.
+## `how` is RELEASE_THROW, RELEASE_PUT, RELEASE_SET (at `set_down_at`) or RELEASE_BURN.
 signal prop_released(prop_id: String, participant: int, how: StringName)
 signal prop_broke(prop_id: String)
 ## The game in this box was laid out on the table / went back into its box.
@@ -33,9 +33,12 @@ signal table_game_packed(prop_id: String, participant: int)
 const RELEASE_THROW: StringName = &"throw"
 const RELEASE_PUT: StringName = &"put"
 const RELEASE_BURN: StringName = &"burn"
+const RELEASE_SET: StringName = &"set"
 
 const KIND_LOG: String = "log"
 const KIND_CARD_BOX: String = "card_box"
+const KIND_KETTLE: String = "kettle"
+const KIND_MUG: String = "mug"
 
 ## The fire in the stove and its rules (`StoveFire`): laid ready at the start of an evening. `stove_changed` passes
 ## on its changes, `stove_event` what happened (for the view and the sound).
@@ -58,6 +61,8 @@ var _seats: Dictionary[String, int] = {}            # seat id -> participant (0 
 
 func register_prop(prop_id: String, kind: String) -> void:
 	_props[prop_id] = {"kind": kind, "holder": 0, "gone": false}
+	if kind == KIND_MUG:
+		tea.add_mug(prop_id)
 
 
 func register_seat(seat_id: String) -> void:
@@ -69,6 +74,7 @@ func tick(delta: float) -> void:
 	turntable.mirror = networked and not _turntable_is_mine()
 	turntable.tick(delta)
 	stove.tick(delta)
+	tea.tick(delta, stove_heat())
 	if networked:
 		_send_what_runs(delta)
 
@@ -129,6 +135,9 @@ func request_pick_up(participant: int, prop_id: String) -> bool:
 		return false
 	_tell(&"request_pick_up", [participant, prop_id])
 	_props[prop_id]["holder"] = participant
+	if prop_kind(prop_id) == KIND_KETTLE:
+		tea.kettle_spot = TeaState.LOOSE
+		_tea_left = 0.0
 	prop_picked.emit(prop_id, participant)
 	return true
 
@@ -138,7 +147,7 @@ func request_release(participant: int, how: StringName) -> bool:
 	if _asks_host(&"request_release", [participant, how]):
 		return true
 	var prop_id: String = held_prop(participant)
-	if prop_id.is_empty() or how == RELEASE_BURN:
+	if prop_id.is_empty() or how == RELEASE_BURN or how == RELEASE_SET:
 		return false
 	_tell(&"request_release", [participant, how])
 	_props[prop_id]["holder"] = 0
@@ -301,6 +310,123 @@ func report_broken(prop_id: String) -> bool:
 	_tell(&"report_broken", [prop_id])
 	_props[prop_id]["gone"] = true
 	prop_broke.emit(prop_id)
+	return true
+
+
+# --------------------------------------------------------------------------------------------
+# Tea
+# --------------------------------------------------------------------------------------------
+
+## Somebody drinks from the mug in their hand; the level is already the one after the sip.
+signal tea_sipped(participant: int, prop_id: String)
+signal tea_spilled(prop_id: String)
+
+## The kettle, the mugs and the tea bags (`TeaState`).
+var tea: TeaState = TeaState.new()
+## Where a thing was set down exactly (`request_set_down`): prop id -> its place in the room.
+var set_down_at: Dictionary[String, Transform3D] = {}
+
+var _tea_left: float = 0.0
+var _tea_poured: float = 0.0
+
+
+## Set the carried thing down exactly at `at`. `spot`: the kettle's place there (`TeaState.SPOT_*`), or &"".
+func request_set_down(participant: int, at: Transform3D, spot: StringName = &"") -> bool:
+	if _asks_host(&"request_set_down", [participant, at, spot]):
+		return true
+	var prop_id: String = held_prop(participant)
+	if prop_id.is_empty():
+		return false
+	_tell(&"request_set_down", [participant, at, spot])
+	_props[prop_id]["holder"] = 0
+	set_down_at[prop_id] = at
+	if prop_kind(prop_id) == KIND_KETTLE:
+		tea.kettle_spot = spot
+		_tea_left = 0.0
+	prop_released.emit(prop_id, participant, RELEASE_SET)
+	return true
+
+
+func request_tea_tap(participant: int, on: bool) -> bool:
+	if _asks_host(&"request_tea_tap", [participant, on]):
+		return true
+	tea.tap_on = on
+	_tea_left = 0.0
+	return true
+
+
+func request_tea_door(participant: int, open: bool) -> bool:
+	if _asks_host(&"request_tea_door", [participant, open]):
+		return true
+	tea.door_open = open
+	_tea_left = 0.0
+	return true
+
+
+## The box of tea out of the open cabinet onto the worktop, or back (it goes in shut).
+func request_tea_box(participant: int, out: bool) -> bool:
+	if _asks_host(&"request_tea_box", [participant, out]):
+		return true
+	if not tea.door_open or out == tea.box_out:
+		return false
+	tea.box_out = out
+	tea.box_open = false
+	_tea_left = 0.0
+	return true
+
+
+func request_tea_lid(participant: int, open: bool) -> bool:
+	if _asks_host(&"request_tea_lid", [participant, open]):
+		return true
+	if not tea.box_out:
+		return false
+	tea.box_open = open
+	_tea_left = 0.0
+	return true
+
+
+## A tea bag from the open box into the mug, or out of it.
+func request_tea_bag(participant: int, mug: String, into: bool) -> bool:
+	if _asks_host(&"request_tea_bag", [participant, mug, into]):
+		return tea.can_add_bag(mug) if into else tea.has_bag(mug)
+	_tea_left = 0.0
+	return tea.add_bag(mug) if into else tea.take_bag(mug)
+
+
+## Water from the kettle in the hand into the mug, for `delta` seconds.
+func request_tea_pour(participant: int, mug: String, delta: float) -> bool:
+	if _asks_host(&"request_tea_pour", [participant, mug, delta]):
+		return tea.can_pour(mug)
+	if prop_kind(held_prop(participant)) != KIND_KETTLE:
+		return false
+	_tea_poured = TEA_BUSY_SEC
+	return tea.pour(mug, minf(delta, 0.5))
+
+
+func can_sip_tea(participant: int) -> bool:
+	return tea.can_sip(held_prop(participant))
+
+
+func request_tea_sip(participant: int) -> bool:
+	if _asks_host(&"request_tea_sip", [participant]):
+		return can_sip_tea(participant)
+	if not can_sip_tea(participant) and not mirror:
+		return false
+	_tell(&"request_tea_sip", [participant])
+	var mug: String = held_prop(participant)
+	tea.sip(mug)
+	tea_sipped.emit(participant, mug)
+	return true
+
+
+## Physics event from whoever simulates the thing: it lies on its side.
+func report_spilled(prop_id: String) -> bool:
+	if mirror and not _repeating:
+		return false
+	if not tea.spill(prop_id) and not mirror:
+		return false
+	_tell(&"report_spilled", [prop_id])
+	tea_spilled.emit(prop_id)
 	return true
 
 
@@ -469,6 +595,9 @@ func request_take_dusty_record(participant: int) -> bool:
 
 const STOVE_SEND_SEC: float = 1.0
 const STOVE_SEND_BUSY_SEC: float = 0.1          # while a match is held at the paper
+const TEA_SEND_SEC: float = 1.0
+const TEA_SEND_BUSY_SEC: float = 0.1            # while water runs into the kettle or a mug
+const TEA_BUSY_SEC: float = 0.3
 const TURNTABLE_SEND_SEC: float = 1.0
 const TURNTABLE_SEND_BUSY_SEC: float = 0.1      # while somebody stands at it
 
@@ -528,6 +657,8 @@ func net_in(what: StringName, args: Array, from: int) -> void:
 	match what:
 		&"stove":
 			stove.restore(args[0])
+		&"tea":
+			tea.restore(args[0])
 		&"stove_event":
 			stove_event.emit(args[0])
 		_:
@@ -563,6 +694,11 @@ func _send_what_runs(delta: float) -> void:
 		if _stove_left <= 0.0:
 			_stove_left = STOVE_SEND_BUSY_SEC if stove.paper_catch > 0.0 and not stove.is_lit() else STOVE_SEND_SEC
 			net_out.emit(&"stove", [stove.snapshot()], 0)
+		_tea_left -= delta
+		_tea_poured -= delta
+		if _tea_left <= 0.0:
+			_tea_left = TEA_SEND_BUSY_SEC if tea.tap_on or _tea_poured > 0.0 else TEA_SEND_SEC
+			net_out.emit(&"tea", [tea.snapshot()], 0)
 	if _turntable_is_mine():
 		_turntable_left -= delta
 		if _turntable_left <= 0.0:

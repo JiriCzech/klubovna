@@ -94,6 +94,14 @@ const FIRE_FLICKER: float = 0.22
 ## Flat fill for things that are not lightmapped (characters, loose props).
 const AMBIENT_COLOR: Color = Color(1.0, 0.76, 0.52)
 const AMBIENT_ENERGY: float = 0.095
+## How much a light keeps the eyes from getting used to the dark (`ClubhouseRoom.darkness`).
+const SHARE_AGAINST_DARK: Dictionary[String, float] = {"pendant": 1.0, "floor_lamp": 0.9, "fairy": 0.7, "neon": 0.35}
+const FIRE_AGAINST_DARK: float = 0.35
+## With the eyes used to the dark (`ClubhouseRoom.set_dark_eyes`): so much more of the moonlight and of the flat fill.
+const DARK_EYES_MOONLIGHT: float = 2.6
+const DARK_EYES_AMBIENT: float = 2.2
+## ... and this much light on walls and floor where the baked moonlight does not reach at all (linear, before albedo).
+const DARK_EYES_FILL: Color = Color(0.034, 0.042, 0.062)
 const FILL_LIGHT_SCALE: float = 0.36
 const PENDANT_BOUNCE_ENERGY: float = 0.20
 const BACKGROUND_COLOR: Color = Color(0.01, 0.008, 0.006)

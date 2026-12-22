@@ -450,6 +450,99 @@ def _boarding_kit(kit: Kit) -> None:
     kit.paint("Prop_Key", mk.box(0.008, 0.010, 0.007, 0.001), place((0.047, -0.022, 0.0)), key_brass, "M_Gloss")
 
 
+MUG_COLORS = [(0.80, 0.78, 0.70), (0.80, 0.78, 0.70), (0.14, 0.26, 0.48), (0.78, 0.42, 0.12)]
+TEA_BOX = (0.135, 0.072, 0.078)          # width, depth, height
+
+
+def tea_frame() -> Matrix:
+    """The worktop of the tea corner: x along the wall (north), -y into the room, z up from the top."""
+    return wall_matrix("west", L.COUNTER["center_y"]) @ place((0.0, 0.0, L.COUNTER["top_z"]))
+
+
+def kettle_stove_matrix() -> Matrix:
+    """The kettle's place on the stove's top plate, beside the flue."""
+    st = L.STOVE
+    return stove_frame() @ place((-0.17, 0.02, st["body_top"] + st["top_plate"]))
+
+
+def build_tea_things(kit: Kit) -> List[Dict[str, Any]]:
+    """The kettle and the mugs (loose things), and the meshes the game moves with them: the kettle's lid, a tea bag, the
+    bag's string with its label over a mug's rim. Returns the loose things."""
+    red, black = (0.66, 0.15, 0.13), (0.10, 0.10, 0.10)
+    body = [(0.0, 0.0), (0.075, 0.0), (0.092, 0.03), (0.09, 0.085), (0.066, 0.122), (0.050, 0.131), (0.045, 0.128), (0.060, 0.115), (0.083, 0.083),
+            (0.085, 0.031), (0.070, 0.008), (0.0, 0.008)]
+    kit.paint("Prop_Kettle", mk.lathe(body, 20), IDENTITY, red, "M_Gloss")
+    kit.paint("Prop_Kettle", mk.tube([(0.07, 0.0, 0.06), (0.115, 0.0, 0.085), (0.145, 0.0, 0.125)], 0.012, 8), IDENTITY, red, "M_Gloss")
+    arc = [(-0.07 * math.cos(math.radians(a)), 0.0, 0.115 + 0.090 * math.sin(math.radians(a))) for a in range(0, 181, 18)]
+    kit.paint("Prop_Kettle", mk.tube(arc, 0.007, 8), IDENTITY, black, "M_Gloss")
+    kit.paint("Prop_KettleLid", mk.lathe([(0.0, -0.002), (0.049, -0.002), (0.050, 0.004), (0.030, 0.012), (0.0, 0.014)], 18), IDENTITY, red, "M_Gloss")
+    kit.paint("Prop_KettleLid", mk.lathe([(0.0, 0.012), (0.012, 0.014), (0.015, 0.028), (0.0, 0.034)], 10), IDENTITY, black, "M_Gloss")
+    top = tea_frame()
+    x, y, z = L.TEA["kettle_counter"]
+    things: List[Dict[str, Any]] = [
+        {"id": "kettle", "kind": "kettle", "mesh": "Room_Prop_Kettle", "matrix": top @ place((x, y, z + 0.001), rot_z_deg=180.0),
+         "shape": {"type": "cylinder_y", "radius": 0.090, "length": 0.150, "center_y": 0.075}}]
+    profile = [(0.0, 0.0), (0.034, 0.0), (0.038, 0.008), (0.040, 0.085), (0.035, 0.085), (0.033, 0.014), (0.0, 0.014)]
+    for index, color in enumerate(MUG_COLORS):
+        group = "Prop_TeaMug%d" % index
+        kit.paint(group, mk.lathe(profile, 18), IDENTITY, color, "M_Gloss")
+        kit.paint(group, mk.tube([(0.038, 0.0, 0.068), (0.060, 0.0, 0.062), (0.066, 0.0, 0.044), (0.058, 0.0, 0.026), (0.038, 0.0, 0.022)], 0.005, 6),
+                  IDENTITY, color, "M_Gloss")
+        mx, my, mz, turn = L.TEA["mugs"][index]
+        things.append({"id": "mug_%d" % index, "kind": "mug", "mesh": "Room_" + group, "matrix": top @ place((mx, my, mz + 0.001), rot_z_deg=turn),
+                       "shape": {"type": "cylinder_y", "radius": 0.040, "length": 0.085, "center_y": 0.0425}})
+    # A bag hangs from its string's upper end; over a rim only the string and the label show outside.
+    paper, string, label = (0.72, 0.62, 0.44), (0.86, 0.84, 0.78), (0.86, 0.68, 0.16)
+    kit.paint("Prop_TeaBag", mk.tube([(0.0, 0.0, 0.0), (0.0, 0.0, -0.045)], 0.0008, 5), IDENTITY, string)
+    kit.paint("Prop_TeaBag", mk.box(0.036, 0.009, 0.044, 0.004), place((0.0, 0.0, -0.066)), paper)
+    kit.paint("Prop_TeaTag", mk.tube([(0.0, 0.006, -0.012), (0.0, 0.0, 0.0015), (0.0, -0.005, -0.004), (0.0, -0.006, -0.032)], 0.0008, 5), IDENTITY, string)
+    kit.paint("Prop_TeaTag", mk.box(0.018, 0.0012, 0.022, 0.0), place((0.0, -0.0065, -0.042), rot_y_deg=6.0), label)
+    return things
+
+
+def _tea_devices(kit: Kit) -> List[Dict[str, Any]]:
+    """The tea cabinet's door and the box of tea with its lid."""
+    top = tea_frame()
+    cab_x, cab_w, cab_d, cab_z, cab_h = L.TEA["cabinet"]
+    cream = (0.74, 0.68, 0.54)
+    width = cab_w * 0.5 - 0.006
+    kit.paint("Prop_TeaDoor", mk.box(width, 0.016, cab_h - 0.006, 0.004), place((width * 0.5, -0.008, cab_h * 0.5)), cream)
+    kit.paint("Prop_TeaDoor", mk.box(width - 0.084, 0.006, cab_h - 0.10, 0.003), place((width * 0.5, -0.018, cab_h * 0.5)), shade(cream, 1.08))
+    kit.paint("Prop_TeaDoor", mk.cylinder(0.013, 0.02, 10, 0.003), place((width - 0.036, -0.028, 0.10), rot_x_deg=90.0), BRASS, "M_Gloss")
+    hinge = top @ place((cab_x - cab_w * 0.5 + 0.003, -cab_d, cab_z))
+    w, d, h = TEA_BOX
+    green, dark, wall = (0.10, 0.30, 0.18), (0.06, 0.19, 0.11), 0.002
+    for sx in (-1.0, 1.0):
+        kit.paint("Prop_TeaBox", mk.box(wall, d, h, 0.0), place((sx * (w - wall) * 0.5, 0.0, h * 0.5)), dark)
+    for sy in (-1.0, 1.0):
+        kit.paint("Prop_TeaBox", mk.box(w, wall, h, 0.0), place((0.0, sy * (d - wall) * 0.5, h * 0.5)), green)
+    kit.paint("Prop_TeaBox", mk.box(w, d, wall, 0.0), place((0.0, 0.0, wall * 0.5)), dark)
+    kit.paint("Prop_TeaBox", mk.box(w * 0.62, 0.001, h * 0.52, 0.0), place((0.0, -d * 0.5 - 0.0004, h * 0.5)), (0.86, 0.80, 0.60))
+    for i in range(9):                    # the bags stand in a row, their labels up
+        bx = -w * 0.5 + 0.014 + i * (w - 0.028) / 8.0
+        kit.paint("Prop_TeaBox", mk.box(0.007, d - 0.012, h - 0.022, 0.002), place((bx, 0.0, (h - 0.022) * 0.5 + 0.002), rot_y_deg=3.0), (0.74, 0.65, 0.48))
+        kit.paint("Prop_TeaBox", mk.box(0.0012, 0.018, 0.018, 0.0), place((bx, -0.012 + 0.008 * (i % 3), h - 0.016)), (0.86, 0.68, 0.16))
+    kit.paint("Prop_TeaBoxLid", mk.box(w + 0.002, d + 0.002, wall, 0.0), place((0.0, -d * 0.5, wall * 0.5)), green)
+    kit.paint("Prop_TeaBoxLid", mk.box(w + 0.002, wall, 0.014, 0.0), place((0.0, -d - 0.001, -0.006)), green)
+    bx, by, bz = L.TEA["box_counter"]
+    inside = top @ place((cab_x - cab_w * 0.25 + 0.005, -cab_d * 0.5 - 0.035, cab_z + 0.0165), rot_z_deg=4.0)
+    return [{"id": "tea_door", "mesh": "Room_Prop_TeaDoor", "states": {"closed": hinge, "open": hinge @ place((0.0, 0.0, 0.0), rot_z_deg=-112.0)}},
+            {"id": "tea_box", "mesh": "Room_Prop_TeaBox", "states": {"cabinet": inside, "counter": top @ place((bx, by, bz + 0.001), rot_z_deg=-6.0)}},
+            {"id": "tea_box_lid", "mesh": "Room_Prop_TeaBoxLid",
+             "states": {"closed": place((0.0, d * 0.5, h + 0.0005)), "open": place((0.0, d * 0.5, h + 0.0005), rot_x_deg=-118.0)}}]
+
+
+def _tea_anchors() -> Dict[str, Matrix]:
+    """Frames of the tea game: the worktop, the water's outlet, and where the kettle can stand."""
+    top = tea_frame()
+    out = {"tea_counter": top, "kettle_stove": kettle_stove_matrix()}
+    out["tea_tap"] = top @ place(L.TEA["tap"])
+    out["kettle_sink"] = top @ place(L.TEA["kettle_sink"], rot_z_deg=180.0)
+    out["kettle_counter"] = top @ place(L.TEA["kettle_counter"], rot_z_deg=180.0)
+    out["tea_saucer"] = top @ place((L.TEA["saucer"][0], L.TEA["saucer"][1], 0.004))
+    return out
+
+
 def build_props(kit: Kit) -> Dict[str, Any]:
     """Build the prop meshes. Returns `props` (things with physics), `fixtures` (things that stand where they are:
     a mesh, and a solid box where they have one), `curtains` and the `door` leaf, each with its world matrix."""
@@ -496,6 +589,7 @@ def build_props(kit: Kit) -> Dict[str, Any]:
     fixtures = _crate(kit)
     fixtures.extend(_boards(kit))
     _boarding_kit(kit)
+    props.extend(build_tea_things(kit))
     return {"props": props, "fixtures": fixtures, "curtains": curtains, "front_curtains": front_curtains,
             "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
 
@@ -959,8 +1053,9 @@ def build_devices(kit: Kit) -> Dict[str, Any]:
     hang = place((lamp["position"][0] - 0.12, lamp["position"][1], lamp["height"] - 0.25))
     devices.append({"id": "pull_cord", "mesh": "Room_Prop_PullCord", "states": {"rest": hang, "pulled": place((0.0, 0.0, -cord["pull"])) @ hang}})
     devices.extend(_stove_parts(kit))
+    devices.extend(_tea_devices(kit))
     # Where the dusty record lies in the bottom drawer (with the drawer shut), and the frames of the turntable and the tray.
     bottom_closed = devices[2]["states"]["closed"]
     anchors = {"turntable": tf, "tray": tray_frame(), "komoda": kf, "stove": stove_frame(), "stove_firebox": firebox_frame(),
-               "dusty_record": bottom_closed @ place((0.36, 0.21, DRAWER_FLOOR + 0.003), rot_z_deg=-7.0)}
+               "dusty_record": bottom_closed @ place((0.36, 0.21, DRAWER_FLOOR + 0.003), rot_z_deg=-7.0), **_tea_anchors()}
     return {"devices": devices, "sockets": sockets, "anchors": anchors}

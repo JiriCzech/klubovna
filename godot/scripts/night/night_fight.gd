@@ -43,6 +43,13 @@ const POLICEMAN_CALL_GAP: float = 5.5
 const HOOD_REPAIR_SEC: float = 5.5
 const HOOD_DECAY_RATE: float = 0.30
 const HOOD_WORK_DISTANCE: float = 3.2
+## The patrol car offers its next step to whoever stands this near the right place (m on the ground), and tells whoever
+## is only somewhere at the car where that place is.
+const CAR_DOOR_REACH: float = 2.4
+const CAR_HOOD_REACH: float = 2.6
+const CAR_NEAR: float = 4.2
+const CAR_DOOR_MARK_HEIGHT: float = 1.45
+const CAR_HOOD_MARK_HEIGHT: float = 0.75
 const HOOD_CRANK_GAP: float = 1.35
 const ESCAPE_DURATION: float = 8.2
 const ESCAPE_FADE_START: float = 5.6
@@ -196,8 +203,7 @@ var _ai_by_id: Dictionary[int, SurvivorAI] = {}
 var _adopted_friends: Dictionary[int, bool] = {}
 var _risen_actors: Array[ZombieActor] = []
 var _ammo_nodes: Dictionary[String, Dictionary] = {}
-var _car_zone: InteractZone = null
-var _hood_zone: InteractZone = null
+var _car_mark: PlaceMark = null         # shows where to stand at the patrol car (`car_task`)
 var _flying_mags: Array[Dictionary] = []
 var _next_friend_id: int = 2
 var _next_extra_zombie_id: int = 900
@@ -1277,12 +1283,9 @@ func _clear_evening_extras() -> void:
 	if _escape_camera != null and is_instance_valid(_escape_camera):
 		_escape_camera.queue_free()
 	_escape_camera = null
-	if _car_zone != null and is_instance_valid(_car_zone):
-		_car_zone.queue_free()
-	_car_zone = null
-	if _hood_zone != null and is_instance_valid(_hood_zone):
-		_hood_zone.queue_free()
-	_hood_zone = null
+	if _car_mark != null and is_instance_valid(_car_mark):
+		_car_mark.queue_free()
+	_car_mark = null
 	for fm: Dictionary in _flying_mags:
 		var m: Node3D = fm.get("node") as Node3D
 		if m != null and is_instance_valid(m):
@@ -1325,6 +1328,7 @@ func _physics_process(delta: float) -> void:
 				gun.streak_level = 0
 	if evening_mode:
 		_tick_evening(delta)
+		_tick_car_mark(delta)
 	elif crowd_benchmark:
 		_tick_crowd(delta)
 	elif wave_mode:
@@ -1352,14 +1356,56 @@ func _build_evening_pickups() -> void:
 	var car_pos: Vector3 = police.driver_door_point() + Vector3(0.35, 0.0, -0.55) if police != null else Vector3(-5.8, 0.0, 14.8)
 	_spawn_ammo_pickup("policeman", police_pos, parent)
 	_spawn_ammo_pickup("car", car_pos, parent)
-	if police != null:
-		var door_at: Vector3 = police.driver_door_point() + Vector3.UP * 0.9
-		_car_zone = InteractZone.create(InteractZone.KIND_POLICE_CAR, "", Vector3(1.6, 1.8, 1.8), Transform3D(Basis.IDENTITY, door_at))
-		parent.add_child(_car_zone)
-		var hood_at: Vector3 = police.hood_interact_point()
-		_hood_zone = InteractZone.create(InteractZone.KIND_CAR_HOOD, "", Vector3(1.9, 1.6, 1.8), Transform3D(Basis.IDENTITY, hood_at))
-		_hood_zone.collision_layer = 0
-		parent.add_child(_hood_zone)
+	_car_mark = PlaceMark.new()
+	_car_mark.name = "CarMark"
+	world_node().add_child(_car_mark)
+
+
+## What the patrol car needs now: `at` (where to stand), `reach` (m from there), `mark` (what to touch), `text` (the
+## words over the mark) and `run` (what [E] does; missing while it is held down). Empty while the car is not the task.
+func car_task() -> Dictionary:
+	if police == null or not running or not evening_mode:
+		return {}
+	if can_try_car():
+		return {"at": police.driver_door_point(), "reach": CAR_DOOR_REACH, "mark": police.driver_door_point() + Vector3.UP * CAR_DOOR_MARK_HEIGHT,
+				"text": "Zkusit nastartovat", "run": try_start_car, "elsewhere": "Nastartovat jde od dveří řidiče"}
+	if can_open_hood():
+		return {"at": police.hood_point(), "reach": CAR_HOOD_REACH, "mark": police.hood_interact_point() + Vector3.UP * CAR_HOOD_MARK_HEIGHT,
+				"text": "Otevřít kapotu", "run": open_car_hood, "elsewhere": "Kapota je vpředu na autě"}
+	if can_fix_hood():
+		return {"at": police.hood_point(), "reach": HOOD_WORK_DISTANCE, "mark": police.hood_interact_point() + Vector3.UP * CAR_HOOD_MARK_HEIGHT,
+				"text": "Drž a nahazuj motor", "elsewhere": "Motor se nahazuje vpředu u kapoty"}
+	if can_board_car():
+		return {"at": police.driver_door_point(), "reach": CAR_DOOR_REACH, "mark": police.driver_door_point() + Vector3.UP * CAR_DOOR_MARK_HEIGHT,
+				"text": "Nastoupit a odjet", "run": board_and_escape, "elsewhere": "Nastupuje se dveřmi řidiče"}
+	return {}
+
+
+## What a player who stands at `at` can do with the patrol car: {text, run} when they are at the right place, {info}
+## when they are at the car but not there, empty away from it. Where they look does not matter.
+func car_offer(at: Vector3) -> Dictionary:
+	if police == null or not running or not evening_mode or is_escaping():
+		return {}
+	var task: Dictionary = car_task()
+	if not task.is_empty() and _flat_gap(at, task["at"]) <= float(task["reach"]):
+		return task          # the hood is held, not pressed: the bar over the prompt says so
+	if police.car_node() == null or _flat_gap(at, police.car_node().global_position) > CAR_NEAR:
+		return {}
+	if not task.is_empty():
+		return {"info": task["elsewhere"]}
+	if evening_stage == EveningStage.KILL_POLICE:
+		return {"info": "Nejdřív zastřel policistu"}
+	return {}
+
+
+func _tick_car_mark(delta: float) -> void:
+	if _car_mark == null:
+		return
+	var task: Dictionary = car_task() if not is_player_dead() else {}
+	if task.is_empty():
+		_car_mark.put_away(delta)
+	else:
+		_car_mark.show_at(task["at"], task["mark"], String(task["text"]), player.eye_position() if player != null else Vector3.ZERO, delta)
 
 
 func _spawn_ammo_pickup(pickup_id: String, approx_pos: Vector3, parent: Node) -> void:
@@ -1422,8 +1468,6 @@ func _show_starter() -> void:
 	if audio != null:
 		audio.play_at(&"car_starter", police.car_stop() + Vector3.UP * 0.7, 1.0, 1.0, 12.0)
 	_set_evening_objective("Otevři kapotu")
-	if _hood_zone != null and is_instance_valid(_hood_zone):
-		_hood_zone.collision_layer = ClubhouseRoom.PHYSICS_INTERACT
 
 
 ## Opens the patrol car's front hood to start the emergency engine repair under pressure.
@@ -1523,10 +1567,8 @@ func _begin_escape(codes: Array) -> Array:
 		if id != player_id and is_instance_valid(_players[id]):
 			_players[id].visible = false
 			_players[id].collision_layer = 0
-	if _car_zone != null and is_instance_valid(_car_zone):
-		_car_zone.collision_layer = 0
-	if _hood_zone != null and is_instance_valid(_hood_zone):
-		_hood_zone.collision_layer = 0
+	if _car_mark != null and is_instance_valid(_car_mark):
+		_car_mark.visible = false
 	police.set_car_solid(false)
 	police.close_driver_door()
 	police.start_escape_siren()
@@ -1909,8 +1951,6 @@ func _complete_hood_repair() -> void:
 	if hud != null:
 		hud.set_hood_repair(false, 0.0)
 		hud.show_callout("MOTOR BĚŽÍ!", Color(0.56, 0.96, 0.54))
-	if _hood_zone != null and is_instance_valid(_hood_zone):
-		_hood_zone.collision_layer = 0
 	if police != null:
 		police.close_hood_and_start_engine()
 		var rally: Vector3 = police.driver_door_point()

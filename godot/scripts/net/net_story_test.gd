@@ -23,6 +23,8 @@ func run(part: String = "") -> void:
 	await t.together("start")
 	if part.is_empty() or part == "clubhouse":
 		await clubhouse()
+	if part.is_empty() or part == "tea":
+		await tea()
 	if part.is_empty() or part == "cards":
 		await cards()
 	var dark: NetNightTest = NetNightTest.new(t) if self is not NetNightTest else null
@@ -156,6 +158,87 @@ func clubhouse() -> void:
 		g.call("_leave_station")
 	await t.until("the arcade is free", func() -> bool: return not (g.get("_station_users") as Dictionary).has(&"arcade"))
 	await t.together("end of the clubhouse")
+
+
+## The last player makes tea from the empty kettle to the first sip; everybody has the same water, heat and tea.
+func tea() -> void:
+	await t.together("tea")
+	var cook: int = Net.players.size()
+	var at_work: bool = me == cook
+	var pot: TeaState = state().tea
+	var anchors: Dictionary = (g.get("_room") as ClubhouseRoom).data["anchors"]
+	var props: Dictionary = g.get("_props")
+	var station: TeaStation = g.get("_tea_station")
+	if at_work:
+		player().place_at(Vector3(-2.75, 0.0, -3.42), Vector3.LEFT)
+		await t.wait(0.3)
+		g.call("_enter_station", station)
+	await t.until("the worktop is taken", func() -> bool: return station.is_focused() if at_work else bool(g.call("_station_busy", &"tea")))
+	if at_work:
+		state().request_pick_up(me, "kettle")
+	await t.until("the cook has the kettle", func() -> bool: return state().held_prop(cook) == "kettle")
+	if at_work:
+		state().request_set_down(me, ClubhouseRoom.transform_from(anchors["kettle_sink"]), TeaState.SPOT_SINK)
+		state().request_tea_tap(me, true)
+	await t.until("water runs into the kettle", func() -> bool: return pot.tap_on and pot.kettle_spot == TeaState.SPOT_SINK and pot.water > 0.1)
+	await t.shot("tea_water")
+	await t.until("the kettle is full everywhere", func() -> bool: return pot.water > 0.99 and not pot.tap_on)
+	var sink: Vector3 = ClubhouseRoom.transform_from(anchors["kettle_sink"]).origin
+	t.check((props["kettle"] as PropBody).global_position.distance_to(sink) < 0.03, "the kettle stands under the tap")
+	await t.together("kettle full")
+	if at_work:
+		state().request_pick_up(me, "kettle")
+		await t.wait(0.3)
+		g.call("_leave_station")
+	await t.until("the cook carries the kettle", func() -> bool: return state().held_prop(cook) == "kettle")
+	await t.until("the worktop is free", func() -> bool: return not station.is_focused() and not bool(g.call("_station_busy", &"tea")))
+	if at_work:
+		state().request_set_down(me, ClubhouseRoom.transform_from(anchors["kettle_stove"]), TeaState.SPOT_STOVE)
+	if me == 1:
+		state().stove.make_burning()
+	await t.until("the kettle warms up", func() -> bool: return pot.kettle_spot == TeaState.SPOT_STOVE and pot.heat > 0.05)
+	await t.together("warm")
+	if me == 1:
+		pot.heat = 0.97
+	await t.until("the kettle whistles everywhere", func() -> bool: return pot.whistles())
+	await t.together("whistles")
+	if at_work:
+		state().request_pick_up(me, "kettle")
+		state().request_tea_door(me, true)
+		state().request_tea_box(me, true)
+		state().request_tea_lid(me, true)
+		await t.wait(0.4)
+		state().request_tea_bag(me, "mug_2", true)
+	await t.until("a bag is in the mug", func() -> bool: return pot.has_bag("mug_2") and pot.box_open)
+	while at_work and pot.level("mug_2") < 0.999 and state().request_tea_pour(me, "mug_2", 0.1):
+		await t.wait(0.1)
+	await t.until("the mug is full everywhere", func() -> bool: return pot.level("mug_2") > 0.99)
+	t.check(not pot.can_sip("mug_2"), "not to be drunk with the bag in it")
+	await t.together("steeping")
+	if me == 1:
+		pot.mugs["mug_2"]["steep"] = TeaState.STEEP_SEC
+	await t.until("the tea is good everywhere", func() -> bool: return pot.strength("mug_2") >= 1.0)
+	if at_work:
+		state().request_tea_bag(me, "mug_2", false)
+		state().request_release(me, ClubhouseState.RELEASE_PUT)
+	await t.until("the bag is out", func() -> bool: return not pot.has_bag("mug_2") and pot.bags_used == 1 and state().held_prop(cook).is_empty())
+	await t.together("bag out")
+	var sips: Array[int] = [0]
+	state().tea_sipped.connect(func(who: int, _mug: String) -> void: sips[0] += 1 if who == cook else 0)
+	if at_work:
+		player().place_at(Vector3(-2.75, 0.0, -3.42), Vector3.LEFT)
+		await t.wait(0.3)
+		state().request_pick_up(me, "mug_2")
+		await t.wait(0.6)
+		state().request_tea_sip(me)
+	await t.until("everybody sees the sip", func() -> bool: return sips[0] == 1 and pot.level("mug_2") < 0.9)
+	await t.wait(0.9)
+	t.check((props["mug_2"] as PropBody).global_position.distance_to(body_of(cook).eye_position()) < 0.5, "the mug is at the mouth")
+	await t.shot("tea_sip")
+	await t.wait(1.2)
+	if at_work:
+		state().request_release(me, ClubhouseState.RELEASE_PUT)
+	await t.until("the hands are free again", func() -> bool: return state().held_prop(cook).is_empty())
 
 
 ## The box goes to the table, all sit down, the last player pulls the lid off, and a whole round is played with

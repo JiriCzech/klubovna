@@ -461,12 +461,16 @@ def build_tea_corner(kit: Kit) -> None:
     mid_z = cab_z + cab_h * 0.5
     kit.paint("Furniture", mk.box(cab_w * 0.5 - board, cab_d - 0.02, 0.012, 0.002), frame @ place((cab_x + cab_w * 0.25, back - cab_d * 0.5 + 0.01, mid_z)),
               CREAM)
-    kit.paint("Furniture", mk.box(cab_w * 0.5 - 0.006, 0.016, cab_h - 0.006, 0.004), frame @ place((cab_x - cab_w * 0.25 + 0.003, back - cab_d - 0.008,
-                                                                                                    cab_z + cab_h * 0.5)), CREAM)
-    kit.paint("Detail", mk.box(cab_w * 0.5 - 0.09, 0.006, cab_h - 0.10, 0.003), frame @ place((cab_x - cab_w * 0.25 + 0.003, back - cab_d - 0.018,
-                                                                                               cab_z + cab_h * 0.5)), _tone(CREAM, 1.08))
-    kit.paint("Detail", mk.cylinder(0.013, 0.02, 10, 0.003), frame @ place((cab_x - 0.045, back - cab_d - 0.028, cab_z + 0.10), rot_x_deg=90.0),
-              B.BRASS, "M_Gloss")
+    # Behind the door (a moving part, `props.build_tea_things`): a shelf with jars and packets; the tea stands under it.
+    left_mid = cab_x - cab_w * 0.25
+    kit.paint("Furniture", mk.box(cab_w * 0.5 - board, cab_d - 0.03, 0.012, 0.002), frame @ place((left_mid, back - cab_d * 0.5 + 0.01, mid_z)), CREAM)
+    for jar_x, jar_h, jar_color in ((-0.11, 0.12, (0.70, 0.62, 0.44)), (0.0, 0.09, (0.34, 0.20, 0.12)), (0.10, 0.13, (0.62, 0.66, 0.60))):
+        kit.paint("Detail", mk.cylinder(0.038, jar_h, 14, 0.004), frame @ place((left_mid + jar_x, back - cab_d * 0.5, mid_z + 0.006 + jar_h * 0.5)), jar_color,
+                  "M_Gloss")
+        kit.paint("Detail", mk.cylinder(0.040, 0.016, 14, 0.004), frame @ place((left_mid + jar_x, back - cab_d * 0.5, mid_z + 0.006 + jar_h + 0.006)),
+                  (0.62, 0.10, 0.08), "M_Gloss")
+    kit.paint("Detail", mk.box(0.07, 0.05, 0.15, 0.003), frame @ place((left_mid - 0.12, back - 0.09, cab_z + board + 0.075), rot_z_deg=6.0), (0.78, 0.74, 0.62))
+    kit.paint("Detail", mk.box(0.06, 0.05, 0.11, 0.003), frame @ place((left_mid + 0.125, back - 0.08, cab_z + board + 0.055), rot_z_deg=-9.0), (0.22, 0.34, 0.50))
     shelf_y = back - cab_d * 0.5 - 0.01
     tins = [((0.56, 0.12, 0.10), 0.115), ((0.16, 0.34, 0.22), 0.10), ((0.72, 0.56, 0.16), 0.125)]
     for i, (color, height) in enumerate(tins):
@@ -474,9 +478,7 @@ def build_tea_corner(kit: Kit) -> None:
         kit.paint("Detail", mk.cylinder(0.042, height, 14, 0.003), frame @ place((tx, shelf_y, mid_z + 0.006 + height * 0.5)), color, "M_Gloss")
         kit.paint("Detail", mk.cylinder(0.044, 0.014, 14, 0.003), frame @ place((tx, shelf_y, mid_z + 0.006 + height + 0.005)), _tone(color, 0.6),
                   "M_Gloss")
-    mugs = [(0.14, 0.26, 0.48), (0.78, 0.42, 0.12), (0.42, 0.24, 0.50)]
-    for i, color in enumerate(mugs):
-        _mug(kit, frame @ place((cab_x + 0.085 + 0.105 * i, shelf_y, cab_z + board)), color, -90.0 + rng.uniform(-25.0, 25.0))
+    # The mugs on the lower shelf and on the tray are loose things (`props.build_tea_things`).
 
     # The tea things on the top: a pot and two mugs on a tray, a sugar jar, a cocoa tin, a folded cloth.
     on_top = frame @ place((0.0, 0.0, top))
@@ -490,12 +492,13 @@ def build_tea_corner(kit: Kit) -> None:
     kit.paint("Detail", mk.tube([(0.078, 0.0, 0.045), (0.118, 0.0, 0.070), (0.140, 0.0, 0.108)], 0.011, 8), pot, glaze, "M_Gloss")
     kit.paint("Detail", mk.tube([(-0.070, 0.0, 0.100), (-0.112, 0.0, 0.094), (-0.122, 0.0, 0.062), (-0.108, 0.0, 0.034), (-0.078, 0.0, 0.030)], 0.007, 6),
               pot, glaze, "M_Gloss")
-    _mug(kit, on_top @ place((-0.36, -0.25, 0.012)), (0.80, 0.78, 0.70), 40.0)
-    _mug(kit, on_top @ place((-0.33, -0.355, 0.012)), (0.80, 0.78, 0.70), -60.0)
     kit.paint("Detail", mk.cylinder(0.040, 0.10, 14, 0.004), on_top @ place((-0.66, -0.13, 0.05)), (0.70, 0.76, 0.74), "M_Gloss")
     kit.paint("Detail", mk.cylinder(0.042, 0.016, 14, 0.004), on_top @ place((-0.66, -0.13, 0.106)), (0.62, 0.10, 0.08), "M_Gloss")
     kit.paint("Detail", mk.box(0.075, 0.075, 0.115, 0.006), on_top @ place((-0.56, -0.12, 0.0575), rot_z_deg=12.0), (0.74, 0.58, 0.14), "M_Gloss")
-    _fabric(kit, rng, "Detail", mk.box(0.20, 0.14, 0.014, 0.005), on_top @ place((-0.06, -0.46, 0.007), rot_z_deg=-8.0), (0.74, 0.20, 0.15), 0.06)
+    _fabric(kit, rng, "Detail", mk.box(0.20, 0.14, 0.014, 0.005), on_top @ place((-0.63, -0.45, 0.007), rot_z_deg=-8.0), (0.74, 0.20, 0.15), 0.06)
+    # A saucer beside the sink, for the bags that have done their work.
+    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.034, 0.0), (0.058, 0.010), (0.056, 0.013), (0.033, 0.004), (0.0, 0.004)], 18),
+              on_top @ place((L.TEA["saucer"][0], L.TEA["saucer"][1], 0.0)), (0.80, 0.78, 0.70), "M_Gloss")
 
     # A towel on a rail on the door under the sink.
     towel_x = door_w

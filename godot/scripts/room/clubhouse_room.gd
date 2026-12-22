@@ -55,6 +55,7 @@ const PHYSICS_DOORWAY: int = 16
 ## Parsed `room.json`: seats, spawn, lights, camera shots (Godot coordinates).
 var data: Dictionary = {}
 var environment: Environment = null
+var _dark_eyes: float = 0.0
 ## Material names in the model that `RoomLook` does not know (should stay empty).
 var missing_materials: PackedStringArray = PackedStringArray()
 
@@ -488,7 +489,30 @@ func _update_ambient() -> void:
 	var share: float = RoomLook.STEADY_AMBIENT + RoomLook.PENDANT_AMBIENT * _lamp_level
 	for light_id: String in _light_levels:
 		share += float(RoomLook.LIGHTS[light_id]["ambient"]) * _light_levels[light_id]
-	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY * share
+	environment.ambient_light_energy = RoomLook.AMBIENT_ENERGY * share * lerpf(1.0, RoomLook.DARK_EYES_AMBIENT, _dark_eyes)
+
+
+## How dark the room is: 0 with the lamp over the table on, 1 when nothing gives light. The small lights count less.
+func darkness() -> float:
+	var brightest: float = 0.0
+	for light_id: String in RoomLook.SHARE_AGAINST_DARK:
+		brightest = maxf(brightest, get_light_level(light_id) * float(RoomLook.SHARE_AGAINST_DARK[light_id]))
+	return 1.0 - minf(maxf(brightest, get_fire_level() * RoomLook.FIRE_AGAINST_DARK), 1.0)
+
+
+## In the dark the eyes get used to it: the moonlight in the room shows more (0 = not, 1 = quite).
+func set_dark_eyes(amount: float) -> void:
+	if is_equal_approx(amount, _dark_eyes):
+		return
+	_dark_eyes = amount
+	for mat: ShaderMaterial in _lit_materials:
+		mat.set_shader_parameter(&"base_energy", RoomLook.BASE_LIGHTMAP_ENERGY * lerpf(1.0, RoomLook.DARK_EYES_MOONLIGHT, amount))
+		mat.set_shader_parameter(&"dark_fill", Vector3(RoomLook.DARK_EYES_FILL.r, RoomLook.DARK_EYES_FILL.g, RoomLook.DARK_EYES_FILL.b) * amount)
+	_update_ambient()
+
+
+func dark_eyes() -> float:
+	return _dark_eyes
 
 
 ## How much of its own energy a fill light gives: the level of the switchable light it follows, or 1.

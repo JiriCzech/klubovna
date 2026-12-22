@@ -4,7 +4,8 @@ extends Node3D
 ## dust lid), the crate of records in their sleeves and the speaker. The player stands at it (station focus) and
 ## plays a record by hand with a pointer: press on a sleeve and drag up to pull the record out, lay it on the
 ## platter, start the motor, swing the arm over the record and lower the needle with the cue lever. The side plays
-## to its end, then the arm returns on its own. [F] or the right button turns the record over.
+## to its end, then the arm returns on its own. [F] or the right button turns the record over. The wheel leafs through
+## the crate: the front sleeve goes to the back and the next cover shows whole (`browse`).
 ##
 ## The rules are `TurntableState` (it lives in `ClubhouseState` and ticks there); this node shows the state, turns
 ## the pointer into requests and plays the sound. The music keeps playing when the player walks away.
@@ -58,6 +59,16 @@ const FLIP_SEC: float = 0.55
 ## The turning record's lower edge stays this far above where the record lay.
 const FLIP_CLEAR: float = 0.02
 const BUTTON_PRESS_SEC: float = 0.12
+## Leafing through the crate: how long a sleeve takes over the others, and how high it goes above them.
+const BROWSE_SEC: float = 0.5
+const BROWSE_CLEAR: float = 0.045
+## A small light over the chest while the player stands at it (turntable frame), so the covers and the controls show.
+const LAMP_AT: Vector3 = Vector3(-0.28, 1.05, 0.50)
+const LAMP_TO: Vector3 = Vector3(-0.20, 0.08, -0.02)
+const LAMP_COLOR: Color = Color(1.0, 0.86, 0.66)
+const LAMP_ENERGY: float = 1.6
+const LAMP_NO_POWER: float = 0.35
+const LAMP_SEC: float = 0.5
 const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"tt_button": preload("res://assets/sounds/tt_button.wav"),
 	&"tt_needle_drop": preload("res://assets/sounds/tt_needle_drop.wav"),
@@ -128,6 +139,11 @@ var _discs: Dictionary[int, MeshInstance3D] = {}        # every record's disc: i
 var _sleeves: Dictionary[int, MeshInstance3D] = {}
 var _sleeve_order: Array[int] = []                      # records with a sleeve in the crate, front to back
 var _dusty_sleeve: MeshInstance3D = null
+var _browsed: int = -1                                  # the record whose sleeve is on its way over the others, or -1
+var _browse_time: float = 0.0
+var _browse_from: Transform3D = Transform3D.IDENTITY
+var _lamp: SpotLight3D = null
+var _lamp_level: float = 0.0
 
 # What stands round the record's way, in the turntable's frame (`_read_surroundings`).
 var _lid_hinge: Vector3 = Vector3(0.0, 0.099, -0.176)
@@ -232,6 +248,17 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 	_pointer_view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pointer_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layer.add_child(_pointer_view)
+	_lamp = SpotLight3D.new()
+	_lamp.name = "ChestLight"
+	_lamp.light_color = LAMP_COLOR
+	_lamp.light_energy = 0.0
+	_lamp.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC
+	_lamp.spot_range = 2.2
+	_lamp.spot_angle = 50.0
+	_lamp.spot_angle_attenuation = 0.7
+	_lamp.visible = false
+	add_child(_lamp)
+	_lamp.global_transform = Transform3D(Basis.looking_at(_to_world(LAMP_TO) - _to_world(LAMP_AT), Vector3.UP), _to_world(LAMP_AT))
 	_hand_point = _over_spindle()
 	_sync_devices(0.0)
 	_update_visuals(0.0)
@@ -274,6 +301,9 @@ func _process(delta: float) -> void:
 		return
 	_update_visuals(delta)
 	_update_audio()
+	_lamp_level = move_toward(_lamp_level, 1.0 if _focused else 0.0, delta / LAMP_SEC)
+	_lamp.visible = _lamp_level > 0.0
+	_lamp.light_energy = LAMP_ENERGY * smoothstep(0.0, 1.0, _lamp_level) * (1.0 if state.powered else LAMP_NO_POWER)
 	if _focused:
 		# The view moves while a record is handled: what is under the pointer changes with it.
 		_update_hover()
@@ -365,14 +395,53 @@ func mouse_button(event: InputEventMouseButton) -> void:
 			press()
 		else:
 			release()
+	elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+		browse(1)
+	elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+		browse(-1)
 
 
 ## A key at the gramophone (not Esc, which leaves). Returns whether it was used.
 func key(event: InputEventKey) -> bool:
-	if event.pressed and not event.echo and event.physical_keycode == KEY_F:
-		flip_record()
-		return true
-	return false
+	if not event.pressed or event.echo:
+		return false
+	match event.physical_keycode:
+		KEY_F:
+			flip_record()
+		KEY_RIGHT, KEY_D:
+			browse(1)
+		KEY_LEFT, KEY_A:
+			browse(-1)
+		_:
+			return false
+	return true
+
+
+## Whether the crate can be leafed through now.
+func can_browse() -> bool:
+	return _sleeve_order.size() > 1 and _browsed < 0 and state.in_hand < 0 and _drag.is_empty() and not record_busy()
+
+
+## Leafs through the crate: `step` 1 puts the front sleeve behind the others, -1 brings the last one to the front.
+func browse(step: int) -> bool:
+	if not can_browse():
+		return false
+	if step > 0:
+		_browsed = _sleeve_order.pop_front()
+		_sleeve_order.append(_browsed)
+	else:
+		_browsed = _sleeve_order.pop_back()
+		_sleeve_order.push_front(_browsed)
+	_browse_time = 0.0
+	_browse_from = _sleeves[_browsed].global_transform
+	_play(&"sleeve_slide")
+	hint_changed.emit()
+	return true
+
+
+## The records with a sleeve in the crate, the front one first.
+func sleeve_order() -> Array[int]:
+	return _sleeve_order.duplicate()
 
 
 ## The bottom line at the gramophone: what is playing, what a click does, the keys.
@@ -386,6 +455,8 @@ func prompt() -> String:
 		parts.append("[LMB] " + action)
 	if state.can_flip() and not record_busy():
 		parts.append("[F] Otočit desku")
+	if _sleeve_order.size() > 1 and state.in_hand < 0 and _drag.is_empty():
+		parts.append("[Kolečko] Listovat deskami")
 	parts.append("[Esc] Odejít")
 	return "    ".join(parts)
 
@@ -438,13 +509,13 @@ func hint() -> String:
 ## A record is on its way (out of or into a sleeve, on or off the platter, turning over): until it is there the
 ## clicks that would cross its way are left out.
 func record_busy() -> bool:
-	return not _steps.is_empty()
+	return not _steps.is_empty() or _browsed >= 0
 
 
 ## Nothing is on its way: no record, not the hand, the lid or the view (tests wait for this before they aim).
 func settled() -> bool:
 	var lid_pose: Basis = _devices.pose("lid", "open" if state.lid_open else "closed").basis
-	return _steps.is_empty() and _drag.is_empty() and _hand_still and is_equal_approx(_view_mix, 1.0 if _handling() else 0.0) \
+	return not record_busy() and _drag.is_empty() and _hand_still and is_equal_approx(_view_mix, 1.0 if _handling() else 0.0) \
 			and _devices.part_transform("lid").basis.is_equal_approx(lid_pose)
 
 
@@ -812,7 +883,7 @@ func _update_visuals(delta: float) -> void:
 	if _focused and camera_free:
 		_view_mix = move_toward(_view_mix, 1.0 if _handling() else 0.0, delta / VIEW_SEC)
 	_update_record(delta)
-	_update_sleeves()
+	_update_sleeves(delta)
 
 
 ## A record is in the hand or on its way between the crate and the hand: the view steps back.
@@ -907,7 +978,7 @@ func _run_steps(delta: float) -> void:
 		_step_begun = false
 
 
-func _update_sleeves() -> void:
+func _update_sleeves(delta: float) -> void:
 	for index: int in range(_sleeve_order.size()):
 		var record_id: int = _sleeve_order[index]
 		var rise: float = 0.0
@@ -917,7 +988,23 @@ func _update_sleeves() -> void:
 		elif _focused and _moving < 0 and _drag.is_empty() and state.in_hand < 0 and hover == "sleeve:%d" % record_id:
 			rise = 0.015
 		var sleeve: MeshInstance3D = _sleeves[record_id]
+		if record_id == _browsed:
+			_move_browsed(sleeve, _crate * _slot_transform(index), delta)
+			continue
 		sleeve.global_transform = sleeve.global_transform.interpolate_with(_crate * _slot_transform(index).translated_local(Vector3.UP * rise), 0.35)
+
+
+## The sleeve on its way over the others: up in its own plane, across, and down into its new slot.
+func _move_browsed(sleeve: MeshInstance3D, to: Transform3D, delta: float) -> void:
+	_browse_time += delta
+	var way: float = clampf(_browse_time / BROWSE_SEC, 0.0, 1.0)
+	var up: float = smoothstep(0.0, 0.42, way) * (1.0 - smoothstep(0.58, 1.0, way))
+	var place: Transform3D = _browse_from.interpolate_with(to, smoothstep(0.38, 0.62, way))
+	sleeve.global_transform = place.translated_local(Vector3.UP * (_sleeve_size + BROWSE_CLEAR) * up)
+	if way >= 1.0:
+		sleeve.global_transform = to
+		_browsed = -1
+		hint_changed.emit()
 
 
 ## A slot of the crate (index 0 at the front): the sleeve stands on the crate's floor, leaning back.

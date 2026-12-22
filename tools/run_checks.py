@@ -86,6 +86,12 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "turn": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--turn-test={out}"]),
     "police": (400, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--police-test={out}"]),
     "night_props": (300, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--night-props-test={out}"]),
+    "side_tea": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/tea_side.gd", "--side-out={out}"]),
+    "side_records": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/records_side.gd", "--side-out={out}"]),
+    "side_seat": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/seat_side.gd", "--side-out={out}"]),
+    "side_camera_mode": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/camera_mode_side.gd", "--side-out={out}"]),
+    "side_car": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/car_side.gd", "--side-out={out}", "--start=turn"]),
+    "side_night_mist": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/night_mist_side.gd", "--side-out={out}", "--start=turn"]),
     "outside": (400, [*WINDOW, "--script", "res://tests/outside_evening_look.gd", "--", "--out={out}"]),
     "front_window": (300, [*WINDOW, "--script", "res://tests/front_window_outside_look.gd", "--", "--out={out}"]),
     "title": (300, [*WINDOW, "--script", "res://tests/title_look.gd", "--", "--out={out}"]),
@@ -106,16 +112,18 @@ MODES: dict[str, list[str]] = {
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
             "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "night_mirror", "fight_mirror", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
+    "sides": ["warnings", "side_tea", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist"],
     "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
                  "outside", "front_window", "title"],
 }
 WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale", "range", "threat", "grab", "turn",
-                 "police", "night_props", "outside", "front_window", "title"}
+                 "police", "night_props", "outside", "front_window", "title",
+                 "side_tea", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_NET_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
     r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
-    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|CARD_MIRROR_OK|NIGHT_MIRROR_OK|FIGHT_MIRROR_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
+    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|CARD_MIRROR_OK|NIGHT_MIRROR_OK|FIGHT_MIRROR_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK|SIDE_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 

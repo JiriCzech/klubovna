@@ -184,6 +184,14 @@ COAT_RACK = {"center_y": -HALF_Y + 0.95, "width": 1.30, "z": 1.66}
 SCREEN = {"y": -HALF_Y + 1.75, "length": 1.10, "thickness": 0.05, "height": 1.90}
 # North end, in the corner: the counter with the sink and the cabinet for the tea above it.
 COUNTER = {"center_y": HALF_Y - 0.78, "width": 1.50, "depth": 0.60, "top_z": 0.88}
+# The tea things, in the counter's frame (`wall_matrix("west", center_y)`: x to the north, -y into the room), from the
+# worktop up unless said otherwise. The kettle under the tap stands a little nearer than the water falls, so the water
+# goes past its handle.
+TEA = {
+    "tap": (0.34, -0.252, 0.185), "kettle_sink": (0.34, -0.280, -0.146), "kettle_counter": (-0.07, -0.24, 0.0),
+    "box_counter": (-0.13, -0.475, 0.0), "saucer": (0.655, -0.27), "cabinet": (-0.36, 0.74, 0.25, 0.52, 0.56),
+    "mugs": [(-0.36, -0.25, 0.012, 40.0), (-0.33, -0.355, 0.012, -60.0), (-0.275, -0.135, 0.536, -80.0), (-0.17, -0.135, 0.536, -100.0)],
+}
 
 # --- Chest of drawers with the gramophone (west wall, under the posters) -------------------------
 # The chest's frame is `wall_matrix("west", center_y)`: x along the wall (towards north), -y into the room,

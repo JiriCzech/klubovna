@@ -393,7 +393,7 @@ func _build_repair_ui() -> void:
 	_repair_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_repair_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_repair_box.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_repair_box.offset_bottom = -132.0
+	_repair_box.offset_bottom = -262.0          # above the subtitles
 	_repair_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	_repair_box.add_theme_constant_override("separation", 6)
 	_repair_box.mouse_filter = Control.MOUSE_FILTER_IGNORE

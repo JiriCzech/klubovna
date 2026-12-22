@@ -148,13 +148,18 @@ func _process_modification_with_delta(_delta: float) -> void:
 		var goal_local: Transform3D = to_world.affine_inverse() * goal
 		var wanted: Transform3D = Transform3D(goal_local.basis.orthonormalized(), goal_local.origin) * socket().affine_inverse()
 		var target: Transform3D = now.orthonormalized().interpolate_with(wanted, amount)
-		CharacterHandRest.solve_arm(skel, _upper, _lower, _hand, target.origin)
+		_reach(skel, target.origin)
 		_turn_hand(skel, target.basis)
 		for bone: int in _fingers:
 			skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(_fingers[bone], amount))
 	if card != null and is_instance_valid(card):
 		var in_hand: Transform3D = (to_world * skel.get_bone_global_pose(_hand) * socket()).orthonormalized()
 		card.global_transform = goal.interpolate_with(in_hand, clampf(attach, 0.0, 1.0))
+
+
+## Brings the wrist to `target` (skeleton space), as far as the arm goes.
+func _reach(skel: Skeleton3D, target: Vector3) -> void:
+	CharacterHandRest.solve_arm(skel, _upper, _lower, _hand, target)
 
 
 ## Gives the hand its orientation; the forearm takes a part of the turn about its own length.

@@ -1195,14 +1195,7 @@ def build_stove(kit: Kit) -> None:
     panel_z = (open_high + body_top) * 0.5 + 0.008
     kit.paint("Detail", mk.box(2.0 * half_open + 0.10, 0.008, panel_h, 0.003, 2), base @ place((0.0, front - 0.004, panel_z)), shade(iron, 1.25), "M_Iron")
     kit.paint("Detail", mk.box(2.0 * half_open + 0.06, 0.008, panel_h - 0.03, 0.003, 2), base @ place((0.0, front - 0.006, panel_z)), shade(iron, 0.8), "M_Iron")
-    # Kettle on the top plate.
-    kettle = base @ place((-0.17, 0.02, body_top + plate))
-    red = (0.66, 0.15, 0.13)
-    kit.paint("Detail", mk.lathe([(0.0, 0.0), (0.075, 0.0), (0.092, 0.03), (0.09, 0.085), (0.06, 0.125), (0.03, 0.135), (0.0, 0.135)], 18), kettle, red, "M_Gloss")
-    kit.paint("Detail", mk.lathe([(0.0, 0.135), (0.014, 0.137), (0.016, 0.155), (0.0, 0.16)], 10), kettle, (0.10, 0.10, 0.10), "M_Gloss")
-    kit.paint("Detail", mk.tube([(0.07, 0.0, 0.06), (0.115, 0.0, 0.085), (0.145, 0.0, 0.125)], 0.012, 8), kettle, red, "M_Gloss")
-    arc = [(-0.07 * math.cos(math.radians(a)), 0.0, 0.115 + 0.075 * math.sin(math.radians(a))) for a in range(0, 181, 20)]
-    kit.paint("Detail", mk.tube(arc, 0.006, 6), kettle, (0.10, 0.10, 0.10), "M_Gloss")
+    # The kettle is a loose thing (`props.build_tea_things`): it stands on the counter and is carried here.
 
     # Flue, in the stove's frame (+y = its back, towards the corner): up from the back of the stove, an elbow, then
     # straight into the chimney's face, which stands square to it.

@@ -30,14 +30,17 @@ const FOLLOW_RATE: float = 18.0
 const FOLLOW_JUMP: float = 1.5
 
 ## Labels for the prompt: "Vzít <label>".
-const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru"}
+const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru",
+		"kettle": "konev", "mug": "hrnek"}
 ## Props that start stuck in something (the axe with its edge in the chopping block): they do not move, whatever
 ## bumps into them, until somebody takes them in the hands.
 const STUCK_KINDS: PackedStringArray = ["axe"]
-const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4}
+const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 0.25, "axe": 1.4, "kettle": 1.2, "mug": 0.3}
 
 var prop_id: String = ""
 var kind: String = ""
+## Set down at a fixed place (the kettle on the stove): nothing pushes it from there until somebody takes it.
+var fixed: bool = false
 var breakable: bool = false
 ## Distance from the origin down to the surface the prop stands on when put down upright.
 var rest_offset: float = 0.0
@@ -143,6 +146,10 @@ func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 	freeze = false
 	sleeping = false
 	gravity_scale = 0.0
+	if fixed:
+		# From a place that things may be built around (the sink): straight into the hands.
+		fixed = false
+		global_transform = Transform3D(hold_point.global_basis.orthonormalized() * rest_tilt, hold_point.global_position)
 	if mirror:
 		collision_mask &= ~ClubhouseRoom.PHYSICS_PROPS       # the other things stand still here; the host's copy pushes them
 	if _carrier != null:
@@ -173,6 +180,16 @@ func stop_carry(velocity: Vector3) -> void:
 func put_on(surface_point: Vector3, yaw: float) -> void:
 	stop_carry(Vector3.ZERO)
 	global_transform = Transform3D(Basis(Vector3.UP, yaw) * rest_tilt, surface_point + Vector3.UP * (rest_offset + 0.004))
+
+
+## Set the thing down exactly here. `stay`: it is held at the place (`fixed`).
+func set_down(at: Transform3D, stay: bool) -> void:
+	stop_carry(Vector3.ZERO)
+	global_transform = at
+	fixed = stay
+	if stay and not mirror:
+		freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		freeze = true
 
 
 ## The prop's own axis that points up when it rests the way it should (`rest_tilt`).

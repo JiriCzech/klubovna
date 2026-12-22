@@ -162,6 +162,9 @@ func _process(delta: float) -> void:
 		return
 	if _aiming and _amount >= 1.0:
 		_follow_view()
+	var riding: CharacterPhoneHold = _hold()
+	if riding != null and (_aiming or riding.ride > 0.0):
+		riding.ride = move_toward(riding.ride, 1.0 if _aiming else 0.0, delta / AIM_SEC)
 	device.tick(delta)
 	if _amount == _wanted:
 		if _amount <= 0.0:
@@ -236,23 +239,8 @@ func _follow_view() -> void:
 	if hold != null:
 		hold.attach = 0.0
 		hold.goal = _goal
-
-
-## The phone at `xform`, moved towards the shoulder until the wrist is within the arm's reach.
-func _within_reach(xform: Transform3D) -> Transform3D:
-	var hold: CharacterPhoneHold = _hold()
-	if hold == null or hold.arm_length() <= 0.0:
-		return xform
-	var shoulder: Vector3 = hold.shoulder_world()
-	var reach: float = hold.arm_length() * REACH_SHARE
-	var out: Transform3D = xform
-	for _pass: int in range(4):
-		var wrist: Vector3 = (out * hold.socket().affine_inverse()).origin
-		var over: float = shoulder.distance_to(wrist) - reach
-		if over <= 0.001:
-			break
-		out.origin += (shoulder - wrist).normalized() * over
-	return out
+		hold.ride_turn = turn * holder.global_basis.orthonormalized().inverse()
+		hold.ride_eye = holder.eye_position()
 
 
 ## Foťák came on the screen with the phone up: the camera mode starts; another app (or the home
