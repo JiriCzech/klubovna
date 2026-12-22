@@ -19,7 +19,7 @@ func run(part: String = "") -> void:
 		for id: int in others():
 			if body_of(id) == null or not body_of(id).visible:
 				return false
-		return true)
+		return true, 60.0)          # who skipped the arrival waits for the others
 	await t.together("start")
 	if part.is_empty() or part == "clubhouse":
 		await clubhouse()

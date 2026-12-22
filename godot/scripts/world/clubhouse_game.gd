@@ -3323,6 +3323,8 @@ func _tick_evening(delta: float) -> void:
 	var allow_done: bool = not in_range
 	if in_evening_fight:
 		var fight_done_view: bool = _fight.is_escaping() or _fight.is_player_dead()
+		if fight_done_view and _phone.is_up() and not _menu.visible:
+			_phone_down()           # nobody reads messages any more
 		hud_hidden = hud_hidden or fight_done_view
 		text = _fight.current_objective()
 		allow_done = not fight_done_view
