@@ -37,7 +37,7 @@ var _next_speaker: int = 0
 
 
 ## Builds the phone; call it once it is in the tree. `names`: the roles of the messages.
-func setup(names: Dictionary[String, String], data_dir: String = "user://") -> void:
+func setup(names: Dictionary[String, String], data_dir: String = "user://", content: Dictionary = {}) -> void:
 	var body: MeshInstance3D = MeshInstance3D.new()
 	body.name = "Body"
 	body.mesh = _body_mesh()
@@ -67,7 +67,7 @@ func setup(names: Dictionary[String, String], data_dir: String = "user://") -> v
 	os.name = "PhoneOS"
 	os.data_dir = data_dir
 	screen_viewport.add_child(os)
-	os.setup(names, get_world_3d(), lens)
+	os.setup(names, get_world_3d(), lens, content)
 	os.sound_requested.connect(play)
 
 	_screen = MeshInstance3D.new()

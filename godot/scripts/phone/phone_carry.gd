@@ -39,13 +39,15 @@ var _was_first_person: bool = true
 
 
 ## Builds the phone in `world_parent` (a node of the 3D world); call once `holder` is in the tree.
-func setup(owner_player: PlayerController, world_parent: Node, names: Dictionary[String, String], data_dir: String) -> void:
+## `content`: the message threads (as `MessageThreads.setup` takes them); empty = `messages.json`.
+func setup(owner_player: PlayerController, world_parent: Node, names: Dictionary[String, String], data_dir: String,
+		content: Dictionary = {}) -> void:
 	holder = owner_player
 	device = PhoneDevice.new()
 	device.name = "Phone"
 	device.visible = false
 	world_parent.add_child(device)
-	device.setup(names, data_dir)
+	device.setup(names, data_dir, content)
 	device.set_awake(false)
 	device.os.notified.connect(_on_notified)
 	device.os.app_changed.connect(_on_app_changed)
@@ -142,6 +144,12 @@ func mouse(event: InputEventMouse, view_point: Vector2) -> bool:
 ## A key while the phone is up; true when the phone used it.
 func key(keycode: Key) -> bool:
 	return is_ready() and device.os.key(keycode)
+
+
+## A keyboard event while the phone is up; true when the phone used it as typing (then it is nothing
+## else: no shortcut, no `key()`). Hand it echoes and releases too; releases are never used.
+func type_key(event: InputEventKey) -> bool:
+	return is_ready() and device.os.type_key(event)
 
 
 func _ready() -> void:

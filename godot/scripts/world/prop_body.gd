@@ -25,6 +25,9 @@ const CARRY_MAX_TURN_SPEED: float = 8.0
 ## catches on the shelf with its bottom and tips over.
 const FRICTION: float = 0.9
 const CARRY_FRICTION: float = 0.0
+## A mirrored thing glides to where the host has it this fast (per second); a gap this wide it jumps over (m).
+const FOLLOW_RATE: float = 18.0
+const FOLLOW_JUMP: float = 1.5
 
 ## Labels for the prompt: "Vzít <label>".
 const LABELS: Dictionary[String, String] = {"log": "polínko", "vase": "vázu", "card_box": "karty", "axe": "sekeru"}
@@ -45,6 +48,12 @@ var hold_radius: float = 0.1
 ## Mesh names of the pieces (one for a plain prop, all shards for a breakable one).
 var mesh_names: PackedStringArray = PackedStringArray()
 
+## On a joined player's computer: the host moves the thing, here it follows (`follow`). Only what the own player
+## carries moves by itself, so it does not lag behind the view.
+var mirror: bool = false
+
+var _follow_to: Transform3D = Transform3D.IDENTITY
+var _following: bool = false
 var _hold_point: Node3D = null
 var _carrier: PhysicsBody3D = null
 var _previous_velocity: Vector3 = Vector3.ZERO
@@ -134,6 +143,8 @@ func start_carry(hold_point: Node3D, carrier: PhysicsBody3D) -> void:
 	freeze = false
 	sleeping = false
 	gravity_scale = 0.0
+	if mirror:
+		collision_mask &= ~ClubhouseRoom.PHYSICS_PROPS       # the other things stand still here; the host's copy pushes them
 	if _carrier != null:
 		add_collision_exception_with(_carrier)
 
@@ -144,6 +155,12 @@ func stop_carry(velocity: Vector3) -> void:
 		remove_collision_exception_with(_carrier)
 	_hold_point = null
 	_carrier = null
+	if mirror:
+		collision_mask |= ClubhouseRoom.PHYSICS_PROPS
+		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+		freeze = true
+		_previous_velocity = Vector3.ZERO
+		return
 	physics_material_override.friction = FRICTION
 	gravity_scale = 1.0
 	sleeping = false
@@ -168,8 +185,32 @@ func uprightness() -> float:
 	return rest_up().y
 
 
+## A joined player's computer: nothing moves here by itself.
+func set_mirror() -> void:
+	mirror = true
+	freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	freeze = true
+
+
+## The host says the thing is here now.
+func follow(to: Transform3D) -> void:
+	_follow_to = to
+	_following = true
+
+
+func _glide(delta: float) -> void:
+	var share: float = 1.0 - exp(-FOLLOW_RATE * delta)
+	if global_position.distance_to(_follow_to.origin) > FOLLOW_JUMP:
+		share = 1.0
+	global_transform = global_transform.interpolate_with(_follow_to, share)
+	if share >= 1.0 or global_transform.is_equal_approx(_follow_to):
+		_following = false
+
+
 func _physics_process(delta: float) -> void:
 	if _hold_point == null:
+		if mirror and _following:
+			_glide(delta)
 		return
 	_carry_time += delta
 	var to_hands: Vector3 = _hold_point.global_position - global_position
@@ -189,7 +230,7 @@ func _physics_process(delta: float) -> void:
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var velocity: Vector3 = state.linear_velocity
-	if breakable and not _broken and _hold_point == null:
+	if breakable and not _broken and _hold_point == null and not mirror:
 		# How fast the body ran into what it now touches: its speed before the step, along the contact
 		# normal. (The change of its own velocity is no measure: a vase landing on its rim mostly starts
 		# to spin.) Resting, rolling and sliding have no speed along the normal.

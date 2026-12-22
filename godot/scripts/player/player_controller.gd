@@ -48,6 +48,9 @@ const SEAT_FORWARD: float = 0.04
 ## The walk clip is authored for about this speed.
 const WALK_CLIP_SPEED: float = 1.5
 const THIRD_PERSON_DISTANCE: float = 2.6
+## Another player's body: how fast it follows the poses that come (per second), and the gap it jumps over (m).
+const REMOTE_FOLLOW: float = 16.0
+const REMOTE_JUMP: float = 2.0
 
 ## Identity of this participant for the world state (never 0).
 var participant_id: int = 1
@@ -57,6 +60,11 @@ var mode: Mode = Mode.ROAM
 var has_view: bool = true
 var rig: CharacterRig = null
 
+## The body of a player at another computer: it glides to where `show_pose()` says instead of walking by itself.
+var remote: bool = false
+
+var _pose_at: Vector3 = Vector3.INF
+var _pose_yaw: float = 0.0
 var _head: Node3D = null
 var _camera_first: Camera3D = null
 var _camera_third: Camera3D = null
@@ -150,6 +158,9 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if remote and mode == Mode.ROAM:
+		_follow_pose(delta)
+		return
 	if mode == Mode.SEATED:
 		velocity = Vector3.ZERO
 		_head.rotation = Vector3(_pitch, _seat_look, 0.0)
@@ -170,6 +181,11 @@ func _physics_process(delta: float) -> void:
 			vertical = JUMP_SPEED
 	velocity = Vector3(horizontal.x, vertical, horizontal.z)
 	move_and_slide()
+	_show_walking()
+
+
+## The walk or the standing clip, by the speed the body really has.
+func _show_walking() -> void:
 	var speed: float = Vector3(velocity.x, 0.0, velocity.z).length()
 	if speed > 0.25:
 		if rig.get_current_anim() != CharacterRig.ANIM_WALK_LOOP:
@@ -178,6 +194,54 @@ func _physics_process(delta: float) -> void:
 	elif rig.get_current_anim() != CharacterRig.ANIM_IDLE_STAND:
 		rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.2)
 		rig.set_animation_speed(1.0)
+
+
+## Another player's body follows the last pose that came: smooth between two of them, at once over a bigger gap.
+func _follow_pose(delta: float) -> void:
+	if _pose_at == Vector3.INF:
+		return
+	var before: Vector3 = global_position
+	var share: float = 1.0 - exp(-REMOTE_FOLLOW * delta)
+	if before.distance_to(_pose_at) > REMOTE_JUMP:
+		global_position = _pose_at
+		velocity = Vector3.ZERO
+	else:
+		global_position = before.lerp(_pose_at, share)
+		if delta > 0.0:
+			velocity = velocity.lerp((global_position - before) / delta, share)
+	_yaw = lerp_angle(_yaw, _pose_yaw, share)
+	rotation = Vector3(0.0, _yaw, 0.0)
+	_head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_update_view_pose()
+	_place_hands()
+	_show_walking()
+
+
+## Where a player at another computer is and looks. `at_once`: before something they do there is done here, so
+## that a thing is put down or thrown exactly where they looked.
+func show_pose(at: Vector3, yaw: float, pitch: float, seat_look: float, at_once: bool = false) -> void:
+	_pitch = clampf(pitch, -PITCH_LIMIT, PITCH_LIMIT)
+	_pose_at = at
+	_pose_yaw = yaw
+	if mode == Mode.SEATED:
+		_seat_look = clampf(seat_look, -SEATED_LOOK_LIMIT, SEATED_LOOK_LIMIT)
+		return
+	if at_once:
+		global_position = at
+		_yaw = yaw
+		rotation = Vector3(0.0, _yaw, 0.0)
+		_head.rotation = Vector3(_pitch, 0.0, 0.0)
+		_update_view_pose()
+
+
+## What `show_pose()` needs on the other computers: [position, yaw, pitch, look at the table].
+func pose() -> Array:
+	return [global_position, _yaw, _pitch, _seat_look]
+
+
+## The view another player aims with (their third-person camera aims a little differently); no camera changes.
+func set_remote_view(first_person: bool) -> void:
+	_first_person = first_person
 
 
 ## The hands at `HOLD_POINT`, or nearer to the eyes when furniture is in the way (play test v03: a box

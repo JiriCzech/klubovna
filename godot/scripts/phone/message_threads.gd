@@ -15,13 +15,20 @@ extends RefCounted
 ## the thread's "photo_replies" (else the top-level ones): {"self": [...]} when that member is in the
 ## photo, {subject: [...]} for a subject in it, {"any": [...]} otherwise. The subjects of a photo are
 ## names the game gives to what the camera saw (the roles of the friends, "stove").
+## Player threads (network game): threads between real players, added after `setup` with
+## `add_player_thread`. Their roles are "p1".."p4" (the others) and me. Texts are typed, arrive at once
+## and are shown as written (no {role} filling, no typing pause, no replies to pick, no photos).
 
 ## A message was added to a thread: {"from": role, "name": shown name, "text": filled text, "mine": bool,
 ## "photo": the file of a sent photo or ""}.
 signal message_added(thread_id: String, message: Dictionary)
 ## Somebody started or stopped typing in a thread ("" = nobody).
 signal typing_changed(thread_id: String, who: String)
+## The player typed a message into a player thread (already cleaned): the game carries it to the others.
+signal text_sent(thread_id: String, text: String)
 
+const TEXT_MAX: int = 120                   # the longest typed message, in characters
+const SHARED_THREAD: String = "all"         # the player thread of everybody
 const DEFAULT_FILE: String = "res://data/phone/messages.json"
 const READ_PAUSE: float = 0.9               # seconds before the friend starts typing
 const TYPE_PER_CHAR: float = 0.035
@@ -34,6 +41,19 @@ var _threads: Array[Dictionary] = []        # {id, title, members, messages, unr
 var _nodes: Dictionary[String, Dictionary] = {}     # thread id -> {node id -> node}
 var _names: Dictionary[String, String] = {}
 var _photo_replies: Dictionary[String, Dictionary] = {}     # thread id ("" = all threads) -> pools
+
+
+## A typed text made fit to send: line breaks and tabs become spaces, other control characters go,
+## trimmed, at most `TEXT_MAX` characters. "" when nothing is left.
+static func clean_text(text: String) -> String:
+	var out: String = ""
+	for index: int in range(text.length()):
+		var code: int = text.unicode_at(index)
+		if code == 9 or code == 10 or code == 13 or code == 0x2028 or code == 0x2029:
+			out += " "
+		elif code >= 32 and not (code >= 127 and code < 160):
+			out += text[index]
+	return out.strip_edges().left(TEXT_MAX).strip_edges()
 
 
 ## The JSON content as a dictionary, or {} when the file is missing or broken.
@@ -94,6 +114,52 @@ func setup(data: Dictionary, names: Dictionary[String, String]) -> PackedStringA
 		_nodes[thread_id] = nodes
 		_queue_incoming(thread)
 	return problems
+
+
+## Adds a thread between real players, above the other threads. `roles`: the roles of the others.
+## False when the id is empty or taken.
+func add_player_thread(thread_id: String, shown_title: String, roles: Array[String]) -> bool:
+	if thread_id.is_empty() or not _thread(thread_id).is_empty():
+		return false
+	var thread: Dictionary = {"id": thread_id, "title": shown_title, "members": roles.duplicate(), "messages": [],
+			"unread": 0, "node": "", "queue": [], "typing": "", "wait": 0.0, "photos": 0, "player": true}
+	var at: int = 0
+	while at < _threads.size() and _threads[at].has("player"):
+		at += 1
+	_threads.insert(at, thread)
+	_nodes[thread_id] = {}
+	return true
+
+
+## The shown name of a role that the content does not name (a real player).
+func set_role_name(role: String, shown: String) -> void:
+	_names[role] = shown
+
+
+## True for a player thread: the player writes into it on the keyboard.
+func can_type(thread_id: String) -> bool:
+	return _thread(thread_id).has("player")
+
+
+## The player's own typed message into a player thread. False when it is not one or the text is empty.
+func send_text(thread_id: String, text: String) -> bool:
+	var found: Dictionary = _thread(thread_id)
+	var words: String = clean_text(text)
+	if not found.has("player") or words.is_empty():
+		return false
+	_add(found, _typed("me", words))
+	text_sent.emit(thread_id, words)
+	return true
+
+
+## Another player's message: it is there at once. False for an unknown thread or sender, or no text.
+func receive(thread_id: String, from_role: String, text: String) -> bool:
+	var found: Dictionary = _thread(thread_id)
+	var words: String = clean_text(text)
+	if not found.has("player") or words.is_empty() or not (found["members"] as Array).has(from_role):
+		return false
+	_add(found, _typed(from_role, words))
+	return true
 
 
 ## Fills {a}, {b}, {c}, {me} and the contacts' roles with names.
@@ -212,7 +278,7 @@ func set_node(thread_id: String, node_id: String) -> void:
 ## no file.
 func send_photo(thread_id: String, path: String, subjects: PackedStringArray = PackedStringArray()) -> bool:
 	var found: Dictionary = _thread(thread_id)
-	if found.is_empty() or path.is_empty():
+	if found.is_empty() or found.has("player") or path.is_empty():
 		return false
 	found["photos"] = int(found["photos"]) + 1
 	var node: Dictionary = _nodes[thread_id].get(String(found["node"]), {})
@@ -308,6 +374,11 @@ func _add(thread: Dictionary, message: Dictionary) -> void:
 
 func _message(role: String, text: String) -> Dictionary:
 	return {"from": role, "name": name_of(role), "text": fill(text), "mine": role == "me", "photo": ""}
+
+
+## A message as a person typed it: nothing in it is filled in.
+func _typed(role: String, words: String) -> Dictionary:
+	return {"from": role, "name": name_of(role), "text": words, "mine": role == "me", "photo": ""}
 
 
 func _thread(thread_id: String) -> Dictionary:

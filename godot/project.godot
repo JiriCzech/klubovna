@@ -21,6 +21,7 @@ config/icon="res://assets/ui/icon.png"
 [autoload]
 
 App="*res://scripts/core/app.gd"
+Net="*res://scripts/net/net.gd"
 
 [editor_plugins]
 

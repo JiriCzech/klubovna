@@ -22,8 +22,23 @@ extends Control
 ##
 ## The 3D world renders into a SubViewport, so the test always renders 1920 x 1080.
 
+## A network game (`multiplayer_contract.md`): the host tells the others what happened, a joined player's computer
+## tells the host what its player wants. In a solo game nobody listens.
+signal net_out(what: StringName, args: Array, except: int)
+
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
 const LOCAL_PARTICIPANT: int = 1
+## What a player's pose carries besides the place and the look (bits).
+const POSE_TORCH: int = 1
+const POSE_THIRD_PERSON: int = 2
+const POSE_LOOKS_OUT: int = 4
+const POSE_PHONE: int = 8
+const POSE_AIMS: int = 16
+const OBJECTIVE_TOGETHER: String = "Posaďte se všichni ke stolu"
+const NOT_ALL_SEATED_NOTICE: String = "Ještě nesedí všichni."
+const STATION_BUSY: String = "Obsazeno"
+## Where the second to fourth player stand at the start, from the first one: metres to the right and ahead.
+const START_STEPS: Array[Vector2] = [Vector2(0.8, 0.0), Vector2(-0.8, 0.0), Vector2(0.35, 0.95)]
 ## What aiming at the arcade offers.
 const ARCADE_PLAY: String = "Hrát Vesmírnou hlídku"
 const LOOK_SPEED: float = 0.0024
@@ -336,6 +351,17 @@ var _stove_audio: StoveAudio = null
 var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
 var _neon_hum: AudioStreamPlayer3D = null
 var _start_mode: EveningStart.Mode = EveningStart.Mode.DEFAULT     # how this evening starts (`EveningStart`)
+## The local player's participant: 1 in a solo game and for whoever created a network game.
+var _me: int = LOCAL_PARTICIPANT
+var _net: NetGame = null                     # only in a network game
+## True on a joined player's computer: the host decides, this scene shows it.
+var mirror: bool = false
+var _net_props: NetProps = null
+var _pose_flags: Dictionary[int, int] = {}   # other player -> what their last pose said (POSE_*)
+var _torches: Dictionary[int, SpotLight3D] = {}        # other player -> their torch
+var _yard_lit: Dictionary[int, bool] = {}    # other player -> their body is lit by the yard's light
+var _pc_told: bool = false                   # the PC is being switched by another computer's word
+var _station_users: Dictionary[StringName, int] = {}   # station -> who stands at it (one at a time)
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
 var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
 		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
@@ -344,6 +370,8 @@ var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "wa
 func _ready() -> void:
 	CharacterWounds.clear_scene_stains()
 	_start_mode = EveningStart.take()
+	_me = Net.my_id()
+	mirror = Net.is_client()
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			_autotest_dir = arg.trim_prefix("--autotest=")
@@ -413,6 +441,8 @@ func _ready() -> void:
 	_build_hud()
 	_build_evening()
 	_build_night()
+	if Net.is_on():
+		_build_net()
 	var testing: bool = not _autotest_dir.is_empty()
 	_quality = QualitySettings.Preset.HIGH if testing else QualitySettings.load_preset()
 	QualitySettings.apply(_quality, _world, _room.environment)
@@ -463,7 +493,7 @@ func start_mode() -> EveningStart.Mode:
 ## anything changed; pressing it to the state it is in does nothing. The arrival intro calls this at its light step,
 ## and again with `true` when it is skipped.
 func press_wall_switch(on: bool = true) -> bool:
-	return _state.request_wall_switch(LOCAL_PARTICIPANT, on)
+	return _state.request_wall_switch(_me, on)
 
 
 ## The 3D view at the window's own pixels (the 2D around it is scaled to the window).
@@ -607,10 +637,12 @@ func _build_play() -> void:
 
 	_player = PlayerController.new()
 	_player.name = "Player"
-	_player.participant_id = LOCAL_PARTICIPANT
+	_player.participant_id = _me
 	_player.world_mask |= ClubhouseRoom.PHYSICS_PLAYER
 	var saved: CharacterAppearance = CharacterStore.load_character() if _autotest_dir.is_empty() else null
 	_player.appearance = saved if saved != null else CharacterAppearance.new()
+	if Net.is_on():
+		_player.appearance.display_name = Net.name_of(_me)
 	_world.add_child(_player)
 	var spawn: Transform3D = _room.spawn_transform()
 	_player.place_at(spawn.origin, spawn.basis.z)
@@ -621,7 +653,10 @@ func _build_play() -> void:
 		_player.place_at(EveningStart.stand_at, EveningStart.look_at - EveningStart.stand_at)
 		_player.look_at_point(EveningStart.look_at)
 	_participants[_player.participant_id] = _player
-	_build_friends()
+	if Net.is_on():
+		_build_other_players()
+	else:
+		_build_friends()
 	_build_card_table()
 	_build_phone()
 
@@ -677,9 +712,84 @@ static func _box_of(values: Array) -> Vector3:
 	return Vector3(float(values[0]), float(values[1]), float(values[2])) + Vector3.ONE * STATION_MARGIN * 2.0
 
 
+## The player steps up to a station. In a network game one player at a time: the host gives the place away.
 func _enter_station(station: Node3D) -> void:
 	if station == null or _station != null:
 		return
+	if _net != null:
+		var place: StringName = _station_name(station)
+		if mirror:
+			net_out.emit(&"station", [place], 0)
+		else:
+			_give_station(place, _me)
+		return
+	_stand_at_station(station)
+
+
+func _station_name(station: Node3D) -> StringName:
+	if station == _arcade:
+		return &"arcade"
+	if station == _record_player:
+		return &"gramophone"
+	return &"stove" if station == _stove_station else &"pc"
+
+
+func _station_of(place: StringName) -> Node3D:
+	match place:
+		&"arcade":
+			return _arcade
+		&"gramophone":
+			return _record_player
+		&"stove":
+			return _stove_station
+	return _pc
+
+
+## Whether somebody else stands at the station.
+func _station_busy(place: StringName) -> bool:
+	return int(_station_users.get(place, 0)) != 0 and int(_station_users.get(place, 0)) != _me
+
+
+## Host: `who` gets the station when nobody has it.
+func _give_station(place: StringName, who: int) -> void:
+	if int(_station_users.get(place, 0)) != 0:
+		return
+	net_out.emit(&"station", [place, who], 0)
+	_take_station(place, who)
+
+
+func _take_station(place: StringName, who: int) -> void:
+	_station_users[place] = who
+	if place == &"gramophone":
+		_state.turntable_user = who
+	if who == _me:
+		if _station == null and _state.seat_of(_me).is_empty() and not _player.is_focused():
+			_stand_at_station(_station_of(place))
+		else:
+			_free_station(place)
+
+
+## The player at this computer has left the station.
+func _free_station(place: StringName) -> void:
+	if _net == null:
+		return
+	if mirror:
+		net_out.emit(&"station_free", [place], 0)
+	else:
+		_station_freed(place, _me)
+
+
+func _station_freed(place: StringName, who: int) -> void:
+	if int(_station_users.get(place, 0)) != who:
+		return
+	_station_users.erase(place)
+	if place == &"gramophone":
+		_state.turntable_user = 0
+	if not mirror:
+		net_out.emit(&"station_free", [place, who], 0)
+
+
+func _stand_at_station(station: Node3D) -> void:
 	_station = station
 	var view: Transform3D
 	var fov: float
@@ -729,6 +839,7 @@ func _leave_station() -> void:
 			carried.visible = true
 	else:
 		_pc.leave()
+	_free_station(_station_name(_station))
 	_station = null
 	_player.leave_focus()
 	_crosshair.visible = not _menu.visible
@@ -773,6 +884,8 @@ func _station_mouse(event: InputEvent) -> void:
 
 ## "Vypnout počítač" (or the tower's button) while the player sits at the PC: the player gets up.
 func _on_pc_power_changed(on: bool) -> void:
+	if _net != null and not _pc_told and _state.power:
+		net_out.emit(&"pc", [on], 0)
 	if not on and _station == _pc:
 		_leave_station()
 
@@ -783,6 +896,33 @@ func _station_prompt() -> String:
 	if _station == _stove_station:
 		return _stove_station.prompt()
 	return _arcade.prompt() if _station == _arcade else _pc.prompt()
+
+
+## The other real players: bodies that go where their own computers say. Nobody else is here in a network game.
+func _build_other_players() -> void:
+	var order: Array[int] = Net.ids()
+	for participant: int in order:
+		if participant == _me:
+			continue
+		var other: PlayerController = PlayerController.new()
+		other.name = "Player_%d" % participant
+		other.participant_id = participant
+		other.has_view = false
+		other.remote = true
+		other.appearance = CharacterAppearance.from_dict(Net.players[participant].get("look", {}))
+		other.appearance.display_name = Net.name_of(participant)
+		_world.add_child(other)
+		other.place_at(OUTSIDE, Vector3.FORWARD)
+		other.visible = false                    # until the first pose comes from their computer
+		_participants[participant] = other
+	# Side by side, not one in another: the first stands where the evening starts, the others next to them.
+	var index: int = order.find(_me)
+	if index > 0:
+		var forward: Vector3 = _player.view_direction()
+		forward = Vector3(forward.x, 0.0, forward.z).normalized()
+		var side: Vector3 = forward.cross(Vector3.UP)
+		var step: Vector2 = START_STEPS[(index - 1) % START_STEPS.size()]       # x to the right, y ahead
+		_player.place_at(_player.global_position + side * step.x + forward * step.y, forward)
 
 
 ## The friends at the table: participants like the player, driven by nobody's keyboard.
@@ -828,7 +968,7 @@ func _build_friends() -> void:
 
 func _point_friends_at_player() -> void:
 	for participant: int in _participants:
-		if participant != LOCAL_PARTICIPANT:
+		if participant != LOCAL_PARTICIPANT and not Net.is_on():
 			_participants[participant].rig.set_eye_target(_player.head())
 
 
@@ -850,7 +990,7 @@ func _park_outside(friend: PlayerController) -> void:
 ## The evening's plan (`EveningPlan`): the friends' messages into the group thread, their knocks, the
 ## objective line. Nothing to plan when the friends sit from the start.
 func _build_evening() -> void:
-	if _outside.is_empty():
+	if _outside.is_empty() and (not Net.is_on() or _start_mode == EveningStart.Mode.TURN):
 		return
 	var testing: bool = not _autotest_dir.is_empty()
 	_evening = EveningPlan.new()
@@ -858,6 +998,8 @@ func _build_evening() -> void:
 			EVENING_TEST_SPEED if testing else 1.0)
 	for problem: String in problems:
 		push_error("evening.json: %s" % problem)
+	if Net.is_on():
+		return          # real players write for themselves and come on their own
 	_evening.message_due.connect(func(role: String, text: String) -> void: _phone.device.os.messages.post("parta", role, text))
 	_evening.knocked.connect(_on_friend_knocked)
 
@@ -881,19 +1023,7 @@ func _build_night() -> void:
 	_state.power_changed.connect(_on_power_changed)
 	_phone.device.os.test_requested.connect(_on_phone_test)
 	_phone.device.os.messages.message_added.connect(_on_any_message)
-	_torch = SpotLight3D.new()
-	_torch.name = "Torch"
-	_torch.light_color = TORCH_COLOR
-	_torch.light_energy = TORCH_ENERGY
-	_torch.spot_range = TORCH_RANGE
-	_torch.spot_angle = TORCH_ANGLE
-	_torch.spot_angle_attenuation = 0.8
-	_torch.spot_attenuation = 1.1
-	_torch.shadow_enabled = false
-	_torch.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | NightYard.LAYER_YARD
-	_torch.visible = false
-	_player.head().add_child(_torch)
-	_torch.position = Vector3(0.16, -0.14, -0.10)
+	_torch = _make_torch(_player)
 	_torch_sound = AudioStreamPlayer.new()
 	_torch_sound.name = "TorchSound"
 	_torch_sound.stream = TORCH_SOUND
@@ -905,6 +1035,24 @@ func _build_night() -> void:
 		_turn_due = TURN_START_SEC
 	elif _start_mode == EveningStart.Mode.FIGHT:
 		get_tree().create_timer(0.4).timeout.connect(_start_evening_fight_instant)
+
+
+## A hand torch at the eyes of `player`, switched off.
+func _make_torch(player: PlayerController) -> SpotLight3D:
+	var torch: SpotLight3D = SpotLight3D.new()
+	torch.name = "Torch"
+	torch.light_color = TORCH_COLOR
+	torch.light_energy = TORCH_ENERGY
+	torch.spot_range = TORCH_RANGE
+	torch.spot_angle = TORCH_ANGLE
+	torch.spot_angle_attenuation = 0.8
+	torch.spot_attenuation = 1.1
+	torch.shadow_enabled = false
+	torch.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | NightYard.LAYER_YARD
+	torch.visible = false
+	player.head().add_child(torch)
+	torch.position = Vector3(0.16, -0.14, -0.10)
+	return torch
 
 
 ## The door's lock and the windows' boards: their zones sleep until the night asks for them.
@@ -968,19 +1116,30 @@ func can_use_door() -> bool:
 func toggle_door() -> bool:
 	if not can_use_door():
 		return false
+	if _ask(&"door"):
+		return true
 	if not _door_user_open:
 		if not _yard.ensure_evening_yard(_state.stove_lit, _evening_window_light(), _state.power):
 			return false
 		_door_user_open = true
 	else:
 		_door_user_open = false
+	_tell(&"door", [_door_user_open])
 	return true
 
 
 func toggle_gate() -> bool:
 	if _yard == null or not _yard.has_arena() or _yard.is_dark():
 		return false
-	_gate_user_open = not _gate_user_open
+	if _ask(&"gate"):
+		return true
+	_swing_gate(not _gate_user_open)
+	_tell(&"gate", [_gate_user_open])
+	return true
+
+
+func _swing_gate(open: bool) -> void:
+	_gate_user_open = open
 	if _gate_sound == null:
 		_gate_sound = AudioStreamPlayer3D.new()
 		_gate_sound.name = "GateSound"
@@ -989,7 +1148,6 @@ func toggle_gate() -> bool:
 	_gate_sound.global_position = _yard.gate_position() + Vector3.UP * 0.9
 	_gate_sound.stream = DOOR_SOUNDS[&"door_open" if _gate_user_open else &"door_close"]
 	_gate_sound.play()
-	return true
 
 
 func _evening_window_light() -> float:
@@ -999,14 +1157,17 @@ func _evening_window_light() -> float:
 
 ## Starts the turn now: Mum's message goes out and the yard gets ready. False when it already runs or the player is out.
 func start_turn() -> bool:
-	if _player_outside:
-		_show_notice("Nejdřív se vrať do klubovny")
+	if mirror:
+		return false
+	if _anybody_outside():
+		_show_notice("Nejdřív se vrať do klubovny" if _net == null else "Nejdřív se všichni vraťte do klubovny")
 		return false
 	if not _night.start():
 		return false
 	_turn_due = -1.0
 	_yard.prepare()
 	_phone.device.os.messages.post(MUM_THREAD, "mama", NightTurn.MESSAGE_TEXT, "night_alert")
+	_tell(&"night_message", [])
 	return true
 
 
@@ -1038,8 +1199,8 @@ func start_range(grab_on: bool = true, wave_mode: bool = true, crowd_target: int
 	var stand: Vector3 = _fight.stand_point()
 	if stand == Vector3.INF:
 		return false
-	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
-		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
+	if not _state.held_prop(_me).is_empty():
+		_state.request_release(_me, ClubhouseState.RELEASE_PUT)
 	_player.place_at(stand, NightRange.FACING)
 	_player.world_mask |= ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
 	_player.collision_mask = _player.world_mask
@@ -1074,18 +1235,20 @@ func _on_match_event(event: Dictionary) -> void:
 func _tick_night(delta: float) -> void:
 	if _night == null:
 		return
-	if _turn_due >= 0.0 and not _night.is_running() and not _player_outside:
+	if _turn_due >= 0.0 and not _night.is_running() and not _anybody_outside():
 		_turn_due -= delta
 		if _turn_due < 0.0:
 			start_turn()
 	var read: bool = _mum_posted and _phone.device.os.messages.unread(MUM_THREAD) == 0
-	_night.tick(delta, read, looking_out_front(), _yard.at_door())
+	_night.tick(delta, read, _anybody_looks_out(), _yard.at_door())
 	# Organic distant police siren: begins from far down the lane as soon as the player approaches grandpa's crate.
 	if _night.stage == NightTurn.Stage.CRATE and _police != null and _police.phase == NightPolice.Phase.IDLE \
 			and _crate != null and _player != null and _autotest_dir.is_empty():
-		var flat_d: float = Vector2(_player.global_position.x - _crate.global_position.x,
-				_player.global_position.z - _crate.global_position.z).length()
-		if flat_d <= 2.85:
+		var flat_d: float = INF
+		for participant: int in _participants:
+			var near: Vector3 = _participants[participant].global_position - _crate.global_position
+			flat_d = minf(flat_d, Vector2(near.x, near.z).length())
+		if flat_d <= 2.85 and not mirror:
 			_police.start_distant_approach()
 			_night.notify_distant_siren()
 
@@ -1110,13 +1273,42 @@ func _tick_outside(delta: float) -> void:
 		NightYard.set_yard_lit(_player.rig, _player_outside)
 		if _gun != null:
 			NightYard.set_yard_lit(_gun, _player_outside)
-		var held_body: PropBody = _props.get(_state.held_prop(LOCAL_PARTICIPANT))
+		var held_body: PropBody = _props.get(_state.held_prop(_me))
 		if held_body != null:
 			NightYard.set_yard_lit(held_body, _player_outside)
 	if _room.environment != null:
 		var fog_target: float = (NightYard.DARK_FOG_OUTSIDE_BEGIN if _player_outside else NightYard.DARK_FOG_INSIDE_BEGIN) \
 				if _yard.is_dark() else (FinaleArena.FOG_BEGIN if _player_outside else NightYard.INSIDE_FOG_BEGIN)
 		_room.environment.fog_depth_begin = move_toward(_room.environment.fog_depth_begin, fog_target, delta * FOG_BLEND_SPEED)
+
+
+func _is_outside(player: PlayerController) -> bool:
+	var outward: Vector3 = _room.door_outside(1.0) - _room.door_outside(0.0)
+	return (player.global_position - _room.door_outside(0.0)).dot(outward) > _room.wall_thickness() * 0.75
+
+
+func _anybody_outside() -> bool:
+	if _net == null:
+		return _player_outside
+	for participant: int in _participants:
+		if _participants[participant].visible and _is_outside(_participants[participant]):
+			return true
+	return false
+
+
+## Somebody looks out of the front window (each computer knows it about its own player). While somebody is still
+## outside it does not count: the night would shut the door on them.
+func _anybody_looks_out() -> bool:
+	if _net == null:
+		return looking_out_front()
+	if _anybody_outside():
+		return false
+	if looking_out_front():
+		return true
+	for participant: int in _pose_flags:
+		if (_pose_flags[participant] & POSE_LOOKS_OUT) != 0:
+			return true
+	return false
 
 
 func _player_in_doorway() -> bool:
@@ -1248,7 +1440,7 @@ func _build_crate_and_gun() -> void:
 	_fight_hud.menu_requested.connect(func() -> void:
 		if _fight != null:
 			_fight.stop_end_tune(true)
-		App.go_to(App.TITLE_SCENE))
+		_to_menu())
 	add_child(_fight_hud)
 	if _menu != null:
 		move_child(_fight_hud, _menu.get_index())
@@ -1288,8 +1480,8 @@ func night_gun() -> NightGun:
 func take_gun() -> bool:
 	if _crate == null or not _crate.gun_there or _gun.has_gun:
 		return false
-	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
-		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
+	if not _state.held_prop(_me).is_empty():
+		_state.request_release(_me, ClubhouseState.RELEASE_PUT)
 	_gun.take(_crate.take_gun())
 	_night.gun_taken()
 	return true
@@ -1297,10 +1489,13 @@ func take_gun() -> bool:
 
 ## The door is unlocked again, when the call comes from outside. False when it is not the moment.
 func unlock_door() -> bool:
+	if _ask(&"unlock_door"):
+		return true
 	if _night == null or not _night.unlock_door():
 		return false
 	_door_user_open = true
 	_play_door(&"lock")
+	_tell(&"lock", [true])
 	return true
 
 
@@ -1410,6 +1605,15 @@ func _hide_all_leaning_boards() -> void:
 func take_crate_key() -> bool:
 	if _has_crate_key or _vase_key_body == null:
 		return false
+	if _ask(&"take_key"):
+		return true
+	_tell(&"take_key", [_me])
+	_pocket_crate_key(_me)
+	return true
+
+
+## `who` has the key now; it opens the crate for all of them.
+func _pocket_crate_key(who: int) -> void:
 	_has_crate_key = true
 	if _vase_key_zone != null and is_instance_valid(_vase_key_zone):
 		_vase_key_zone.collision_layer = 0
@@ -1418,8 +1622,7 @@ func take_crate_key() -> bool:
 		_vase_key_body.collision_layer = 0
 		_vase_key_body.freeze = true
 		_play_key_sound(_vase_key_body.global_position, KEY_PICKUP_SOUND, -3.0, 1.35)
-	_show_notice("Sebral jsi starý klíč")
-	return true
+	_show_notice("Sebral jsi starý klíč" if who == _me else "Starý klíč má %s" % Net.name_of(who))
 
 
 ## Unlocks grandpa's crate padlock using the key from the shattered vase.
@@ -1464,7 +1667,7 @@ func _tick_crate_and_gun(_delta: float) -> void:
 	if _gun != null:
 		var combat_locked: bool = _fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead() or _fight.is_escaping())
 		_gun.set_busy(_phone.is_up() or _menu.visible or _player.is_focused() or _station != null
-				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
+				or not _state.seat_of(_me).is_empty())
 		_ammo.visible = _gun.has_gun and not _menu.visible and not combat_locked
 		_ammo.text = _gun.ammo_text()
 		# The right button aims when the hands have nothing else to do with it (putting a thing down comes first).
@@ -1501,9 +1704,12 @@ func _tick_crosshair() -> void:
 
 ## Locks the front door (the night's "Zamkni dveře"). False when it is not the moment.
 func lock_door() -> bool:
+	if _ask(&"lock_door"):
+		return true
 	if _night == null or not _night.lock_door():
 		return false
 	_play_door(&"lock")
+	_tell(&"lock", [false])
 	return true
 
 
@@ -1517,10 +1723,12 @@ func _begin_boarding(key: String) -> void:
 	var boards: NightBoards = _boards.get(key)
 	if boards == null:
 		return
-	if key == "front_window" and _state.front_curtains_closed:
-		_state.request_toggle_front_curtains(LOCAL_PARTICIPANT)
+	if mirror:
+		pass            # the host pulls the curtains aside
+	elif key == "front_window" and _state.front_curtains_closed:
+		_state.request_toggle_front_curtains(_me)
 	elif key == "window" and _state.curtains_closed:
-		_state.request_toggle_curtains(LOCAL_PARTICIPANT)
+		_state.request_toggle_curtains(_me)
 	_room.set_curtains_tucked(key, 1.0)
 	_set_night_zone("curtains:" + key, false)
 	_set_night_zone("board:" + key, true)
@@ -2985,7 +3193,7 @@ func _tick_friend_life(delta: float) -> void:
 			_box_rallied = false
 		if _stretch_due >= 0.0:
 			_stretch_due -= delta
-			if _stretch_due < 0.0 and _state.seat_of(LOCAL_PARTICIPANT).is_empty() and _card_rules == null:
+			if _stretch_due < 0.0 and _state.seat_of(_me).is_empty() and _card_rules == null:
 				var seated_friends: Array[int] = []
 				for pid: int in _friend_order:
 					if not _outside.has(pid) and not _state.seat_of(pid).is_empty():
@@ -3059,7 +3267,7 @@ func _tick_friend_life(delta: float) -> void:
 
 
 func _all_friends_seated() -> bool:
-	for participant: int in _friend_order:
+	for participant: int in (_participants.keys() if _net != null else _friend_order):
 		if _state.seat_of(participant).is_empty():
 			return false
 	return true
@@ -3106,6 +3314,8 @@ func _tick_evening(delta: float) -> void:
 	elif not in_range:
 		if _evening != null and not _objectives_over:
 			text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
+			if _net != null and _state.stove_lit and _card_table.box_on_table() and not _all_friends_seated():
+				text = OBJECTIVE_TOGETHER
 		if urgent:
 			text = _night.objective()
 	_objective_hud.sync(text, hud_hidden, urgent, allow_done)
@@ -3120,7 +3330,7 @@ func _physics_process(delta: float) -> void:
 ## The lid came off: the game is laid out only when all friends sit (otherwise the lid goes back on).
 func _on_open_requested() -> bool:
 	if not _all_friends_seated():
-		_show_notice(NOT_SEATED_NOTICE)
+		_show_notice(NOT_SEATED_NOTICE if _net == null else NOT_ALL_SEATED_NOTICE)
 		return false
 	return _state.request_open_table_game(_player.participant_id, CARD_BOX_ID)
 
@@ -3215,8 +3425,9 @@ func _build_hud() -> void:
 	_grab_toggle_button.visible = false
 	column.add_child(_grab_toggle_button)
 	column.add_child(UiKit.button("Nastavení", func() -> void: _show_settings(true)))
-	column.add_child(UiKit.button("Upravit postavu", func() -> void: App.go_to(App.CREATOR_SCENE)))
-	column.add_child(UiKit.button("Hlavní nabídka", func() -> void: App.go_to(App.TITLE_SCENE)))
+	if not Net.is_on():
+		column.add_child(UiKit.button("Upravit postavu", func() -> void: App.go_to(App.CREATOR_SCENE)))
+	column.add_child(UiKit.button("Hlavní nabídka", _to_menu))
 	column.add_child(UiKit.button("Ukončit hru", App.quit_game))
 	_settings = SettingsPanel.new()
 	_settings.visible = false
@@ -3303,6 +3514,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 				_fight.struggle()
 		return
+	if event is InputEventKey and not _menu.visible and _phone.is_up() and _phone.type_key(event as InputEventKey):
+		return          # a message being written
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var key: Key = (event as InputEventKey).physical_keycode
 		if _phone.is_up():
@@ -3664,7 +3877,7 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 		var seat_name: String = body.appearance.display_name if body.appearance != null else ""
 		seats.append({"participant": who, "name": seat_name if not seat_name.is_empty() else "Hráč", "dir": dir,
 				"eye": _room.seat_transform(seat_id).origin + Vector3.UP * 0.74, "rig": body.rig,
-				"npc": who != LOCAL_PARTICIPANT, "angle": atan2(dir.x, dir.z)})
+				"npc": who != _me and _net == null, "angle": atan2(dir.x, dir.z)})
 		if who == participant:
 			start_angle = atan2(dir.x, dir.z)
 	if seats.size() < CardGameRules.MIN_SEATS:
@@ -3676,7 +3889,7 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 	seats = seats.slice(0, CardGameRules.MAX_SEATS)
 	var local: int = -1
 	for index: int in range(seats.size()):
-		if int(seats[index]["participant"]) == LOCAL_PARTICIPANT:
+		if int(seats[index]["participant"]) == _me:
 			local = index
 	var testing: bool = not _autotest_dir.is_empty()
 	_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
@@ -3831,6 +4044,8 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 		var prop: PropBody = target
 		if _state.can_pick_up(who, prop.prop_id) and not (player == _player and _gun != null and _gun.has_gun):
 			out[VERB_PRIMARY] = {"text": "Vzít %s" % prop.label(), "run": func() -> void: _state.request_pick_up(who, prop.prop_id)}
+	elif zone != null and player == _player and _busy_zone(zone):
+		out[VERB_INFO] = {"text": STATION_BUSY}
 	elif zone != null:
 		match zone.kind:
 			InteractZone.KIND_STOVE:
@@ -3927,6 +4142,20 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 	return out
 
 
+## Somebody else stands at what this zone belongs to.
+func _busy_zone(zone: InteractZone) -> bool:
+	match zone.kind:
+		InteractZone.KIND_ARCADE:
+			return _station_busy(&"arcade")
+		InteractZone.KIND_GRAMOPHONE:
+			return _station_busy(&"gramophone")
+		InteractZone.KIND_PC_MONITOR, InteractZone.KIND_PC_TOWER:
+			return _station_busy(&"pc")
+		InteractZone.KIND_STOVE:
+			return _station_busy(&"stove") and not _state.stove_lit
+	return false
+
+
 func _door_option(out: Dictionary[StringName, Dictionary]) -> void:
 	if _night != null:
 		if _night.stage == NightTurn.Stage.BANGING:
@@ -3976,6 +4205,9 @@ func _on_prop_picked(prop_id: String, participant: int) -> void:
 	var player: PlayerController = _participants.get(participant)
 	if body == null or player == null:
 		return
+	if mirror and player != _player:
+		body.add_collision_exception_with(_player)      # it hangs in the air by the host's word; nobody bumps into it
+		return
 	body.start_carry(player.hands(), player)
 	if player == _player:
 		NightYard.set_yard_lit(body, _player_outside)
@@ -3987,6 +4219,15 @@ func _on_prop_released(prop_id: String, participant: int, how: StringName) -> vo
 	var body: PropBody = _props.get(prop_id)
 	var player: PlayerController = _participants.get(participant)
 	if body == null or player == null:
+		return
+	if mirror and how != ClubhouseState.RELEASE_BURN:
+		# It flies or stands where the host puts it.
+		if player == _player:
+			body.stop_carry(Vector3.ZERO)
+			player.set_aim_exclusions([])
+			player.set_hold_clearance(0.0)
+		else:
+			body.remove_collision_exception_with(_player)
 		return
 	match how:
 		ClubhouseState.RELEASE_THROW:
@@ -4018,6 +4259,8 @@ func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
 
 
 func _on_body_pulled_away(body: PropBody) -> void:
+	if mirror:
+		return
 	for participant: int in _participants:
 		if _state.held_prop(participant) == body.prop_id:
 			_state.request_release(participant, RELEASE_DROP)
@@ -4140,6 +4383,11 @@ func _spawn_vase_key(at: Vector3, base_vel: Vector3) -> void:
 	_vase_key_body.add_child(_vase_key_zone)
 	_prop_holder.add_child(_vase_key_body)
 	_vase_key_body.global_transform = Transform3D(Basis(Vector3.UP, 0.55), at + Vector3.UP * 0.06)
+	if _net_props != null:
+		_net_props.add("key", _vase_key_body)
+		if mirror:
+			_vase_key_body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+			_vase_key_body.freeze = true
 	_vase_key_body.linear_velocity = base_vel * 0.25 + Vector3(0.0, 0.85, 0.0)
 	_vase_key_body.angular_velocity = Vector3(1.5, 4.5, 2.0)
 	get_tree().create_timer(0.28).timeout.connect(func() -> void:
@@ -4151,7 +4399,7 @@ func _on_seat_taken(seat_id: String, participant: int) -> void:
 	var player: PlayerController = _participants.get(participant)
 	if player != null:
 		player.sit(_room.seat_transform(seat_id), _room.table_center().y)
-	if participant == LOCAL_PARTICIPANT and _autotest_dir.is_empty() and (_night == null or not _night.is_running()):
+	if participant == _me and _autotest_dir.is_empty() and (_night == null or not _night.is_running()):
 		_stretch_due = -1.0
 		_rally_friends_to_seats()
 
@@ -4160,8 +4408,191 @@ func _on_seat_left(_seat_id: String, participant: int) -> void:
 	var player: PlayerController = _participants.get(participant)
 	if player != null:
 		player.stand()
-	if participant == LOCAL_PARTICIPANT and _autotest_dir.is_empty() and _card_rules == null and (_night == null or not _night.is_running()):
+	if participant == _me and _autotest_dir.is_empty() and _card_rules == null and (_night == null or not _night.is_running()):
 		_stretch_due = _life_rng.randf_range(0.8, 1.8)
+
+
+# --------------------------------------------------------------------------------------------
+# A network game
+# --------------------------------------------------------------------------------------------
+# New things in the clubhouse work for all players by themselves when they ask through `ClubhouseState.request_*`.
+# What this scene changes on its own goes through `_ask` (a joined player's wish) and `_tell` (the host's word),
+# and `net_in` does it on the other side.
+
+func _build_net() -> void:
+	_net = NetGame.new()
+	_net.name = "NetGame"
+	add_child(_net)
+	_state.networked = true
+	_state.me = _me
+	_net.own_pose = _own_pose
+	_net.pose_came.connect(_on_pose_came)
+	_net_props = NetProps.new()
+	for definition: Dictionary in _room.prop_definitions():
+		var body: PropBody = _props.get(String(definition["id"]))
+		if body != null:
+			_net_props.add(body.prop_id, body)
+			if mirror:
+				body.set_mirror()
+	_net.add_stream(&"props", _net_props.pack, _net_props.show)
+	for participant: int in _participants:
+		if participant != _me:
+			_torches[participant] = _make_torch(_participants[participant])
+	_net.add_part(&"state", _state)
+	_net.add_part(&"game", self)
+	Net.player_left.connect(_on_player_left)
+	Net.ended.connect(_on_net_ended)
+	Net.attach()
+	if mirror:
+		net_out.emit(&"here", [], 0)
+
+
+## On a joined player's computer the host does it: sends the wish and returns true.
+func _ask(what: StringName, args: Array = []) -> bool:
+	if not mirror:
+		return false
+	net_out.emit(what, args, 0)
+	return true
+
+
+## The host's word to the others.
+func _tell(what: StringName, args: Array) -> void:
+	if _net != null and not mirror:
+		net_out.emit(what, args, 0)
+
+
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if mirror:
+		_hear_host(what, args)
+	else:
+		_hear_wish(what, args, from)
+
+
+## Host: a joined player wants something.
+func _hear_wish(what: StringName, args: Array, from: int) -> void:
+	match what:
+		&"here":
+			_net_props.send_all()
+		&"station":
+			_give_station(args[0], from)
+		&"station_free":
+			_station_freed(args[0], from)
+		&"door":
+			toggle_door()
+		&"gate":
+			toggle_gate()
+		&"lock_door":
+			lock_door()
+		&"unlock_door":
+			unlock_door()
+		&"take_key":
+			if not _has_crate_key and _vase_key_body != null:
+				_tell(&"take_key", [from])
+				_pocket_crate_key(from)
+		&"pc":
+			_hear_pc(args[0])
+			net_out.emit(&"pc", args, from)
+		&"sms":
+			_pass_text(from, args[0], args[1])
+
+
+## A joined player's computer: this has happened.
+func _hear_host(what: StringName, args: Array) -> void:
+	match what:
+		&"station":
+			_take_station(args[0], args[1])
+		&"station_free":
+			_station_freed(args[0], args[1])
+		&"door":
+			if bool(args[0]):
+				_yard.ensure_evening_yard(_state.stove_lit, _evening_window_light(), _state.power)
+			_door_user_open = args[0]
+		&"gate":
+			_swing_gate(args[0])
+		&"lock":
+			if bool(args[0]):
+				_door_user_open = true
+			_play_door(&"lock")
+		&"take_key":
+			_pocket_crate_key(args[0])
+		&"pc":
+			_hear_pc(args[0])
+		&"sms":
+			_phone.device.os.messages.receive(args[0], args[1], args[2])
+		&"night_message":
+			_yard.prepare()
+			var story: Dictionary = NetStory.night_message(_me)
+			_phone.device.os.messages.post(String(story["thread"]), String(story["role"]), String(story["text"]), String(story["next"]))
+
+
+func _hear_pc(on: bool) -> void:
+	if _pc != null:
+		_pc_told = true
+		_pc.set_power(on)
+		_pc_told = false
+
+
+## Where this computer's player is, for the others.
+func _own_pose() -> Array:
+	var flags: int = 0
+	if torch_on():
+		flags |= POSE_TORCH
+	if not _player.is_first_person():
+		flags |= POSE_THIRD_PERSON
+	if looking_out_front():
+		flags |= POSE_LOOKS_OUT
+	if _phone.is_up():
+		flags |= POSE_PHONE
+	if _gun != null and _gun.has_gun and _gun.aiming:
+		flags |= POSE_AIMS
+	return _player.pose() + [flags]
+
+
+func _on_pose_came(participant: int, pose: Array, at_once: bool) -> void:
+	var other: PlayerController = _participants.get(participant)
+	if other == null or other == _player:
+		return
+	other.visible = true
+	other.show_pose(pose[0], pose[1], pose[2], pose[3], at_once)
+	var flags: int = pose[4]
+	_pose_flags[participant] = flags
+	other.set_remote_view((flags & POSE_THIRD_PERSON) == 0)
+	var torch: SpotLight3D = _torches.get(participant)
+	if torch != null:
+		torch.visible = (flags & POSE_TORCH) != 0
+	var outside: bool = _is_outside(other)
+	if bool(_yard_lit.get(participant, false)) != outside:
+		_yard_lit[participant] = outside
+		NightYard.set_yard_lit(other.rig, outside)
+
+
+## A player is gone: their hands, chair and place at a machine are free, the evening goes on.
+func _on_player_left(participant: int) -> void:
+	var other: PlayerController = _participants.get(participant)
+	if other == null or participant == _me:
+		return
+	if not mirror and not _state.table_game_prop.is_empty() and not _state.seat_of(participant).is_empty():
+		_state.request_pack_table_game(participant)      # a hand is missing: the game goes back into its box
+	_state.forget(participant)
+	for place: StringName in _station_users.keys():
+		_station_freed(place, participant)
+	_show_notice("Hráč %s se odpojil." % other.appearance.display_name)
+	_net.forget(participant)
+	_pose_flags.erase(participant)
+	_torches.erase(participant)
+	_participants.erase(participant)
+	other.queue_free()
+
+
+## The connection is lost or whoever created the game has left: back to the menu, which says why.
+func _on_net_ended(reason: String) -> void:
+	NetLobby.last_words = reason
+	App.go_to(App.TITLE_SCENE)
+
+
+func _to_menu() -> void:
+	Net.leave()
+	App.go_to(App.TITLE_SCENE)
 
 
 # --------------------------------------------------------------------------------------------
@@ -5806,7 +6237,7 @@ func _probe_real_input() -> PackedStringArray:
 ## The phone in the pocket. Its messages call the friends at the table by their names.
 func _build_phone() -> void:
 	var names: Dictionary[String, String] = {"me": _player.appearance.display_name}
-	for index: int in PHONE_ROLES.size():
+	for index: int in (PHONE_ROLES.size() if not Net.is_on() else 0):
 		var friend: PlayerController = _participants.get(LOCAL_PARTICIPANT + 1 + index)
 		var friend_name: String = friend.appearance.display_name if friend != null and friend.appearance != null else ""
 		names[PHONE_ROLES[index]] = friend_name if not friend_name.is_empty() else PHONE_FALLBACK_NAMES[index]
@@ -5822,12 +6253,53 @@ func _build_phone() -> void:
 	_phone = PhoneCarry.new()
 	_phone.name = "PhoneCarry"
 	add_child(_phone)
-	_phone.setup(_player, _world, names, data_dir)
+	_phone.setup(_player, _world, names, data_dir, NetStory.content(_me) if Net.is_on() else {})
+	if Net.is_on():
+		_build_player_threads()
 	_phone.notified.connect(_on_phone_notified)
 	_phone.aiming_changed.connect(_on_phone_aiming)
 	_phone.device.os.photo_subjects = _photo_subjects()
 	var see_through: Array[RID] = [_player.get_rid()]
 	_phone.device.os.photo_exclude = see_through
+
+
+## The messages between real players: one thread for each of the others, and one for all when there are more.
+func _build_player_threads() -> void:
+	var messages: MessageThreads = _phone.device.os.messages
+	var others: Array[String] = []
+	for participant: int in Net.ids():
+		if participant == _me:
+			continue
+		var role: String = "p%d" % participant
+		others.append(role)
+		messages.set_role_name(role, Net.name_of(participant))
+		var only: Array[String] = [role]
+		messages.add_player_thread("pm_%d" % participant, Net.name_of(participant), only)
+	if others.size() > 1:
+		messages.add_player_thread(MessageThreads.SHARED_THREAD, "Klubovna", others)
+	messages.text_sent.connect(_on_text_sent)
+
+
+func _on_text_sent(thread_id: String, text: String) -> void:
+	if mirror:
+		net_out.emit(&"sms", [thread_id, text], 0)
+	else:
+		_pass_text(_me, thread_id, text)
+
+
+## Host: a message on its way from one player to another, or to all of them.
+func _pass_text(from: int, thread_id: String, text: String) -> void:
+	var clean: String = MessageThreads.clean_text(text)
+	if clean.is_empty():
+		return
+	for participant: int in Net.ids():
+		if participant == from or (thread_id != MessageThreads.SHARED_THREAD and thread_id != "pm_%d" % participant):
+			continue
+		var at: String = MessageThreads.SHARED_THREAD if thread_id == MessageThreads.SHARED_THREAD else "pm_%d" % from
+		if participant == _me:
+			_phone.device.os.messages.receive(at, "p%d" % from, clean)
+		else:
+			_net.tell_player(participant, &"game", &"sms", [at, "p%d" % from, clean])
 
 
 ## What the phone's camera names in a photo: the stove, and the friends by their roles in the messages
@@ -5841,7 +6313,7 @@ func _photo_subjects() -> Dictionary[String, Node3D]:
 		_room.add_child(spot)
 		spot.global_position = ClubhouseRoom._vec(stove["position"])
 		subjects["stove"] = spot
-	for index: int in PHONE_ROLES.size():
+	for index: int in (PHONE_ROLES.size() if not Net.is_on() else 0):
 		var friend: PlayerController = _participants.get(LOCAL_PARTICIPANT + 1 + index)
 		if friend != null:
 			var spot: Marker3D = Marker3D.new()

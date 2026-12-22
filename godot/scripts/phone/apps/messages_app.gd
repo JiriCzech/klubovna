@@ -7,6 +7,11 @@ const BUBBLE_WIDTH: float = 292.0
 const PHOTO_WIDTH: float = 168.0        # a sent photo in its bubble
 const PICKER_COLUMNS: int = 3
 const PICKER_GAP: float = 4.0
+const INPUT_FONT: int = 18
+const INPUT_PAD: Vector2 = Vector2(12.0, 9.0)     # inside the text line's box
+const SEND_WIDTH: float = 92.0
+const CARET_SEC: float = 0.5
+const PLACEHOLDER: String = "Napiš zprávu…"
 
 var _list_page: Control = null
 var _rows: VBoxContainer = null
@@ -26,6 +31,13 @@ var _row_of: Dictionary[String, Control] = {}
 var _choice_buttons: Array[Button] = []
 var _want_bottom: int = 0
 var _photo_thumbs: Dictionary[String, Texture2D] = {}
+var _input: Control = null              # the text line and "Poslat" of a player thread
+var _input_box: Panel = null
+var _input_text: RichTextLabel = null
+var _send_btn: Button = null
+var _drafts: Dictionary[String, String] = {}      # thread id -> what is typed and not sent
+var _caret_on: bool = true
+var _caret_left: float = CARET_SEC
 
 
 func build() -> void:
@@ -69,6 +81,7 @@ func build() -> void:
 	_choices.add_theme_constant_override("separation", 8)
 	_choices.size = Vector2(size.x - 28.0, 0.0)
 	_thread_page.add_child(_choices)
+	_build_input()
 	_build_photo_picker()
 	os.messages.message_added.connect(_on_message)
 	os.messages.typing_changed.connect(_on_typing)
@@ -98,10 +111,53 @@ func back() -> bool:
 	return false
 
 
-func tick(_delta: float) -> void:
+func tick(delta: float) -> void:
+	if _input.visible:
+		_caret_left -= delta
+		if _caret_left <= 0.0:
+			_caret_left = CARET_SEC
+			_caret_on = not _caret_on
+			_show_draft()
 	if _want_bottom > 0:
 		_want_bottom -= 1
 		_scroll.scroll_vertical = int(_scroll.get_v_scroll_bar().max_value)
+
+
+## Typing into a player thread. Every key but Tab, Esc and the F keys is the text's, so that letters
+## never act as the game's shortcuts. Backspace on an empty line is not used: it goes back.
+func type_key(event: InputEventKey) -> bool:
+	if not _typing_open() or not event.pressed:
+		return false
+	var code: Key = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+	if code == KEY_TAB or code == KEY_ESCAPE or (code >= KEY_F1 and code <= KEY_F35):
+		return false
+	var draft: String = _drafts.get(_thread_id, "")
+	if code == KEY_BACKSPACE:
+		if draft.is_empty():
+			return event.echo       # a held Backspace stops at the empty line
+		_set_draft(draft.left(-1))
+	elif code == KEY_ENTER or code == KEY_KP_ENTER:
+		if not event.echo:
+			_send_draft()
+	elif event.unicode >= 32 and not (event.unicode >= 127 and event.unicode < 160):
+		if draft.length() < MessageThreads.TEXT_MAX:
+			_set_draft(draft + String.chr(event.unicode))
+	return true
+
+
+## What is typed and not yet sent in the thread on the screen.
+func draft_text() -> String:
+	return _drafts.get(_thread_id, "")
+
+
+## The text line as it shows (with the caret or the placeholder), or "" when there is none.
+func input_shown() -> String:
+	return _input_text.get_parsed_text() if _input.visible else ""
+
+
+## The middle of "Poslat", in screen pixels (for the tests).
+func send_button_center() -> Vector2:
+	return PhoneUi.center_of(_send_btn) if _input.visible else Vector2(-1.0, -1.0)
 
 
 ## Opens one thread.
@@ -112,6 +168,7 @@ func show_thread(thread_id: String) -> void:
 	_list_page.visible = false
 	_thread_page.visible = true
 	_thread_title.text = os.messages.title(thread_id)
+	_attach_btn.visible = not os.messages.can_type(thread_id)
 	os.messages.viewing = thread_id
 	os.messages.mark_read(thread_id)
 	_fill_thread()
@@ -296,7 +353,7 @@ func _fill_thread() -> void:
 
 func _add_bubble(message: Dictionary) -> void:
 	var mine: bool = bool(message["mine"])
-	var group: bool = os.messages.members(_thread_id).size() > 1
+	var group: bool = os.messages.members(_thread_id).size() > 1 or _thread_id == MessageThreads.SHARED_THREAD
 	var line: HBoxContainer = HBoxContainer.new()
 	line.add_theme_constant_override("separation", 0)
 	var spacer: Control = Control.new()
@@ -359,10 +416,97 @@ func _update_bottom() -> void:
 		replies_height += reply.get_combined_minimum_size().y + 8.0
 	var typing_height: float = 26.0
 	_choices.position = Vector2(14.0, size.y - replies_height - 6.0)
-	_typing.position = Vector2(18.0, _choices.position.y - typing_height)
+	var bottom_top: float = _choices.position.y
+	_input.visible = os.messages.can_type(_thread_id)
+	_choices.visible = not _input.visible
+	if _input.visible:
+		bottom_top = _layout_input()
+		typing_height = 6.0         # people are never shown as typing
+	_typing.position = Vector2(18.0, bottom_top - typing_height)
+	_typing.visible = not _input.visible
 	_scroll.size = Vector2(size.x, _typing.position.y - PhoneUi.HEADER_H)
 	_on_typing(_thread_id, os.messages.typing(_thread_id))
 	_want_bottom = 2
+
+
+func _build_input() -> void:
+	_input = Control.new()
+	_input.name = "Input"
+	_input.visible = false
+	_thread_page.add_child(_input)
+	_input_box = Panel.new()
+	_input_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_input_box.add_theme_stylebox_override("panel", PhoneUi.box(Color(1.0, 1.0, 1.0), 16.0, 0.0, 0.0, PhoneUi.COL_LINE))
+	_input.add_child(_input_box)
+	_input_text = RichTextLabel.new()
+	_input_text.scroll_active = false
+	_input_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_input_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_input_text.focus_mode = Control.FOCUS_NONE
+	_input_text.add_theme_font_size_override("normal_font_size", INPUT_FONT)
+	_input_text.add_theme_color_override("default_color", PhoneUi.COL_TEXT)
+	_input_text.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	_input_box.add_child(_input_text)
+	_send_btn = PhoneUi.button("Poslat", 17, PhoneUi.COL_TEXT_LIGHT, PhoneUi.COL_ACCENT, 16.0, _send_draft)
+	_send_btn.name = "Send"
+	_input.add_child(_send_btn)
+
+
+## Puts the text line at the bottom, as tall as the draft needs; returns its top on the page.
+func _layout_input() -> float:
+	var width: float = size.x - SEND_WIDTH - 36.0
+	var inner: float = width - INPUT_PAD.x * 2.0
+	var font: Font = _input_text.get_theme_default_font()
+	var measured: String = draft_text() + "|" if not draft_text().is_empty() else "|" + PLACEHOLDER
+	var text_height: float = font.get_multiline_string_size(measured, HORIZONTAL_ALIGNMENT_LEFT, inner, INPUT_FONT, -1,
+			TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y
+	var height: float = ceilf(text_height) + INPUT_PAD.y * 2.0 + 2.0
+	_input.position = Vector2(14.0, size.y - height - 8.0)
+	_input.size = Vector2(size.x - 28.0, height)
+	_input_box.size = Vector2(width, height)
+	_input_text.position = INPUT_PAD
+	_input_text.size = Vector2(inner, height - INPUT_PAD.y * 2.0)
+	_send_btn.size = Vector2(SEND_WIDTH, 42.0)
+	_send_btn.position = Vector2(_input.size.x - SEND_WIDTH, height - 42.0)
+	_show_draft()
+	return _input.position.y
+
+
+## The caret keeps its place while it blinks (only its colour changes), so the lines never jump.
+func _show_draft() -> void:
+	var draft: String = draft_text()
+	_input_text.clear()
+	_input_text.add_text(draft)
+	_input_text.push_color(Color(PhoneUi.COL_ACCENT, 1.0 if _caret_on else 0.0))
+	_input_text.add_text("|")
+	_input_text.pop()
+	if draft.is_empty():
+		_input_text.push_color(PhoneUi.COL_TEXT_DIM)
+		_input_text.add_text(PLACEHOLDER)
+		_input_text.pop()
+
+
+func _typing_open() -> bool:
+	return _thread_page.visible and not is_photo_picker_open() and os.messages.can_type(_thread_id)
+
+
+func _set_draft(words: String) -> void:
+	_drafts[_thread_id] = words
+	_caret_on = true
+	_caret_left = CARET_SEC
+	_update_bottom()
+
+
+func _send_draft() -> void:
+	if not _typing_open():
+		return
+	var thread_id: String = _thread_id
+	var words: String = draft_text()
+	# Emptied first: sending redraws the thread.
+	_drafts.erase(thread_id)
+	if os.messages.send_text(thread_id, words):
+		os.play(&"phone_tap")
+	_update_bottom()
 
 
 ## A small picture of a sent photo (kept), or none when the file is gone.

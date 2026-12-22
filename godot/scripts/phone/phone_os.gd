@@ -68,12 +68,12 @@ var _shown_minute: int = -1
 
 
 ## Builds the screen. `names`: the roles of the messages ({"a": …, "b": …, "c": …, "me": …}).
-func setup(names: Dictionary[String, String], world: World3D, lens_node: Node3D) -> void:
+func setup(names: Dictionary[String, String], world: World3D, lens_node: Node3D, content: Dictionary = {}) -> void:
 	camera_world = world
 	lens = lens_node
 	size = PhoneUi.SCREEN
 	clip_contents = true
-	var problems: PackedStringArray = messages.setup(MessageThreads.read_file(), names)
+	var problems: PackedStringArray = messages.setup(content if not content.is_empty() else MessageThreads.read_file(), names)
 	for problem: String in problems:
 		push_warning("phone messages: %s" % problem)
 	messages.message_added.connect(_on_message)
@@ -157,6 +157,11 @@ func key(keycode: Key) -> bool:
 		back()
 		return true
 	return _current != null and _current.key(keycode)
+
+
+## A keyboard event for the app on the screen; true when it was used as typing. Before `key()`.
+func type_key(event: InputEventKey) -> bool:
+	return _current != null and _current.type_key(event)
 
 
 ## The phone wakes up (in the hand) or goes to sleep (away). Asleep, the app on the screen is closed
@@ -284,7 +289,7 @@ func _on_message(thread_id: String, message: Dictionary) -> void:
 		return
 	play(&"phone_ding")
 	_banner_thread = thread_id
-	_banner_title.text = String(message["name"]) if messages.members(thread_id).size() <= 1 \
+	_banner_title.text = String(message["name"]) if messages.members(thread_id).size() <= 1 and thread_id != MessageThreads.SHARED_THREAD \
 			else "%s · %s" % [messages.title(thread_id), message["name"]]
 	_banner_text.text = String(message["text"])
 	_banner_left = BANNER_SEC

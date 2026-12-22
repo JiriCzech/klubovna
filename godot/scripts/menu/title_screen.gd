@@ -56,6 +56,8 @@ var _settings_layer: Control = null
 var _settings: SettingsPanel = null
 var _credits_layer: Control = null
 var _credits: CreditsPanel = null
+var _lobby_layer: Control = null
+var _lobby: NetLobby = null
 var _time: float = 0.0
 var _shots_dir: String = ""
 var _force_ruined: bool = false
@@ -73,6 +75,10 @@ func _ready() -> void:
 			# The exported game cannot be started on another scene; this is how its game tests run.
 			get_tree().change_scene_to_file.call_deferred(App.CLUBHOUSE_SCENE)
 			return
+		elif arg.begins_with("--net-test="):
+			# Two or more copies of the game play together from code (`NetAutotest`).
+			NetAutotest.begin.call_deferred(get_tree())
+			return
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	theme = UiKit.theme()
 	App.set_ui_base()
@@ -81,6 +87,7 @@ func _ready() -> void:
 	_build_menu()
 	_build_settings()
 	_build_credits()
+	_build_lobby()
 	get_window().size_changed.connect(_fit_view)
 	_fit_view.call_deferred()
 	_first_item.grab_focus.call_deferred()
@@ -119,7 +126,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key_event: InputEventKey = event as InputEventKey
 		if key_event.pressed and not key_event.echo and key_event.keycode == KEY_TAB:
-			if not _arriving and _menu != null and _menu.visible and not _settings_layer.visible and not _credits_layer.visible:
+			if not _arriving and _menu != null and _menu.visible and not _settings_layer.visible and not _credits_layer.visible and not _lobby_layer.visible:
 				toggle_dev_menu()
 				get_viewport().set_input_as_handled()
 
@@ -134,6 +141,9 @@ func toggle_dev_menu() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed(&"ui_cancel") and _settings_layer.visible:
 		_show_settings(false)
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed(&"ui_cancel") and _lobby_layer.visible:
+		_lobby.back()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed(&"ui_cancel") and _credits_layer.visible:
 		_show_credits(false)
@@ -251,6 +261,7 @@ func _build_menu() -> void:
 
 	_first_item = UiKit.menu_item("Nový večer", _play)
 	_menu.add_child(_first_item)
+	_menu.add_child(UiKit.menu_item("Hra po síti", func() -> void: _show_lobby(true)))
 	# Secret test shortcuts: hidden by default, toggled silently with Tab.
 	_dev_items.clear()
 	_dev_shown = false
@@ -318,6 +329,49 @@ func _build_credits() -> void:
 	_credits = CreditsPanel.new()
 	_credits.closed.connect(func() -> void: _show_credits(false))
 	center.add_child(_credits)
+
+
+## "Hra po síti": the players meet here, then everybody goes into the same evening.
+func _build_lobby() -> void:
+	_lobby_layer = Control.new()
+	_lobby_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_lobby_layer.visible = false
+	add_child(_lobby_layer)
+	_lobby_layer.add_child(UiKit.blur_backdrop(0.5))
+	var center: CenterContainer = CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_lobby_layer.add_child(center)
+	_lobby = NetLobby.new()
+	_lobby.closed.connect(func() -> void: _show_lobby(false))
+	center.add_child(_lobby)
+	Net.game_starting.connect(_on_net_game_starting)
+	if not NetLobby.last_words.is_empty():
+		_show_lobby.call_deferred(true)
+
+
+func _show_lobby(open: bool) -> void:
+	_lobby_layer.visible = open
+	_menu.visible = not open
+	if open:
+		_lobby.focus_first()
+	else:
+		_first_item.grab_focus()
+
+
+## The one who created the game started it: the arrival plays on every computer, or the end of the evening loads.
+func _on_net_game_starting(mode: int) -> void:
+	_lobby_layer.visible = false
+	_menu.visible = true
+	EveningStart.ruined = false
+	_force_ruined = false
+	if night != null:
+		night.clear_ruined()
+		night.set_waiting()
+	if mode == EveningStart.Mode.ARRIVED and arrival != null:
+		_start_arrival()
+		return
+	EveningStart.mode = mode as EveningStart.Mode
+	App.go_to(App.CLUBHOUSE_SCENE)
 
 
 func _show_credits(open: bool) -> void:

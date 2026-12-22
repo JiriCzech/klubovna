@@ -158,6 +158,8 @@ func _show_picker() -> void:
 		child.queue_free()
 	_picker_buttons.clear()
 	for thread_id: String in os.messages.thread_ids():
+		if os.messages.can_type(thread_id):
+			continue        # photos do not go to other players
 		var row: Button = PhoneUi.button(os.messages.title(thread_id), 20, PhoneUi.COL_TEXT, Color(1.0, 1.0, 1.0), 14.0, _send_to.bind(thread_id))
 		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row.custom_minimum_size = Vector2(size.x - 32.0, 62.0)

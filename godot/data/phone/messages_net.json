@@ -1,0 +1,256 @@
+{
+  "slots": [
+    {
+      "solo_thread": "mama"
+    },
+    {
+      "name": "Brácha",
+      "night": "Na návsi stojí policajti a nikoho nepouští. Co se to děje?",
+      "thread": {
+        "id": "bracha",
+        "title": "Brácha",
+        "members": [
+          "bracha"
+        ],
+        "unread": 0,
+        "history": [
+          {
+            "from": "bracha",
+            "text": "Moje čelovka je zase u tebe, co?"
+          }
+        ],
+        "photo_replies": {
+          "any": [
+            "Dobrá fotka. Čelovku na ní nevidím.",
+            "Co to fotíš?"
+          ]
+        },
+        "start": "start",
+        "nodes": {
+          "start": {
+            "choices": [
+              {
+                "text": "Jo, mám ji v batohu.",
+                "next": "found"
+              },
+              {
+                "text": "Já ji nemám, hledej u sebe.",
+                "next": "missing"
+              }
+            ]
+          },
+          "found": {
+            "incoming": [
+              {
+                "from": "bracha",
+                "text": "Tak ji dneska vrať. A dobij ji."
+              }
+            ]
+          },
+          "missing": {
+            "incoming": [
+              {
+                "from": "bracha",
+                "text": "Jasně, určitě odešla sama."
+              }
+            ]
+          },
+          "night_alert": {
+            "choices": [
+              {
+                "text": "Nevím, my jsme v klubovně.",
+                "next": "night_reply_what"
+              },
+              {
+                "text": "Běž hned domů a zamkni se!",
+                "next": "night_reply_safe"
+              }
+            ]
+          },
+          "night_reply_what": {
+            "incoming": [
+              {
+                "from": "bracha",
+                "text": "Tak tam zůstaňte. Jdu domů a zamknu."
+              }
+            ]
+          },
+          "night_reply_safe": {
+            "incoming": [
+              {
+                "from": "bracha",
+                "text": "Dobře, už jdu. Dejte na sebe bacha."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Babička",
+      "night": "U plotu mi stojí nějaký pán. Jen kouká a nic neříká.",
+      "thread": {
+        "id": "babicka",
+        "title": "Babička",
+        "members": [
+          "babicka"
+        ],
+        "unread": 0,
+        "history": [
+          {
+            "from": "babicka",
+            "text": "Buchty jsou v troubě, tak ať nejdeš pozdě."
+          }
+        ],
+        "photo_replies": {
+          "any": [
+            "Pěkný. Hlavně ať vám není zima.",
+            "Bez brýlí to skoro nevidím."
+          ]
+        },
+        "start": "start",
+        "nodes": {
+          "start": {
+            "choices": [
+              {
+                "text": "Neboj, přijdu včas.",
+                "next": "on_time"
+              },
+              {
+                "text": "Schovej mi jich pár, babi.",
+                "next": "save"
+              }
+            ]
+          },
+          "on_time": {
+            "incoming": [
+              {
+                "from": "babicka",
+                "text": "To jsem ráda. Ty s mákem ti schovám."
+              }
+            ]
+          },
+          "save": {
+            "incoming": [
+              {
+                "from": "babicka",
+                "text": "Schovám, ale teplý jsou nejlepší."
+              }
+            ]
+          },
+          "night_alert": {
+            "choices": [
+              {
+                "text": "Nechoď ven a zamkni!",
+                "next": "night_reply_what"
+              },
+              {
+                "text": "Zhasni a nekoukej na něj.",
+                "next": "night_reply_safe"
+              }
+            ]
+          },
+          "night_reply_what": {
+            "incoming": [
+              {
+                "from": "babicka",
+                "text": "Zamkla jsem. On tam ale pořád stojí."
+              }
+            ]
+          },
+          "night_reply_safe": {
+            "incoming": [
+              {
+                "from": "babicka",
+                "text": "Dobře, zhasínám. Buďte opatrní, děti."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Soused Karel",
+      "night": "Slyšíte to taky? Od lesa něco jde.",
+      "thread": {
+        "id": "soused",
+        "title": "Soused Karel",
+        "members": [
+          "soused"
+        ],
+        "unread": 0,
+        "history": [
+          {
+            "from": "soused",
+            "text": "Až půjdete domů, zavřete vrátka."
+          }
+        ],
+        "photo_replies": {
+          "any": [
+            "Pěkný obrázek.",
+            "Hm, a vrátka na tom nejsou."
+          ]
+        },
+        "start": "start",
+        "nodes": {
+          "start": {
+            "choices": [
+              {
+                "text": "Jasně, zavřeme je.",
+                "next": "close"
+              },
+              {
+                "text": "Která vrátka? U zahrady?",
+                "next": "which"
+              }
+            ]
+          },
+          "close": {
+            "incoming": [
+              {
+                "from": "soused",
+                "text": "Díky. Ať mi zase neuteče pes."
+              }
+            ]
+          },
+          "which": {
+            "incoming": [
+              {
+                "from": "soused",
+                "text": "Jo, ta od zahrady, co vržou."
+              }
+            ]
+          },
+          "night_alert": {
+            "choices": [
+              {
+                "text": "Nic neslyšíme. Co to je?",
+                "next": "night_reply_what"
+              },
+              {
+                "text": "Zamkněte se a nechoďte ven!",
+                "next": "night_reply_safe"
+              }
+            ]
+          },
+          "night_reply_what": {
+            "incoming": [
+              {
+                "from": "soused",
+                "text": "Nevím. Ale psi štěkají po celý vsi."
+              }
+            ]
+          },
+          "night_reply_safe": {
+            "incoming": [
+              {
+                "from": "soused",
+                "text": "Máte pravdu. Jdu zavřít i okenice."
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

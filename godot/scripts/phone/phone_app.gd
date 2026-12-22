@@ -32,6 +32,11 @@ func key(_keycode: Key) -> bool:
 	return false
 
 
+## A keyboard event while the app is on the screen; true when the app used it as typing.
+func type_key(_event: InputEventKey) -> bool:
+	return false
+
+
 ## Every frame while the phone is on (also when the app is not on the screen).
 func tick(_delta: float) -> void:
 	pass

@@ -10,6 +10,11 @@ extends RefCounted
 ## Physics stays outside: whoever simulates a thing tells the state what happened to it
 ## (`report_broken`).
 
+# --- a network game (`multiplayer_contract.md`) ---
+## On the host: a change the others repeat. On a mirror: a wish for the host. Every `request_*` goes this way by
+## itself, so whatever new thing asks through a `request_*` method works for all players without another line.
+signal net_out(what: StringName, args: Array, except: int)
+
 signal stove_changed
 ## What happened in the stove (`StoveFire.event`): &"lit", &"caught", &"piece_added", &"piece_caught", &"embers", ...
 signal stove_event(id: StringName)
@@ -59,8 +64,11 @@ func register_seat(seat_id: String) -> void:
 
 ## Advances time: the fire eats its wood, sinks to coals and goes cold.
 func tick(delta: float) -> void:
+	turntable.mirror = networked and not _turntable_is_mine()
 	turntable.tick(delta)
 	stove.tick(delta)
+	if networked:
+		_send_what_runs(delta)
 
 
 ## 0 = no flames, 1 = full fire.
@@ -112,8 +120,11 @@ func can_pick_up(participant: int, prop_id: String) -> bool:
 
 
 func request_pick_up(participant: int, prop_id: String) -> bool:
+	if _asks_host(&"request_pick_up", [participant, prop_id]):
+		return can_pick_up(participant, prop_id)
 	if not can_pick_up(participant, prop_id):
 		return false
+	_tell(&"request_pick_up", [participant, prop_id])
 	_props[prop_id]["holder"] = participant
 	prop_picked.emit(prop_id, participant)
 	return true
@@ -121,9 +132,12 @@ func request_pick_up(participant: int, prop_id: String) -> bool:
 
 ## Let go of the carried prop: thrown or put down.
 func request_release(participant: int, how: StringName) -> bool:
+	if _asks_host(&"request_release", [participant, how]):
+		return true
 	var prop_id: String = held_prop(participant)
 	if prop_id.is_empty() or how == RELEASE_BURN:
 		return false
+	_tell(&"request_release", [participant, how])
 	_props[prop_id]["holder"] = 0
 	prop_released.emit(prop_id, participant, how)
 	return true
@@ -137,8 +151,11 @@ func can_add_log(participant: int) -> bool:
 ## Lay the carried piece of wood into the stove. The piece is gone for good. On a fire or on glowing coals it
 ## catches by itself; in a cold stove it waits for a new fire.
 func request_add_log(participant: int) -> bool:
+	if _asks_host(&"request_add_log", [participant]):
+		return can_add_log(participant)
 	if not can_add_log(participant):
 		return false
+	_tell(&"request_add_log", [participant])
 	var prop_id: String = held_prop(participant)
 	_props[prop_id]["holder"] = 0
 	_props[prop_id]["gone"] = true
@@ -153,12 +170,17 @@ func can_light_stove() -> bool:
 
 ## The paper of the laid fire burns (lit at once: a friend, a test; the player's match goes through
 ## `request_hold_match`).
-func request_light_stove(_participant: int) -> bool:
+func request_light_stove(participant: int) -> bool:
+	if _asks_host(&"request_light_stove", [participant]):
+		return true
+	_tell(&"request_light_stove", [participant])
 	return stove.light()
 
 
 ## A burning match is held at the paper of the laid fire for `delta` seconds. True at the moment the fire is lit.
-func request_hold_match(_participant: int, delta: float) -> bool:
+func request_hold_match(participant: int, delta: float) -> bool:
+	if _asks_host(&"request_hold_match", [participant, delta]):
+		return false
 	return stove.hold_match(delta)
 
 
@@ -167,23 +189,35 @@ func can_prepare_stove() -> bool:
 
 
 ## Lay a new fire in the cold stove (paper and kindling); it is lit with a match again.
-func request_prepare_stove(_participant: int) -> bool:
+func request_prepare_stove(participant: int) -> bool:
+	if _asks_host(&"request_prepare_stove", [participant]):
+		return true
+	_tell(&"request_prepare_stove", [participant])
 	return stove.prepare()
 
 
 ## Open or shut the stove's door.
-func request_stove_door(_participant: int, open: bool) -> bool:
+func request_stove_door(participant: int, open: bool) -> bool:
+	if _asks_host(&"request_stove_door", [participant, open]):
+		return true
+	_tell(&"request_stove_door", [participant, open])
 	stove.set_door(open)
 	return true
 
 
-func request_toggle_curtains(_participant: int) -> bool:
+func request_toggle_curtains(participant: int) -> bool:
+	if _asks_host(&"request_toggle_curtains", [participant]):
+		return true
+	_tell(&"request_toggle_curtains", [participant])
 	curtains_closed = not curtains_closed
 	curtains_changed.emit()
 	return true
 
 
-func request_toggle_front_curtains(_participant: int) -> bool:
+func request_toggle_front_curtains(participant: int) -> bool:
+	if _asks_host(&"request_toggle_front_curtains", [participant]):
+		return true
+	_tell(&"request_toggle_front_curtains", [participant])
 	front_curtains_closed = not front_curtains_closed
 	front_curtains_changed.emit()
 	return true
@@ -194,17 +228,23 @@ func can_sit(participant: int, seat_id: String) -> bool:
 
 
 func request_sit(participant: int, seat_id: String) -> bool:
+	if _asks_host(&"request_sit", [participant, seat_id]):
+		return can_sit(participant, seat_id)
 	if not can_sit(participant, seat_id):
 		return false
+	_tell(&"request_sit", [participant, seat_id])
 	_seats[seat_id] = participant
 	seat_taken.emit(seat_id, participant)
 	return true
 
 
 func request_stand(participant: int) -> bool:
+	if _asks_host(&"request_stand", [participant]):
+		return true
 	var seat_id: String = seat_of(participant)
 	if seat_id.is_empty():
 		return false
+	_tell(&"request_stand", [participant])
 	_seats[seat_id] = 0
 	seat_left.emit(seat_id, participant)
 	return true
@@ -218,16 +258,22 @@ func can_open_table_game(participant: int, prop_id: String) -> bool:
 
 
 func request_open_table_game(participant: int, prop_id: String) -> bool:
+	if _asks_host(&"request_open_table_game", [participant, prop_id]):
+		return can_open_table_game(participant, prop_id)
 	if not can_open_table_game(participant, prop_id):
 		return false
+	_tell(&"request_open_table_game", [participant, prop_id])
 	table_game_prop = prop_id
 	table_game_opened.emit(prop_id, participant)
 	return true
 
 
 func request_pack_table_game(participant: int) -> bool:
+	if _asks_host(&"request_pack_table_game", [participant]):
+		return true
 	if table_game_prop.is_empty() or seat_of(participant).is_empty():
 		return false
+	_tell(&"request_pack_table_game", [participant])
 	var prop_id: String = table_game_prop
 	table_game_prop = ""
 	table_game_packed.emit(prop_id, participant)
@@ -245,8 +291,11 @@ func seated() -> Dictionary[String, int]:
 
 ## Physics event from whoever simulates the prop: it broke. A carried prop does not break.
 func report_broken(prop_id: String) -> bool:
+	if mirror and not _repeating:
+		return false
 	if not prop_exists(prop_id) or int(_props[prop_id]["holder"]) != 0:
 		return false
+	_tell(&"report_broken", [prop_id])
 	_props[prop_id]["gone"] = true
 	prop_broke.emit(prop_id)
 	return true
@@ -295,6 +344,7 @@ func _init(dark_start: bool = false) -> void:
 	# for ever (Godot: "resources still in use at exit").
 	stove.changed.connect(_on_stove_changed)
 	stove.event.connect(_on_stove_event)
+	turntable.sounded.connect(_on_turntable_sounded)
 	if dark_start:
 		for switch_id: String in switches:
 			switches[switch_id] = false
@@ -305,6 +355,9 @@ func _on_stove_changed() -> void:
 
 
 func _on_stove_event(id: StringName) -> void:
+	if mirror:
+		return          # the host says what happened (`net_in`); here the fire only runs on between its words
+	_tell(&"stove_event", [id])
 	stove_event.emit(id)
 
 
@@ -325,9 +378,12 @@ func light_on(light_id: String) -> bool:
 	return false
 
 
-func request_toggle_switch(_participant: int, switch_id: String) -> bool:
+func request_toggle_switch(participant: int, switch_id: String) -> bool:
+	if _asks_host(&"request_toggle_switch", [participant, switch_id]):
+		return true
 	if not switches.has(switch_id):
 		return false
+	_tell(&"request_toggle_switch", [participant, switch_id])
 	switches[switch_id] = not switches[switch_id]
 	switch_changed.emit(switch_id, switches[switch_id])
 	return true
@@ -336,6 +392,8 @@ func request_toggle_switch(_participant: int, switch_id: String) -> bool:
 ## Both rockers of the wall switch by the door (the pendant lamp and the fairy lights, which also feed the neon) to
 ## `on`. Returns whether anything changed; pressing it again to the same state does nothing.
 func request_wall_switch(participant: int, on: bool) -> bool:
+	if _asks_host(&"request_wall_switch", [participant, on]):
+		return true
 	var changed: bool = false
 	for switch_id: String in WALL_SWITCHES:
 		if switches[switch_id] != on:
@@ -343,9 +401,12 @@ func request_wall_switch(participant: int, on: bool) -> bool:
 	return changed
 
 
-func request_toggle_plug(_participant: int, socket_id: String) -> bool:
+func request_toggle_plug(participant: int, socket_id: String) -> bool:
+	if _asks_host(&"request_toggle_plug", [participant, socket_id]):
+		return true
 	if not plugs.has(socket_id):
 		return false
+	_tell(&"request_toggle_plug", [participant, socket_id])
 	plugs[socket_id] = not plugs[socket_id]
 	if socket_id == "gramophone":
 		turntable.set_powered(plugs[socket_id] and power)
@@ -360,17 +421,21 @@ func socket_live(socket_id: String) -> bool:
 
 ## The mains go off or come back. Not a participant's act: the world does it (the fuse box by the gate).
 func set_power(on: bool) -> bool:
-	if on == power:
+	if on == power or (mirror and not _repeating):
 		return false
+	_tell(&"set_power", [on])
 	power = on
 	turntable.set_powered(plugs["gramophone"] and power)
 	power_changed.emit(power)
 	return true
 
 
-func request_toggle_drawer(_participant: int, index: int) -> bool:
+func request_toggle_drawer(participant: int, index: int) -> bool:
+	if _asks_host(&"request_toggle_drawer", [participant, index]):
+		return true
 	if index < 0 or index >= DRAWERS:
 		return false
+	_tell(&"request_toggle_drawer", [participant, index])
 	drawers[index] = not drawers[index]
 	drawer_changed.emit(index, drawers[index])
 	return true
@@ -382,9 +447,121 @@ func can_take_dusty_record() -> bool:
 
 
 func request_take_dusty_record(participant: int) -> bool:
+	if _asks_host(&"request_take_dusty_record", [participant]):
+		return can_take_dusty_record()
 	if not can_take_dusty_record():
 		return false
+	_tell(&"request_take_dusty_record", [participant])
 	dusty_record_found = true
 	turntable.add_record(VinylRecords.DUSTY)
 	dusty_record_taken.emit(participant)
 	return true
+
+
+# --------------------------------------------------------------------------------------------
+# A network game: one state on every computer
+# --------------------------------------------------------------------------------------------
+# The host runs a request and tells the others, who run the same request on their own copy; its signals then show it
+# there as they do in a solo game. What runs by itself (the fire, the record) is put right by a snapshot now and then.
+
+const STOVE_SEND_SEC: float = 1.0
+const STOVE_SEND_BUSY_SEC: float = 0.1          # while a match is held at the paper
+const TURNTABLE_SEND_SEC: float = 1.0
+const TURNTABLE_SEND_BUSY_SEC: float = 0.1      # while somebody stands at it
+
+## True on a joined player's computer: requests are wishes for the host.
+var mirror: bool = false
+## Other players' computers follow this state (or this one follows the host's).
+var networked: bool = false
+## This computer's participant.
+var me: int = 1
+## Who stands at the gramophone (0 = nobody). Their computer runs the turntable meanwhile, so the arm and the
+## records answer their hand at once; otherwise the host runs it.
+var turntable_user: int = 0
+
+var _repeating: bool = false                    # a mirror is running what the host has told it
+var _repeated: StringName = &""                 # ... this request, until it starts
+var _stove_left: float = 0.0
+var _turntable_left: float = 0.0
+
+
+## On a mirror: the wish goes to the host and true comes back (the request ends here). A request made by the scene
+## while the host's word is being repeated is dropped: the host has sent its own.
+func _asks_host(what: StringName, args: Array) -> bool:
+	if not mirror:
+		return false
+	if _repeating:
+		if _repeated == what:
+			_repeated = &""
+			return false
+		return true
+	net_out.emit(what, args, 0)
+	return true
+
+
+func _tell(what: StringName, args: Array) -> void:
+	if networked and not mirror:
+		net_out.emit(what, args, 0)
+		if String(what).contains("stove") or what == &"request_add_log":
+			_stove_left = minf(_stove_left, 0.05)
+
+
+## What came from the other side; `from` = the participant who sent it.
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if what == &"turntable" or what == &"turntable_sound":
+		if mirror or from == turntable_user:
+			if not _turntable_is_mine():
+				turntable.restore(args[0])
+				if what == &"turntable_sound":
+					turntable.sounded.emit(args[1])
+			if not mirror:
+				net_out.emit(what, args, from)
+		return
+	if not mirror:
+		if String(what).begins_with("request_") and has_method(what) and not args.is_empty():
+			args[0] = from          # everybody asks for themselves only
+			callv(what, args)
+		return
+	match what:
+		&"stove":
+			stove.restore(args[0])
+		&"stove_event":
+			stove_event.emit(args[0])
+		_:
+			_repeating = true
+			_repeated = what
+			callv(what, args)
+			_repeating = false
+			_repeated = &""
+
+
+## A player left the game: the hands and the chair are free again.
+func forget(participant: int) -> void:
+	if turntable_user == participant:
+		turntable_user = 0
+	if mirror:
+		return
+	request_release(participant, RELEASE_PUT)
+	request_stand(participant)
+
+
+func _turntable_is_mine() -> bool:
+	return turntable_user == me or (turntable_user == 0 and not mirror)
+
+
+func _on_turntable_sounded(kind: StringName) -> void:
+	if networked and _turntable_is_mine():
+		net_out.emit(&"turntable_sound", [turntable.snapshot(), kind], 0)
+
+
+func _send_what_runs(delta: float) -> void:
+	if not mirror:
+		_stove_left -= delta
+		if _stove_left <= 0.0:
+			_stove_left = STOVE_SEND_BUSY_SEC if stove.paper_catch > 0.0 and not stove.is_lit() else STOVE_SEND_SEC
+			net_out.emit(&"stove", [stove.snapshot()], 0)
+	if _turntable_is_mine():
+		_turntable_left -= delta
+		if _turntable_left <= 0.0:
+			_turntable_left = TURNTABLE_SEND_BUSY_SEC if turntable_user == me else TURNTABLE_SEND_SEC
+			net_out.emit(&"turntable", [turntable.snapshot()], 0)

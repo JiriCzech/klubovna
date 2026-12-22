@@ -148,6 +148,7 @@ var _door_was: float = 0.0                              # the door's swing a fra
 var _hinge_speed: float = 0.0                           # how fast the door moves, eased (swings per second)
 var _hinge: AudioStreamPlayer3D = null
 var _flare: float = 0.0                                 # the head's flash right after the strike, fading
+var _match_held: bool = false                           # the burning match is (or was just now) held at the paper
 var _lit_here: bool = false                             # the fire was lit or fed in this visit: shut the door and go
 var _piece: MeshInstance3D = null                       # the piece of wood in the hand (feeding)
 var _piece_box: AABB = AABB()
@@ -176,6 +177,7 @@ func setup(room: ClubhouseRoom, state: ClubhouseState) -> void:
 	_room = room
 	_devices = room.devices
 	_state = state
+	_state.stove_event.connect(_on_stove_event)
 	_view = room.stove
 	_frame = _view.firebox()
 	_opening = room.data["stove"].get("opening", _opening)
@@ -632,10 +634,23 @@ func _burn(delta: float) -> void:
 		var eye_ray: Vector3 = (local - EYE) * ((EYE.z - PAPER_FRONT) / (EYE.z - local.z))
 		_view.paper_spot = Vector3(clampf(EYE.x + eye_ray.x, -PAPER_HALF_REACH, PAPER_HALF_REACH),
 				clampf(EYE.y + eye_ray.y, PAPER_LOW, PAPER_HIGH), PAPER_FRONT)
+		_match_held = true
 		if _state.request_hold_match(_who, delta):
-			_lit_here = true
-			_done_left = DONE_SEC
-			_play(&"paper_catch")
+			_paper_lit()
+
+
+## The paper caught from the match in this hand.
+func _paper_lit() -> void:
+	_lit_here = true
+	_done_left = DONE_SEC
+	_play(&"paper_catch")
+
+
+## A joined player's match: the host lights the paper and says so.
+func _on_stove_event(id: StringName) -> void:
+	if id == &"lit" and _state.mirror and _focused and _match_held:
+		_match_held = false
+		_paper_lit()
 
 
 ## The share of the match the flame has eaten, from the head: 0 = fresh.

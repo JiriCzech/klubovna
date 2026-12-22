@@ -63,6 +63,9 @@ var platter_angle: float = 0.0
 ## The arm swings back to its rest on its own.
 var returning: bool = false
 
+## This copy follows another player's turntable (a network game): it runs on by itself, but what sounds comes from there.
+var mirror: bool = false
+
 var _lengths: Dictionary[int, PackedFloat64Array] = {}      # record id -> [side A, side B] seconds
 var _locked_turns: float = 0.0
 var _was_down: bool = false
@@ -83,6 +86,38 @@ func configure(grooves: Dictionary, record: Dictionary, rest: float) -> void:
 	rest_radius = rest
 	if was_at_rest:
 		arm_radius = rest_radius
+
+
+func _sound(kind: StringName) -> void:
+	if not mirror:
+		sounded.emit(kind)
+
+
+## Everything the players' hands and the time have done to it (not the power: that follows the plug and the mains).
+func snapshot() -> Dictionary:
+	return {"tray": tray.duplicate(), "in_hand": in_hand, "on_platter": on_platter, "side": side, "platter_side": _platter_side,
+			"lid_open": lid_open, "motor_on": motor_on, "speed_45": speed_45, "cue_down": cue_down, "needle_height": needle_height,
+			"arm_radius": arm_radius, "platter_speed": platter_speed, "platter_angle": platter_angle, "returning": returning,
+			"locked_turns": _locked_turns, "was_down": _was_down}
+
+
+func restore(saved: Dictionary) -> void:
+	tray.assign(saved["tray"])
+	in_hand = saved["in_hand"]
+	on_platter = saved["on_platter"]
+	side = saved["side"]
+	_platter_side = saved["platter_side"]
+	lid_open = saved["lid_open"]
+	motor_on = saved["motor_on"]
+	speed_45 = saved["speed_45"]
+	cue_down = saved["cue_down"]
+	needle_height = saved["needle_height"]
+	arm_radius = saved["arm_radius"]
+	platter_speed = saved["platter_speed"]
+	platter_angle = saved["platter_angle"]
+	returning = saved["returning"]
+	_locked_turns = saved["locked_turns"]
+	_was_down = saved["was_down"]
 
 
 func set_lengths(record_id: int, side_a_sec: float, side_b_sec: float) -> void:
@@ -165,7 +200,7 @@ func take_out(record_id: int) -> bool:
 	in_hand = record_id
 	_platter_side = side
 	side = 0
-	sounded.emit(&"record_out")
+	_sound(&"record_out")
 	return true
 
 
@@ -177,7 +212,7 @@ func put_back() -> bool:
 	in_hand = -1
 	if on_platter >= 0:
 		side = _platter_side
-	sounded.emit(&"record_in")
+	_sound(&"record_in")
 	return true
 
 
@@ -200,7 +235,7 @@ func place_on_platter() -> bool:
 		return false
 	on_platter = in_hand
 	in_hand = -1
-	sounded.emit(&"record_placed")
+	_sound(&"record_placed")
 	return true
 
 
@@ -214,7 +249,7 @@ func lift_from_platter() -> bool:
 		return false
 	in_hand = on_platter
 	on_platter = -1
-	sounded.emit(&"record_lifted")
+	_sound(&"record_lifted")
 	return true
 
 
@@ -227,26 +262,26 @@ func flip() -> bool:
 	if not can_flip():
 		return false
 	side = 1 - side
-	sounded.emit(&"flipped")
+	_sound(&"flipped")
 	return true
 
 
 func toggle_lid() -> bool:
 	lid_open = not lid_open
-	sounded.emit(&"lid_open" if lid_open else &"lid_close")
+	_sound(&"lid_open" if lid_open else &"lid_close")
 	return true
 
 
 ## The start button. Without power it clicks and nothing turns.
 func toggle_motor() -> bool:
 	motor_on = not motor_on
-	sounded.emit(&"motor_on" if motor_on else &"motor_off")
+	_sound(&"motor_on" if motor_on else &"motor_off")
 	return true
 
 
 func toggle_speed() -> bool:
 	speed_45 = not speed_45
-	sounded.emit(&"speed")
+	_sound(&"speed")
 	return true
 
 
@@ -268,7 +303,7 @@ func move_arm(radius: float) -> bool:
 		return false
 	if cue_down or needle_height < 1.0:
 		if needle_on_record() and platter_speed >= PLAYING_SPEED:
-			sounded.emit(&"scratch")
+			_sound(&"scratch")
 		cue_down = false
 		needle_height = 1.0
 		_set_down(false)
@@ -293,7 +328,7 @@ func tick(delta: float) -> void:
 		if at_rest():
 			returning = false
 			motor_on = false
-			sounded.emit(&"arm_rest")
+			_sound(&"arm_rest")
 		return
 	if needle_on_record() and platter_speed > 0.0:
 		_follow_groove(delta * platter_speed)
@@ -322,11 +357,11 @@ func _set_down(down: bool) -> void:
 		return
 	_was_down = down
 	if at_rest():
-		sounded.emit(&"arm_rest" if down else &"needle_up")
+		_sound(&"arm_rest" if down else &"needle_up")
 	elif down:
-		sounded.emit(&"needle_down")
+		_sound(&"needle_down")
 	else:
-		sounded.emit(&"needle_up")
+		_sound(&"needle_up")
 
 
 ## Moves the needle along the groove for `turns_time` seconds of nominal-speed turning (time times speed).
@@ -367,7 +402,7 @@ func _follow_groove(turns_time: float) -> void:
 				var before: float = _locked_turns
 				_locked_turns += left / REVOLUTION_SEC
 				if floorf(_locked_turns) > floorf(before):
-					sounded.emit(&"runout_click")
+					_sound(&"runout_click")
 				if _locked_turns >= float(RETURN_TURNS):
 					_auto_return()
 				return
@@ -382,4 +417,4 @@ func _auto_return() -> void:
 	_set_down(false)
 	returning = true
 	_locked_turns = 0.0
-	sounded.emit(&"arm_return")
+	_sound(&"arm_return")

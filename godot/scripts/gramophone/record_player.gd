@@ -837,7 +837,10 @@ func _update_record(delta: float) -> void:
 	elif _drag != "sleeve":
 		_moving = -1
 		if state.in_hand >= 0:
-			if not _focused:
+			if state.mirror:
+				_side_angle = PI * state.side
+				_move_hand(_over_sleeve(state.in_hand), delta, true)       # another player holds it
+			elif not _focused:
 				_put_back()             # stepped back from the gramophone with a record in the hand
 			else:
 				if _drag.is_empty():
