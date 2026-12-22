@@ -132,10 +132,10 @@ func _test_bad_content() -> void:
 
 func _test_times() -> void:
 	var plan: EveningPlan = _plan()
-	var seen: Array[Dictionary] = _run(plan, 120.0)
+	var seen: Array[Dictionary] = _run(plan, 90.0)
 	var knocks: Array[float] = _knock_times(seen)
 	_check(knocks.size() == 3, "three knocks without the tasks done (%d)" % knocks.size())
-	var wanted: Array[float] = [40.0, 65.0, 90.0]
+	var wanted: Array[float] = [22.0, 36.0, 50.0]
 	for index: int in range(mini(knocks.size(), 3)):
 		_check(absf(knocks[index] - wanted[index]) <= TICK + 0.001, "knock %d at %.0f s (%.2f)" % [index, wanted[index], knocks[index]])
 	var message_at: Array[float] = []
@@ -143,37 +143,37 @@ func _test_times() -> void:
 		if event["kind"] == "message":
 			message_at.append(float(event["t"]))
 	_check(message_at.size() == 3, "three messages (%d)" % message_at.size())
-	var message_wanted: Array[float] = [4.0, 12.0, 20.0]
+	var message_wanted: Array[float] = [3.0, 8.0, 13.0]
 	for index: int in range(mini(message_at.size(), 3)):
 		_check(absf(message_at[index] - message_wanted[index]) <= TICK + 0.001, "message %d at %.0f s (%.2f)" % [index, message_wanted[index], message_at[index]])
 	_check(plan.knocks() == 3 and plan.messages_sent() == 3, "the plan counts its knocks and messages")
 	var quiet: EveningPlan = _plan()
-	_check(_knock_times(_run(quiet, 39.9)).is_empty(), "nobody knocks before 40 s")
+	_check(_knock_times(_run(quiet, 21.9)).is_empty(), "nobody knocks before 22 s")
 
 
 func _test_sooner_when_ready() -> void:
-	# Ready at 10 s: the first friend within 5 s, the others 12 s apart.
-	var early: Array[float] = _knock_times(_run(_plan(), 60.0, 10.0))
+	# Ready at 10 s: the first friend within 3 s, the others 7 s apart.
+	var early: Array[float] = _knock_times(_run(_plan(), 45.0, 10.0))
 	_check(early.size() == 3, "all three come once the tasks are done early (%d)" % early.size())
-	var wanted: Array[float] = [15.0, 27.0, 39.0]
+	var wanted: Array[float] = [13.0, 20.0, 27.0]
 	for index: int in range(mini(early.size(), 3)):
 		_check(absf(early[index] - wanted[index]) <= TICK + 0.001, "ready at 10 s: knock %d at %.0f s (%.2f)" % [index, wanted[index], early[index]])
-	# Ready at 50 s, after the first knock: the next two at 55 and 67 s instead of 65 and 90.
-	var later: Array[float] = _knock_times(_run(_plan(), 100.0, 50.0))
-	var wanted_later: Array[float] = [40.0, 55.0, 67.0]
+	# Ready at 28 s, after the first knock: the next two at 31 and 38 s instead of 36 and 50.
+	var later: Array[float] = _knock_times(_run(_plan(), 60.0, 28.0))
+	var wanted_later: Array[float] = [22.0, 31.0, 38.0]
 	for index: int in range(mini(later.size(), 3)):
-		_check(absf(later[index] - wanted_later[index]) <= TICK + 0.001, "ready at 50 s: knock %d at %.0f s (%.2f)" % [index, wanted_later[index], later[index]])
-	# Ready at 88 s: the third friend knocks at 90 s as planned (never later than the plan).
-	var late: Array[float] = _knock_times(_run(_plan(), 100.0, 88.0))
-	_check(late.size() == 3 and absf(late[2] - 90.0) <= TICK + 0.001, "ready at 88 s: the last knock stays at 90 s (%s)" % [late])
+		_check(absf(later[index] - wanted_later[index]) <= TICK + 0.001, "ready at 28 s: knock %d at %.0f s (%.2f)" % [index, wanted_later[index], later[index]])
+	# Ready at 49 s: the third friend knocks at 50 s as planned (never later than the plan).
+	var late: Array[float] = _knock_times(_run(_plan(), 60.0, 49.0))
+	_check(late.size() == 3 and absf(late[2] - 50.0) <= TICK + 0.001, "ready at 49 s: the last knock stays at 50 s (%s)" % [late])
 
 
 func _test_speed() -> void:
 	var plan: EveningPlan = _plan(12.0)
 	var knocks: Array[float] = _knock_times(_run(plan, 10.0))
-	_check(knocks.size() == 3 and absf(knocks[0] - 40.0 / 12.0) <= TICK + 0.001 and absf(knocks[2] - 90.0 / 12.0) <= TICK + 0.001,
+	_check(knocks.size() == 3 and absf(knocks[0] - 22.0 / 12.0) <= TICK + 0.001 and absf(knocks[2] - 50.0 / 12.0) <= TICK + 0.001,
 			"speed 12 brings the knocks 12 times sooner (%s)" % [knocks])
-	_check(absf(plan.knock_time(1) - 65.0 / 12.0) < 0.001 and is_inf(plan.knock_time(3)), "knock_time tells the plan")
+	_check(absf(plan.knock_time(1) - 36.0 / 12.0) < 0.001 and is_inf(plan.knock_time(3)), "knock_time tells the plan")
 
 
 func _test_objectives() -> void:

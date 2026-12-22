@@ -162,7 +162,24 @@
           "incoming": [
             {"from": "mama", "text": "Tak ať to nevyhoří. Pozdravuj partu."}
           ]
-        }
+        },
+        "night_alert": {
+          "choices": [
+            {"text": "Co se děje?! Jsme v klubovně!", "next": "night_reply_what"},
+            {"text": "Jsme v pořádku, zamkneme se.", "next": "night_reply_safe"}
+          ]
+        },
+        "night_reply_what": {
+          "incoming": [
+            {"from": "mama", "text": "Nevycházejte ven! Vypadává proud i tady…"}
+          ]
+        },
+        "night_reply_safe": {
+          "incoming": [
+            {"from": "mama", "text": "Dobře. Hlavně neotvírejte nikomu cizímu!"}
+          ]
+        },
+        "night_blackout": {}
       }
     }
   ]

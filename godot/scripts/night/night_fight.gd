@@ -7,7 +7,7 @@ extends Node
 
 signal spoke(speaker: String, text: String)
 
-enum EveningStage { NONE, YARD, TO_CAR, LAST_STAND }
+enum EveningStage { NONE, YARD, TO_POLICE, KILL_POLICE, TO_CAR, OPEN_HOOD, FIX_HOOD, BOARD_CAR, ESCAPING, ESCAPED, LAST_STAND }
 
 const BEST_PATH: String = "user://range_best.json"
 const END_TUNE: AudioStream = preload("res://assets/music/end_tune.ogg")
@@ -18,17 +18,34 @@ const DEFAULT_BODIES: int = 34
 const DEFAULT_UP_AT_ONCE: int = 14
 const RING_WAIT_STEPS: int = 180
 const MAP_READY_WITHIN: float = 1.5
-const PLAYER_HOLD_DISTANCE: float = 0.78
+const PLAYER_HOLD_DISTANCE: float = 0.86
+const STRUGGLE_BASE_GAIN: float = 0.165
+const STRUGGLE_BITE_PENALTY: float = 0.025
+const STRUGGLE_MIN_GAIN: float = 0.075
+const STRUGGLE_DECAY_RATE: float = 0.22
+const BREAK_FREE_PUSH_RADIUS: float = 2.0
+const SHOVE_COOLDOWN: float = 1.05
+const SHOVE_RANGE: float = 2.05
+const SHOVE_MIN_DOT: float = 0.35
 const DEATH_VIEW_SECONDS: float = 2.2
 const DEATH_CAMERA_FAR: float = 90.0
 const LOWPASS_NORMAL_HZ: float = 20500.0
 const LOWPASS_GRAB_HZ: float = 850.0
 const CUT_OFF_Z: float = 23.5
 const CAR_TRY_DISTANCE: float = 3.4
-const CAR_AUTO_TRY_SEC: float = 4.5
-const AMMO_PICKUP_ROUNDS: int = 24
+const POLICEMAN_RISE_DISTANCE: float = 5.2
+const POLICEMAN_CALL_GAP: float = 5.5
+const HOOD_REPAIR_SEC: float = 5.5
+const HOOD_DECAY_RATE: float = 0.30
+const HOOD_WORK_DISTANCE: float = 3.2
+const HOOD_CRANK_GAP: float = 1.35
+const ESCAPE_DURATION: float = 7.4
+const ESCAPE_FADE_START: float = 5.6
+const ESCAPE_ACCEL: float = 5.4
+const ESCAPE_MAX_SPEED: float = 19.0
+const AMMO_PICKUP_ROUNDS: int = 30
 const FRIEND_MAG_ROUNDS: int = 12
-const MAX_FRIEND_THROWS: int = 2
+const MAX_FRIEND_THROWS: int = 3
 const SIDE_CALL_COOLDOWN: float = 7.5
 const FRIEND_ROLES: Array[SurvivorAI.Role] = [SurvivorAI.Role.PISTOL, SurvivorAI.Role.HATCHET, SurvivorAI.Role.TORCH]
 const WAVE_CUES: Array[StringName] = [&"z_growl_long", &"z_moan_long"]
@@ -83,7 +100,14 @@ var policeman_zombie: ZombieActor = null
 var risen_friends: int = 0
 var side_calls: int = 0
 var friend_throws: int = 0
+var break_frees: int = 0
+var melee_shoves: int = 0
 var starter_tried: bool = false
+var hood_open: bool = false
+var hood_progress: float = 0.0
+var hood_working: bool = false
+var engine_running: bool = false
+var escape_kills: int = 0
 var cut_off_triggered: bool = false
 var ammo_taken: Dictionary[String, bool] = {}
 
@@ -96,11 +120,25 @@ var _ring_due: int = 0
 var _use_first_ring: bool = false
 var _behind_left: float = 0.0
 var _side_call_left: float = 0.0
-var _car_near_time: float = 0.0
+var _policeman_risen: bool = false
+var _policeman_call_left: float = 0.0
+var _hood_hold_input: bool = false
+var _hood_crank_left: float = 0.0
+var _evening_objective: String = ""
+var _escape_time: float = 0.0
+var _escape_speed: float = 0.0
+var _escape_pos: Vector3 = Vector3.ZERO
+var _escape_yaw: float = 0.0
+var _escape_shake: float = 0.0
+var _escape_camera: Camera3D = null
+var _escape_zombies: Array[ZombieActor] = []
 var _throw_cooldown: float = 0.0
 var _last_part_by_zombie: Dictionary[int, StringName] = {}
 var _fear: float = 0.0
 var _last_fear_sent: float = -1.0
+var _struggle_meter: float = 0.0
+var _shove_cooldown: float = 0.0
+var _wounds_shown: float = 0.0
 var _last_hud_key: String = ""
 var _dying: bool = false
 var _dying_time: float = 0.0
@@ -117,6 +155,7 @@ var _adopted_friends: Dictionary[int, bool] = {}
 var _risen_actors: Array[ZombieActor] = []
 var _ammo_nodes: Dictionary[String, Dictionary] = {}
 var _car_zone: InteractZone = null
+var _hood_zone: InteractZone = null
 var _flying_mags: Array[Dictionary] = []
 var _next_friend_id: int = 2
 var _next_extra_zombie_id: int = 900
@@ -136,6 +175,8 @@ func setup(p_yard: NightYard, p_player: PlayerController, p_gun: NightGun, p_hud
 		audio.name = "FightAudio"
 		add_child(audio)
 	_build_lowpass_and_ring()
+	if gun != null and not gun.penetrated_hit.is_connected(_on_penetrated_hit):
+		gun.penetrated_hit.connect(_on_penetrated_hit)
 	load_best()
 
 
@@ -237,20 +278,42 @@ func _reset_common_state(p_grab_enabled: bool) -> void:
 	risen_friends = 0
 	side_calls = 0
 	friend_throws = 0
+	break_frees = 0
+	melee_shoves = 0
 	starter_tried = false
+	hood_open = false
+	hood_progress = 0.0
+	hood_working = false
+	engine_running = false
+	escape_kills = 0
 	cut_off_triggered = false
 	policeman_zombie = null
+	_policeman_risen = false
+	_policeman_call_left = 0.0
+	_hood_hold_input = false
+	_hood_crank_left = 0.0
+	_evening_objective = ""
+	_escape_time = 0.0
+	_escape_speed = 0.0
+	_escape_shake = 0.0
 	ammo_taken.clear()
 	_behind_left = 0.0
 	_side_call_left = 0.0
-	_car_near_time = 0.0
 	_throw_cooldown = 0.0
 	_last_part_by_zombie.clear()
 	_cue_pending = false
 	_cue_left = 0.0
 	_fear = 0.0
 	_last_fear_sent = -1.0
+	_struggle_meter = 0.0
+	_shove_cooldown = 0.0
+	_wounds_shown = 0.0
 	_last_hud_key = ""
+	if gun != null:
+		gun.streak_level = 0
+	if hud != null:
+		hud.set_struggle(false, 0.0, 0.0)
+		hud.set_wounds(0.0)
 	_dying = false
 	_dying_time = 0.0
 	_end_shown = false
@@ -314,6 +377,10 @@ func start_evening(friend_controllers: Array[PlayerController], p_police: NightP
 	_ring_due = 0
 	yard.prepare_horde(config.max_zombies)
 	yard.set_gate_open(1.0)
+	# Hide any still-standing cutscene horde zombies that wandered into the fog so the approach starts eerily quiet.
+	for actor: ZombieActor in yard.living_horde():
+		actor.visible = false
+		actor.process_mode = Node.PROCESS_MODE_DISABLED
 	# Register any still-living yard figures with the combat state so they can be shot and fight cleanly.
 	for fig: ZombieActor in yard.living_figures():
 		fig.allow_lunge = true
@@ -327,14 +394,54 @@ func start_evening(friend_controllers: Array[PlayerController], p_police: NightP
 		var role: SurvivorAI.Role = FRIEND_ROLES[idx % FRIEND_ROLES.size()]
 		var f_name: String = ctrl.appearance.display_name if ctrl.appearance != null else ("Kamarád %d" % (idx + 1))
 		_attach_friend_ai(ctrl, f_name, role, -1, true)
-	# Place spare magazine pickups and the patrol car interact zone.
+	# Place spare magazine pickups and the patrol car interact zones.
 	_build_evening_pickups()
+	_set_evening_objective("Vyjdi ven")
 	if hud != null:
 		hud.hide_end_card()
 		hud.set_active(true)
-		hud.set_evening_objective("Vyjdi ven")
 		_refresh_hud()
 	return true
+
+
+func current_objective() -> String:
+	if not running or not evening_mode or is_escaping() or is_player_dead():
+		return ""
+	return _evening_objective
+
+
+func is_escaping() -> bool:
+	return evening_stage == EveningStage.ESCAPING or evening_stage == EveningStage.ESCAPED
+
+
+func is_hood_working() -> bool:
+	return hood_working
+
+
+func can_try_car() -> bool:
+	return running and evening_mode and not starter_tried and evening_stage == EveningStage.TO_CAR
+
+
+func can_open_hood() -> bool:
+	return running and evening_mode and not hood_open and evening_stage == EveningStage.OPEN_HOOD
+
+
+func can_fix_hood() -> bool:
+	return running and evening_mode and hood_open and not engine_running and evening_stage == EveningStage.FIX_HOOD
+
+
+func can_board_car() -> bool:
+	return running and evening_mode and engine_running and evening_stage == EveningStage.BOARD_CAR
+
+
+func set_hood_hold(held: bool) -> void:
+	_hood_hold_input = held
+
+
+func _set_evening_objective(text: String) -> void:
+	_evening_objective = text
+	if hud != null:
+		hud.set_evening_objective(text)
 
 
 func set_grab_enabled(enabled: bool) -> void:
@@ -368,6 +475,10 @@ func is_player_dead() -> bool:
 	return running and state != null and state.life_of(player_id) == FinaleState.Life.DEAD
 
 
+func is_evening_death_finished() -> bool:
+	return evening_mode and _dying and _end_shown
+
+
 func fear_level() -> float:
 	return _fear
 
@@ -388,13 +499,38 @@ func _on_zombie_hit(zombie_id: int, part: StringName, _damage: int, _killed: boo
 
 func _on_zombie_died(zombie_id: int) -> void:
 	kills += 1
-	if _last_part_by_zombie.get(zombie_id, &"") == FinaleState.PART_HEAD:
+	if is_escaping():
+		_last_part_by_zombie.erase(zombie_id)
+		return
+	var was_head: bool = _last_part_by_zombie.get(zombie_id, &"") == FinaleState.PART_HEAD
+	if was_head:
 		head_kills += 1
 	_last_part_by_zombie.erase(zombie_id)
 	streak += 1
 	streak_left = config.streak_window_seconds
 	best_streak = maxi(best_streak, streak)
+	if gun != null:
+		gun.streak_level = streak
+	if hud != null:
+		if was_head:
+			if streak >= 5 and streak % 2 == 1:
+				hud.show_callout("MASAKR ×%d!" % streak, NightFightHud.STREAK_BRUTAL_COLOR)
+			elif streak >= 3:
+				hud.show_callout("HLAVA ×%d!" % streak, NightFightHud.STREAK_HOT_COLOR)
+			else:
+				hud.show_callout("HLAVA!", NightFightHud.STREAK_COLOR)
+		elif streak == 3:
+			hud.show_callout("SÉRIE ×3!", NightFightHud.STREAK_COLOR)
+		elif streak >= 5 and streak % 2 == 1:
+			hud.show_callout("MASAKR ×%d!" % streak, NightFightHud.STREAK_BRUTAL_COLOR)
+	if evening_mode and evening_stage == EveningStage.KILL_POLICE and policeman_zombie != null and policeman_zombie.zombie_id == zombie_id:
+		_on_policeman_killed()
 	_refresh_hud()
+
+
+func _on_penetrated_hit(killed_second: bool) -> void:
+	if hud != null:
+		hud.show_callout("DVOJITÝ PRŮSTŘEL!" if killed_second else "PRŮSTŘEL!", NightFightHud.STREAK_HOT_COLOR)
 
 
 func _survivor_node(survivor_id: int) -> PlayerController:
@@ -428,10 +564,22 @@ func _on_grabbed(survivor_id: int, zombie_id: int) -> void:
 	if actor != null and node != null:
 		actor.hold(node, PLAYER_HOLD_DISTANCE if survivor_id == player_id else ZombieActor.HOLD_DISTANCE)
 	if survivor_id == player_id:
+		_struggle_meter = 0.0
+		if evening_mode and evening_stage == EveningStage.FIX_HOOD and (hood_working or hood_progress > 0.01):
+			hood_working = false
+			hood_progress = 0.0
+			_hood_crank_left = 0.0
+			if police != null:
+				police.set_hood_working(false)
+			if hud != null:
+				hud.set_hood_repair(false, 0.0)
+				hud.show_callout("PŘERUŠENO!", NightFightHud.STREAK_BRUTAL_COLOR)
 		if gun != null and not grab_sabotage:
 			gun.set_locked(true)
 		if player != null:
 			player.set_move(Vector2.ZERO)
+		if hud != null:
+			hud.set_struggle(true, 0.0, 0.0)
 		_hit_stop(config.hit_stop_grab_seconds, config.hit_stop_grab_scale)
 		if gun != null and gun.feedback != null:
 			gun.feedback.fire(FightFeedback.Tier.GRAB)
@@ -464,7 +612,9 @@ func _on_bitten(survivor_id: int, zombie_id: int, _bites: int) -> void:
 		audio.play_at(&"bite", skin, 0.0, _rng.randf_range(0.9, 1.1), 3.0)
 	if survivor_id == player_id:
 		if hud != null:
-			hud.bite_flash(0.9)
+			hud.bite_flash(0.95)
+			_wounds_shown = maxf(_wounds_shown, clampf(float(state.bites_of(player_id)) * 0.34, 0.30, 0.92))
+			hud.set_wounds(_wounds_shown)
 		if gun != null and gun.feedback != null:
 			gun.feedback.fire(FightFeedback.Tier.BITE)
 		if audio != null:
@@ -475,10 +625,106 @@ func struggle() -> void:
 	if not is_player_grabbed():
 		return
 	state.struggle(player_id)
+	var bites: int = state.bites_of(player_id)
+	var gain: float = maxf(STRUGGLE_BASE_GAIN - float(bites) * STRUGGLE_BITE_PENALTY, STRUGGLE_MIN_GAIN)
+	_struggle_meter = minf(_struggle_meter + gain, 1.0)
+	var holder: ZombieActor = zombie_by_id(state.held_by(player_id))
+	if holder != null:
+		holder.shove_jolt()
 	if gun != null and gun.feedback != null:
-		gun.feedback.add_trauma(0.14)
+		gun.feedback.add_trauma(0.18)
 	if audio != null:
-		audio.play(StringName("breath_%d" % _rng.randi_range(1, 2)), -5.0, _rng.randf_range(0.95, 1.15))
+		audio.play(StringName("breath_%d" % _rng.randi_range(1, 2)), -4.0, _rng.randf_range(0.95, 1.15))
+		audio.play(&"body_fall", -12.0, _rng.randf_range(1.25, 1.45))
+	if hud != null:
+		hud.set_struggle(true, _struggle_meter, state.grab_progress(player_id))
+		hud.pulse_struggle()
+	if _struggle_meter >= 1.0:
+		_break_free_from_grab()
+
+
+func _break_free_from_grab() -> void:
+	if not is_player_grabbed() or state == null:
+		return
+	var holder_id: int = state.held_by(player_id)
+	var holder: ZombieActor = zombie_by_id(holder_id)
+	_struggle_meter = 0.0
+	break_frees += 1
+	state.release(holder_id)
+	if player != null:
+		if holder != null and holder.is_active():
+			var away: Vector3 = Vector3(holder.global_position.x - player.global_position.x, 0.0, holder.global_position.z - player.global_position.z)
+			away = away.normalized() if away.length() > 0.01 else -player.global_basis.z
+			var hit_pt: Vector3 = holder.chest_point()
+			CharacterWounds.spray(world_node(), hit_pt, (away + Vector3.UP * 0.25).normalized(), 18, false)
+			if yard != null:
+				yard.hit_figure(holder, FinaleState.PART_LIMB, hit_pt, -away, away, 0.8)
+			if holder.is_active():
+				holder.knockback_shove(player.global_position, 1.75, 1.15)
+		# Knock back nearby crowding zombies so breaking free creates real breathing room.
+		for other: ZombieActor in active_zombies():
+			if other == holder or not other.is_active():
+				continue
+			var d: float = Vector2(other.global_position.x - player.global_position.x, other.global_position.z - player.global_position.z).length()
+			if d <= BREAK_FREE_PUSH_RADIUS:
+				other.knockback_shove(player.global_position, 1.15, 0.70)
+	if gun != null and gun.feedback != null:
+		gun.feedback.add_trauma(0.55)
+	_hit_stop(0.06, 0.22)
+	if audio != null:
+		audio.play(&"body_fall", -1.0, 0.78)
+		audio.play(&"hatchet_swing", -2.5, 0.85)
+	if hud != null:
+		hud.show_callout("VYTRŽENÍ!", Color(0.95, 0.92, 0.62))
+
+
+## Close-range pistol-whip / emergency shove (`[F]`/`[Q]`): interrupts lunges, frees grabbed friends, and shoves back crowds.
+func melee_shove() -> bool:
+	if not running or player == null or is_player_dead() or is_player_grabbed() or _shove_cooldown > 0.0:
+		return false
+	_shove_cooldown = SHOVE_COOLDOWN
+	melee_shoves += 1
+	if gun != null:
+		gun.trigger_shove()
+		if gun.feedback != null:
+			gun.feedback.add_trauma(0.22)
+	if audio != null:
+		audio.play(&"hatchet_swing", -2.5, _rng.randf_range(0.80, 0.92))
+	var eye: Camera3D = player.active_camera()
+	var fwd: Vector3 = Vector3(-eye.global_basis.z.x, 0.0, -eye.global_basis.z.z).normalized()
+	var hit_count: int = 0
+	var broke_any_lunge: bool = false
+	for actor: ZombieActor in active_zombies():
+		if hit_count >= 3:
+			break
+		var to_z: Vector3 = Vector3(actor.global_position.x - player.global_position.x, 0.0, actor.global_position.z - player.global_position.z)
+		var dist: float = to_z.length()
+		if dist > SHOVE_RANGE:
+			continue
+		if dist > 0.25 and (to_z / dist).dot(fwd) < SHOVE_MIN_DOT:
+			continue
+		if state != null and state.holding(actor.zombie_id) != 0:
+			state.release(actor.zombie_id)
+		var broke: bool = actor.knockback_shove(player.global_position, 1.55, 0.90)
+		broke_any_lunge = broke_any_lunge or broke
+		var away: Vector3 = (to_z / dist) if dist > 0.05 else fwd
+		var hit_pt: Vector3 = actor.chest_point()
+		CharacterWounds.spray(world_node(), hit_pt, (away + Vector3.UP * 0.2).normalized(), 12, false)
+		if state != null and actor.zombie_id > 0:
+			var res: Dictionary = state.hit_zombie(actor.zombie_id, FinaleState.PART_LIMB, 0.6)
+			if bool(res.get("killed", false)):
+				actor.die(away, false)
+		hit_count += 1
+	if hit_count > 0:
+		if gun != null and gun.feedback != null:
+			gun.feedback.add_trauma(0.30)
+		_hit_stop(0.035, 0.28)
+		if audio != null:
+			audio.play(&"hit_flesh_1", -1.0, _rng.randf_range(0.84, 0.96))
+			audio.play(&"body_fall", -4.0, _rng.randf_range(0.95, 1.10))
+		if broke_any_lunge and hud != null:
+			hud.show_callout("ZASTAVEN!", NightFightHud.STREAK_COLOR)
+	return true
 
 
 func _on_freed(survivor_id: int, zombie_id: int) -> void:
@@ -486,8 +732,10 @@ func _on_freed(survivor_id: int, zombie_id: int) -> void:
 	if actor != null and actor.is_active():
 		actor.let_go(true)
 	if survivor_id == player_id:
+		_struggle_meter = 0.0
 		if hud != null:
-			hud.bite_flash(1.0)
+			hud.set_struggle(false, 0.0, 0.0)
+			hud.bite_flash(0.85)
 		_hit_stop(config.hit_stop_rescue_seconds, config.hit_stop_rescue_scale)
 		if _ring_player != null and DisplayServer.get_name() != "headless":
 			_ring_player.play()
@@ -579,6 +827,7 @@ func _tick_fear(delta: float) -> void:
 	var held: bool = is_player_grabbed()
 	var progress: float = state.grab_progress(player_id) if state != null else 0.0
 	if held:
+		_struggle_meter = maxf(_struggle_meter - STRUGGLE_DECAY_RATE * delta, 0.0)
 		_fear = move_toward(_fear, 0.38 + 0.62 * progress, delta * 4.5)
 		if audio != null:
 			audio.heart_interval = lerpf(0.78, 0.34, progress)
@@ -586,18 +835,31 @@ func _tick_fear(delta: float) -> void:
 		var holder: ZombieActor = zombie_by_id(state.held_by(player_id))
 		if holder != null and player != null:
 			_turn_view_towards(holder.head_point(), 1.0 - exp(-8.5 * delta))
+			if GameSettings.screen_shake() > 0.0:
+				var wrestle: float = sin(Time.get_ticks_msec() * 0.011) * (0.25 + 0.45 * progress) * GameSettings.screen_shake()
+				player.add_look(wrestle * delta * 0.65, cos(Time.get_ticks_msec() * 0.014) * 0.16 * delta * GameSettings.screen_shake())
+		if hud != null:
+			hud.set_struggle(true, _struggle_meter, progress)
 	else:
+		_struggle_meter = 0.0
 		_fear = move_toward(_fear, 0.0, delta * 0.6)
 		if audio != null and not _dying:
-			audio.heart_interval = 0.9 if _fear > 0.08 else 0.0
+			audio.heart_interval = 0.9 if (_fear > 0.08 or _wounds_shown > 0.35) else 0.0
 			audio.heart_volume_db = lerpf(-16.0, -8.0, clampf(_fear * 2.0, 0.0, 1.0))
+		if hud != null and hud.is_struggle_shown():
+			hud.set_struggle(false, 0.0, 0.0)
+	var bite_floor: float = clampf(float(state.bites_of(player_id)) * 0.25, 0.0, 0.78) if state != null else 0.0
+	if not is_equal_approx(_wounds_shown, bite_floor):
+		_wounds_shown = move_toward(_wounds_shown, bite_floor, delta * 0.12)
+		if hud != null:
+			hud.set_wounds(_wounds_shown)
 	if hud != null:
-		if not held and _fear <= 0.001 and _last_fear_sent <= 0.001:
+		if not held and _fear <= 0.001 and _last_fear_sent <= 0.001 and _wounds_shown <= 0.001:
 			return
-		var interval: float = audio.heart_interval if audio != null else 0.78
+		var interval: float = audio.heart_interval if audio != null and audio.heart_interval > 0.0 else 0.82
 		var beat: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.001 * TAU / maxf(interval, 0.3))
 		_last_fear_sent = _fear
-		hud.set_fear(_fear, beat if held else 0.0)
+		hud.set_fear(_fear, beat if (held or _wounds_shown > 0.05) else 0.0)
 
 
 func _turn_view_towards(point: Vector3, share: float) -> void:
@@ -622,23 +884,37 @@ func _tick_lowpass(delta: float) -> void:
 		_set_lowpass(LOWPASS_NORMAL_HZ, false, true)
 
 
+const EVENING_DEATH_FADE_SEC: float = 2.4
+const EVENING_DEATH_HOLD_BLACK_SEC: float = 0.45
+
+
 func _tick_death(delta: float) -> void:
 	_dying_time += delta
 	if _dying_time >= DEATH_VIEW_SECONDS and audio != null:
 		audio.heart_interval = 0.0
-	var fade: float = clampf((_dying_time - DEATH_VIEW_SECONDS) / maxf(config.death_fade_seconds, 0.1), 0.0, 1.0)
+	var fade_dur: float = EVENING_DEATH_FADE_SEC if evening_mode else maxf(config.death_fade_seconds, 0.1)
+	var fade: float = clampf((_dying_time - DEATH_VIEW_SECONDS) / fade_dur, 0.0, 1.0)
 	if hud != null:
 		hud.set_fade(fade)
+	if evening_mode:
+		if _dying_time >= DEATH_VIEW_SECONDS + fade_dur + EVENING_DEATH_HOLD_BLACK_SEC and not _end_shown:
+			_end_shown = true
+			EveningStart.ruined = true
+			if hud != null:
+				hud.set_fear(0.0, 0.0)
+			if audio != null:
+				audio.loop(&"drone_loop", -80.0, 0.6)
+			var app_ref: Node = _app_node()
+			var is_testing: bool = bool(app_ref.get("testing")) if app_ref != null else false
+			if not is_testing and app_ref != null and app_ref.has_method("go_to"):
+				app_ref.call("go_to", App.TITLE_SCENE)
+		return
 	if fade >= 1.0 and not _end_shown:
 		_end_shown = true
 		if hud != null:
 			hud.set_fear(0.0, 0.0)
-			if evening_mode:
-				hud.show_evening_end(range_stats(), _party_names())
-				_start_end_tune()
-			else:
-				var is_new: bool = save_best()
-				hud.show_range_end(range_stats(), is_new)
+			var is_new: bool = save_best()
+			hud.show_range_end(range_stats(), is_new)
 		if audio != null:
 			audio.loop(&"drone_loop", -80.0, 3.0)
 		var app_ref: Node = _app_node()
@@ -706,7 +982,7 @@ func spawn_friend(role: SurvivorAI.Role, display_name: String, at: Vector3, roun
 	friend.name = "FightFriend_%d" % _next_friend_id
 	friend.participant_id = _next_friend_id
 	friend.has_view = false
-	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
 	friend.appearance = look
 	world_node().add_child(friend)
 	var ground_y: float = arena.ground_height(at.x, at.z, at.y)
@@ -719,8 +995,8 @@ func spawn_friend(role: SurvivorAI.Role, display_name: String, at: Vector3, roun
 func _attach_friend_ai(friend: PlayerController, display_name: String, role: SurvivorAI.Role, rounds: int, adopted: bool) -> SurvivorAI:
 	var friend_id: int = _next_friend_id
 	_next_friend_id += 1
-	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
-	friend.collision_layer = FinaleArena.PHYSICS_PARTY
+	friend.world_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	friend.collision_layer = ClubhouseRoom.PHYSICS_PLAYER
 	friend.collision_mask = friend.world_mask
 	state.add_survivor(friend_id, display_name, false)
 	if role == SurvivorAI.Role.PISTOL:
@@ -770,9 +1046,19 @@ func _clear_evening_extras() -> void:
 			if obj != null and is_instance_valid(obj):
 				obj.queue_free()
 	_ammo_nodes.clear()
+	for actor: ZombieActor in _escape_zombies:
+		if is_instance_valid(actor):
+			actor.queue_free()
+	_escape_zombies.clear()
+	if _escape_camera != null and is_instance_valid(_escape_camera):
+		_escape_camera.queue_free()
+	_escape_camera = null
 	if _car_zone != null and is_instance_valid(_car_zone):
 		_car_zone.queue_free()
 	_car_zone = null
+	if _hood_zone != null and is_instance_valid(_hood_zone):
+		_hood_zone.queue_free()
+	_hood_zone = null
 	for fm: Dictionary in _flying_mags:
 		var m: Node3D = fm.get("node") as Node3D
 		if m != null and is_instance_valid(m):
@@ -790,14 +1076,20 @@ func _physics_process(delta: float) -> void:
 	if _ring_due > 0:
 		_tick_wait_nav()
 		return
+	if is_escaping():
+		_tick_escape(delta)
+		return
 	if is_player_dead():
 		_tick_death(delta)
 		return
 	elapsed += delta
+	_shove_cooldown = maxf(_shove_cooldown - delta, 0.0)
 	if streak_left > 0.0:
 		streak_left = maxf(streak_left - delta, 0.0)
 		if streak_left <= 0.0:
 			streak = 0
+			if gun != null:
+				gun.streak_level = 0
 	if evening_mode:
 		_tick_evening(delta)
 	elif crowd_benchmark:
@@ -825,8 +1117,12 @@ func _build_evening_pickups() -> void:
 	_spawn_ammo_pickup("car", car_pos, parent)
 	if police != null:
 		var door_at: Vector3 = police.driver_door_point() + Vector3.UP * 0.9
-		_car_zone = InteractZone.create(InteractZone.KIND_POLICE_CAR, "", Vector3(1.5, 1.8, 1.6), Transform3D(Basis.IDENTITY, door_at))
+		_car_zone = InteractZone.create(InteractZone.KIND_POLICE_CAR, "", Vector3(1.6, 1.8, 1.8), Transform3D(Basis.IDENTITY, door_at))
 		parent.add_child(_car_zone)
+		var hood_at: Vector3 = police.hood_interact_point()
+		_hood_zone = InteractZone.create(InteractZone.KIND_CAR_HOOD, "", Vector3(1.9, 1.6, 1.8), Transform3D(Basis.IDENTITY, hood_at))
+		_hood_zone.collision_layer = 0
+		parent.add_child(_hood_zone)
 
 
 func _spawn_ammo_pickup(pickup_id: String, approx_pos: Vector3, parent: Node) -> void:
@@ -867,18 +1163,274 @@ func take_ammo(pickup_id: String) -> bool:
 func try_start_car() -> bool:
 	if not evening_mode or starter_tried or police == null:
 		return false
+	if not _policeman_risen:
+		_trigger_policeman_rise()
 	starter_tried = true
-	evening_stage = EveningStage.LAST_STAND
+	evening_stage = EveningStage.OPEN_HOOD
 	if audio != null:
-		audio.play_at(&"car_starter", police.car_stop() + Vector3.UP * 0.7, 0.0, 1.0, 10.0)
-	if hud != null:
-		hud.set_evening_objective("Drž se!")
-	var speaker: String = _first_living_friend_name()
-	say(speaker, "Nechytá… Baterka je mrtvá!")
-	if director != null:
+		audio.play_at(&"car_starter", police.car_stop() + Vector3.UP * 0.7, 1.0, 1.0, 12.0)
+	_set_evening_objective("Otevři kapotu")
+	if _hood_zone != null and is_instance_valid(_hood_zone):
+		_hood_zone.collision_layer = ClubhouseRoom.PHYSICS_INTERACT
+	say(_first_living_friend_name(), "Nechytá… Otevři kapotu a nahoď baterku!")
+	_spawn_wave_surge(4, 1)
+	if director != null and not cut_off_triggered:
 		director.cut_off()
 		cut_off_triggered = true
 	return true
+
+
+## Opens the patrol car's front hood to start the emergency engine repair under pressure.
+func open_car_hood() -> bool:
+	if not evening_mode or hood_open or police == null or evening_stage != EveningStage.OPEN_HOOD:
+		return false
+	hood_open = true
+	hood_progress = 0.0
+	hood_working = false
+	evening_stage = EveningStage.FIX_HOOD
+	police.open_hood()
+	_set_evening_objective("Nahoď auto pod kapotou")
+	say(_first_living_friend_name(), "Kryju tě! Vyčisti je a nahoď to pod kapotou!")
+	_spawn_wave_surge(5, 2)
+	return true
+
+
+## Boards the running patrol car with all living friends and launches the zombie-ramming escape cutscene.
+func board_and_escape() -> bool:
+	if not evening_mode or not engine_running or police == null or evening_stage != EveningStage.BOARD_CAR:
+		return false
+	evening_stage = EveningStage.ESCAPING
+	_escape_time = 0.0
+	_escape_speed = 0.0
+	escape_kills = 0
+	_escape_shake = 0.0
+	hood_working = false
+	_set_evening_objective("")
+	# Free any grabs and silence combat HUD.
+	if state != null:
+		for actor: ZombieActor in active_zombies():
+			if state.holding(actor.zombie_id) != 0:
+				state.release(actor.zombie_id)
+	if gun != null:
+		gun.set_locked(true)
+		gun.set_rig_visible(false)
+	if hud != null:
+		hud.set_active(false)
+		hud.set_hood_repair(false, 0.0)
+	_set_lowpass(LOWPASS_NORMAL_HZ, false, true)
+	if audio != null:
+		audio.heart_interval = 0.0
+	# Tuck player and living friends inside the patrol car.
+	if player != null:
+		player.set_move(Vector2.ZERO)
+		if player.rig != null:
+			player.rig.visible = false
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead():
+			ai.active = false
+			ai.rally_point = Vector3.INF
+			if ai.controller != null and is_instance_valid(ai.controller):
+				ai.controller.set_move(Vector2.ZERO)
+				ai.controller.visible = false
+				ai.controller.collision_layer = 0
+				ai.controller.process_mode = Node.PROCESS_MODE_DISABLED
+	if _car_zone != null and is_instance_valid(_car_zone):
+		_car_zone.collision_layer = 0
+	if _hood_zone != null and is_instance_valid(_hood_zone):
+		_hood_zone.collision_layer = 0
+	police.set_car_solid(false)
+	police.close_driver_door()
+	police.start_escape_siren()
+	var car_node: Node3D = police.car_node()
+	_escape_pos = car_node.global_position if car_node != null else police.car_stop()
+	var car_fwd: Vector3 = -car_node.global_basis.z if car_node != null else Vector3.RIGHT
+	_escape_yaw = atan2(-car_fwd.x, -car_fwd.z)
+	# Slightly push fog end out so headlights vividly reveal the zombie gauntlet ahead.
+	if room != null and room.environment != null:
+		room.environment.fog_depth_begin = 3.0
+		room.environment.fog_depth_end = 34.0
+	_spawn_escape_gauntlet()
+	if world_node() != null:
+		_escape_camera = Camera3D.new()
+		_escape_camera.name = "EscapeCamera"
+		_escape_camera.fov = 62.0
+		_escape_camera.far = 140.0
+		world_node().add_child(_escape_camera)
+		_escape_camera.current = true
+		_update_escape_camera(0.0)
+	say(_first_living_friend_name(), "Šlápni na to! Přejedem je!")
+	return true
+
+
+func _on_policeman_killed() -> void:
+	if evening_stage != EveningStage.KILL_POLICE:
+		return
+	evening_stage = EveningStage.TO_CAR
+	_set_evening_objective("Zkus nastartovat")
+	say(_first_living_friend_name(), "Je po něm! Zkus nastartovat auto!")
+
+
+func _spawn_wave_surge(count: int, runners: int) -> void:
+	if arena == null or player == null:
+		return
+	var groups: PackedStringArray = ["lane_west", "lane_east", "road", "field"]
+	var living_pos: Array[Vector3] = [player.global_position]
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead() and ai.controller != null:
+			living_pos.append(ai.controller.global_position)
+	var spawned: int = 0
+	for i: int in range(count):
+		var group: String = groups[i % groups.size()]
+		var pts: Array[Vector3] = arena.spawn_points(group)
+		var pt: Vector3 = Vector3.INF
+		if director != null and not pts.is_empty():
+			var idx: int = director.choose_point(pts, living_pos)
+			if idx >= 0:
+				pt = pts[idx]
+		if pt == Vector3.INF:
+			var angle: float = (float(i) / maxf(float(count), 1.0)) * TAU + 0.4
+			pt = arena.on_navigation(player.global_position + Vector3(cos(angle) * 15.5, 0.0, sin(angle) * 15.5))
+		var kind: StringName = &"runner" if i < runners else (&"tough" if i == count - 1 and count >= 5 else &"common")
+		var actor: ZombieActor = _spawn_hunting(pt, player.global_position, kind)
+		if actor != null:
+			spawned += 1
+	if spawned > 0 and audio != null:
+		audio.play_at(WAVE_CUES[_rng.randi_range(0, WAVE_CUES.size() - 1)],
+				player.global_position + Vector3(0.0, 1.4, 14.0), -1.0, _rng.randf_range(0.90, 1.04), 16.0)
+
+
+func _spawn_escape_gauntlet() -> void:
+	if arena == null:
+		return
+	if _catalog == null:
+		_catalog = CharacterCatalog.load_default()
+	var lane_spots: Array[Vector3] = [
+		Vector3(1.8, 0.0, 16.0),
+		Vector3(4.5, 0.0, 16.9),
+		Vector3(7.4, 0.0, 15.7),
+		Vector3(10.4, 0.0, 16.6),
+		Vector3(13.2, 0.0, 16.1),
+		Vector3(16.5, 0.0, 17.0),
+		Vector3(19.8, 0.0, 15.9),
+		Vector3(23.6, 0.0, 16.5),
+	]
+	var ages: Array[int] = [25, 40, 60]
+	for idx: int in range(lane_spots.size()):
+		var seed_val: int = 7200 + idx * 419
+		var look: CharacterAppearance = CharacterGenerator.random_appearance(seed_val, _catalog, ages) if _catalog != null else CharacterAppearance.new()
+		var pos: Vector3 = lane_spots[idx]
+		var actor: ZombieActor = _spawn_extra_zombie(look, pos, Vector3.LEFT, &"common", seed_val)
+		if actor != null:
+			actor.allow_lunge = false
+			actor.speed = 1.2
+			actor.hear(pos + Vector3(-5.0, 0.0, 0.0))
+			_escape_zombies.append(actor)
+
+
+func _tick_escape(delta: float) -> void:
+	_escape_time += delta
+	_escape_shake = maxf(_escape_shake - delta * 3.2, 0.0)
+	if evening_stage == EveningStage.ESCAPED:
+		return
+	# Straighten smoothly onto East (+X, yaw = -PI/2) and accelerate down the foggy lane.
+	var target_yaw: float = -PI * 0.5
+	_escape_yaw = lerp_angle(_escape_yaw, target_yaw, 1.0 - exp(-2.4 * delta))
+	var launch_share: float = clampf((_escape_time - 0.35) / 0.5, 0.0, 1.0)
+	_escape_speed = minf(_escape_speed + ESCAPE_ACCEL * launch_share * delta, ESCAPE_MAX_SPEED)
+	var fwd: Vector3 = Vector3(-sin(_escape_yaw), 0.0, -cos(_escape_yaw)).normalized()
+	_escape_pos += fwd * _escape_speed * delta
+	# Keep gently centered on the snowy lane Z (~16.35) once rolling east.
+	if _escape_time > 0.6:
+		_escape_pos.z = lerpf(_escape_pos.z, 16.35, 1.0 - exp(-1.8 * delta))
+	var squat: float = -0.025 * launch_share * clampf(1.0 - _escape_speed / ESCAPE_MAX_SPEED, 0.0, 1.0)
+	if police != null:
+		police.set_car_pose(_escape_pos, _escape_yaw, squat)
+	_check_escape_ramming(fwd)
+	_update_escape_camera(delta)
+	if _escape_time >= ESCAPE_FADE_START and hud != null:
+		var fade: float = clampf((_escape_time - ESCAPE_FADE_START) / maxf(ESCAPE_DURATION - ESCAPE_FADE_START, 0.1), 0.0, 1.0)
+		hud.set_fade(fade)
+	if _escape_time >= ESCAPE_DURATION and not _end_shown:
+		evening_stage = EveningStage.ESCAPED
+		_end_shown = true
+		EveningStart.ruined = false
+		if hud != null:
+			hud.set_fear(0.0, 0.0)
+			hud.show_evening_escape(range_stats(), _surviving_party_names())
+		_start_end_tune()
+		var app_ref: Node = _app_node()
+		var is_testing: bool = bool(app_ref.get("testing")) if app_ref != null else false
+		if not is_testing:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _check_escape_ramming(fwd: Vector3) -> void:
+	if _escape_speed < 2.0:
+		return
+	var right: Vector3 = Vector3(-fwd.z, 0.0, fwd.x)
+	var pool: Array[ZombieActor] = active_zombies()
+	for z: ZombieActor in _escape_zombies:
+		if is_instance_valid(z) and not z.is_down() and not pool.has(z):
+			pool.append(z)
+	for actor: ZombieActor in pool:
+		if not is_instance_valid(actor) or actor.is_down() or not actor.visible:
+			continue
+		var rel: Vector3 = Vector3(actor.global_position.x - _escape_pos.x, 0.0, actor.global_position.z - _escape_pos.z)
+		var along: float = rel.dot(fwd)
+		var across: float = rel.dot(right)
+		if along >= -1.2 and along <= 2.65 and absf(across) <= 1.45:
+			var side_sign: float = 1.0 if across >= 0.0 else -1.0
+			var launch_dir: Vector3 = (fwd * 1.15 + right * side_sign * 0.85).normalized()
+			actor.launch_by_car(launch_dir, maxf(_escape_speed * 1.15, 11.5))
+			CharacterWounds.spray(world_node(), actor.chest_point(), (launch_dir + Vector3.UP * 0.45).normalized(), 26, true)
+			if state != null and actor.zombie_id > 0 and state.zombie_alive(actor.zombie_id):
+				state.hit_zombie(actor.zombie_id, FinaleState.PART_HEAD)
+			else:
+				kills += 1
+			escape_kills += 1
+			_escape_shake = 1.0
+			if audio != null:
+				audio.play(&"hit_flesh_1", 1.5, _rng.randf_range(0.76, 0.92))
+				audio.play(&"body_fall", 2.0, _rng.randf_range(0.72, 0.88))
+
+
+func _update_escape_camera(delta: float) -> void:
+	if _escape_camera == null or not is_instance_valid(_escape_camera):
+		return
+	var fwd: Vector3 = Vector3(-sin(_escape_yaw), 0.0, -cos(_escape_yaw)).normalized()
+	var gy: float = arena.ground_height(_escape_pos.x, _escape_pos.z, _escape_pos.y) if arena != null else _escape_pos.y
+	var car_pt: Vector3 = Vector3(_escape_pos.x, gy, _escape_pos.z)
+	var desired_pos: Vector3
+	var look_at_pt: Vector3
+	if _escape_time < 1.15:
+		desired_pos = car_pt + Vector3(5.6, 1.85, -3.7)
+		look_at_pt = car_pt + Vector3(1.2, 0.95, 0.0)
+	else:
+		desired_pos = car_pt - fwd * 6.5 + Vector3(0.0, 2.35, -1.65)
+		look_at_pt = car_pt + fwd * 8.5 + Vector3(0.0, 0.95, 0.0)
+	var shake_amp: float = _escape_shake * 0.16 * GameSettings.screen_shake()
+	var jitter: Vector3 = Vector3(
+		sin(Time.get_ticks_msec() * 0.053) * shake_amp,
+		cos(Time.get_ticks_msec() * 0.067) * shake_amp * 0.8,
+		0.0
+	)
+	if delta <= 0.0:
+		_escape_camera.global_position = desired_pos
+	else:
+		_escape_camera.global_position = _escape_camera.global_position.lerp(desired_pos, 1.0 - exp(-5.5 * delta)) + jitter
+	_escape_camera.look_at(look_at_pt, Vector3.UP)
+
+
+func _surviving_party_names() -> PackedStringArray:
+	var names: PackedStringArray = PackedStringArray()
+	if player != null and player.appearance != null and not player.appearance.display_name.is_empty():
+		names.append(player.appearance.display_name)
+	else:
+		names.append("Hráč")
+	for ai: SurvivorAI in friends:
+		if is_instance_valid(ai) and not ai.is_dead() and not ai.display_name.is_empty():
+			names.append(ai.display_name)
+	return names
 
 
 func _first_living_friend_name() -> String:
@@ -891,40 +1443,128 @@ func _first_living_friend_name() -> String:
 func _tick_evening(delta: float) -> void:
 	if evening_stage == EveningStage.YARD:
 		if player != null and not in_room(player.global_position):
-			evening_stage = EveningStage.TO_CAR
-			if director != null:
-				director.start()
-			_spawn_policeman_rise()
-			if arena != null:
-				var lane_w: Vector3 = arena.on_navigation(Vector3(-14.0, 0.0, 16.5))
-				var lane_e: Vector3 = arena.on_navigation(Vector3(6.5, 0.0, 16.2))
-				var s1: ZombieActor = _spawn_hunting(lane_w, player.global_position, &"common")
-				var s2: ZombieActor = _spawn_hunting(lane_e, player.global_position, &"common")
-				if s1 != null:
-					s1.speed = config.shamble_speed_min * 0.85
-				if s2 != null:
-					s2.speed = config.shamble_speed_min * 0.85
-			if hud != null:
-				hud.set_evening_objective("K autu!")
-			say(_first_living_friend_name(), "K autu!")
+			evening_stage = EveningStage.TO_POLICE
+			if police != null and police.policeman != null:
+				_policeman_risen = false
+				_policeman_call_left = 0.8
+				_set_evening_objective("Zachraň policistu")
+				say(_first_living_friend_name(), "Slyšíte? Žije! Pojď za ním!")
+			else:
+				_trigger_policeman_rise()
 		return
-	if evening_stage == EveningStage.TO_CAR and police != null and not starter_tried and player != null:
-		var dist: float = Vector2(player.global_position.x - police.driver_door_point().x, player.global_position.z - police.driver_door_point().z).length()
-		if dist <= CAR_TRY_DISTANCE:
-			if hud != null:
-				hud.set_evening_objective("Zkus nastartovat")
-			_car_near_time += delta
-			if _car_near_time >= CAR_AUTO_TRY_SEC:
-				try_start_car()
+	if evening_stage == EveningStage.TO_POLICE and not _policeman_risen:
+		if police != null and police.policeman != null and player != null:
+			_policeman_call_left -= delta
+			if _policeman_call_left <= 0.0:
+				police.call_out()
+				_policeman_call_left = POLICEMAN_CALL_GAP
+			var p_dist: float = Vector2(player.global_position.x - police.policeman.global_position.x,
+					player.global_position.z - police.policeman.global_position.z).length()
+			if p_dist <= POLICEMAN_RISE_DISTANCE:
+				_trigger_policeman_rise()
 		else:
-			_car_near_time = 0.0
-	if evening_stage == EveningStage.LAST_STAND and not cut_off_triggered and player != null and player.global_position.z >= CUT_OFF_Z:
+			_trigger_policeman_rise()
+		return
+	if evening_stage == EveningStage.KILL_POLICE:
+		if policeman_zombie == null or not is_instance_valid(policeman_zombie) or policeman_zombie.is_down():
+			_on_policeman_killed()
+	if evening_stage == EveningStage.FIX_HOOD:
+		_tick_hood_repair(delta)
+	if (evening_stage == EveningStage.OPEN_HOOD or evening_stage == EveningStage.FIX_HOOD) and not cut_off_triggered and player != null and player.global_position.z >= CUT_OFF_Z:
 		cut_off_triggered = true
 		if director != null:
 			director.cut_off()
 	_tick_director(delta)
 	_tick_friend_mag_throw(delta)
 	_tick_side_calls(delta)
+
+
+func _tick_hood_repair(delta: float) -> void:
+	if police == null or player == null or is_player_grabbed() or is_player_dead():
+		if hood_working:
+			hood_working = false
+			if police != null:
+				police.set_hood_working(false)
+		return
+	var hood_pos: Vector3 = police.hood_point()
+	var dist: float = Vector2(player.global_position.x - hood_pos.x, player.global_position.z - hood_pos.z).length()
+	var near_hood: bool = dist <= HOOD_WORK_DISTANCE
+	if _hood_hold_input and near_hood:
+		if not hood_working:
+			hood_working = true
+			_hood_crank_left = 0.0
+			police.set_hood_working(true)
+			if gun != null:
+				gun.set_locked(true)
+		hood_progress = minf(hood_progress + delta / HOOD_REPAIR_SEC, 1.0)
+		_hood_crank_left -= delta
+		if _hood_crank_left <= 0.0:
+			_hood_crank_left = HOOD_CRANK_GAP
+			if audio != null:
+				audio.play_at(&"car_starter", police.hood_interact_point(), -1.5, _rng.randf_range(0.95, 1.12), 10.0)
+		if hud != null:
+			hud.set_hood_repair(true, hood_progress, true)
+		if hood_progress >= 1.0:
+			_complete_hood_repair()
+	else:
+		if hood_working:
+			hood_working = false
+			police.set_hood_working(false)
+			if gun != null and not is_player_grabbed():
+				gun.set_locked(false)
+		if dist > HOOD_WORK_DISTANCE + 0.6:
+			hood_progress = 0.0
+		elif hood_progress > 0.0:
+			hood_progress = maxf(hood_progress - HOOD_DECAY_RATE * delta, 0.0)
+		if hud != null:
+			hud.set_hood_repair(near_hood or hood_progress > 0.01, hood_progress, false)
+
+
+func _complete_hood_repair() -> void:
+	engine_running = true
+	hood_working = false
+	hood_progress = 1.0
+	evening_stage = EveningStage.BOARD_CAR
+	if gun != null and not is_player_grabbed():
+		gun.set_locked(false)
+	if hud != null:
+		hud.set_hood_repair(false, 0.0)
+		hud.show_callout("MOTOR BĚŽÍ!", Color(0.56, 0.96, 0.54))
+	if _hood_zone != null and is_instance_valid(_hood_zone):
+		_hood_zone.collision_layer = 0
+	if police != null:
+		police.close_hood_and_start_engine()
+		var rally: Vector3 = police.driver_door_point()
+		for ai: SurvivorAI in friends:
+			if is_instance_valid(ai) and not ai.is_dead():
+				ai.rally_point = rally
+	_set_evening_objective("Nastup do auta")
+	say(_first_living_friend_name(), "Běží to! Všichni do auta, rychle!")
+
+
+func _trigger_policeman_rise() -> void:
+	if _policeman_risen:
+		return
+	_policeman_risen = true
+	_spawn_policeman_rise()
+	if director != null:
+		director.start()
+	if arena != null and player != null:
+		var lane_w: Vector3 = arena.on_navigation(Vector3(-17.0, 0.0, 16.8))
+		var lane_e: Vector3 = arena.on_navigation(Vector3(11.0, 0.0, 16.4))
+		var road_s: Vector3 = arena.on_navigation(Vector3(-2.0, 0.0, 26.0))
+		for pt: Vector3 in [lane_w, lane_e, road_s]:
+			var s: ZombieActor = _spawn_hunting(pt, player.global_position, &"common")
+			if s != null:
+				s.speed = config.shamble_speed_min * 0.95
+	if policeman_zombie != null:
+		evening_stage = EveningStage.KILL_POLICE
+		_set_evening_objective("Zabij policistu")
+		say(_first_living_friend_name(), "Je to jeden z nich! Zastřel ho!")
+	else:
+		evening_stage = EveningStage.TO_CAR
+		_set_evening_objective("Zkus nastartovat")
+		say(_first_living_friend_name(), "Zkus nastartovat to policejní auto!")
 
 
 func _spawn_policeman_rise() -> void:
@@ -936,9 +1576,13 @@ func _spawn_policeman_rise() -> void:
 	var pos: Vector3 = data["position"]
 	var facing: Vector3 = data["facing"]
 	var look: CharacterAppearance = data["appearance"] as CharacterAppearance
-	policeman_zombie = _spawn_extra_zombie(look, pos, facing, &"common", 9090)
+	var toward_player: Vector3 = Vector3(player.global_position.x - pos.x, 0.0, player.global_position.z - pos.z) if player != null else Vector3.ZERO
+	var face: Vector3 = toward_player if toward_player.length() > 0.05 else facing
+	policeman_zombie = _spawn_extra_zombie(look, pos, face, &"common", 9090)
 	if policeman_zombie != null:
-		policeman_zombie.rise(facing)
+		policeman_zombie.rise(face)
+		if audio != null:
+			audio.play_at(&"z_snarl_1", pos + Vector3.UP * 1.1, 1.5, 0.92, 6.0)
 		if player != null:
 			policeman_zombie.hunt(player, player_id)
 

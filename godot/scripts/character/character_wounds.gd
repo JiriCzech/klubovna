@@ -12,8 +12,8 @@ const MAX_PER_RIG: int = 16
 const MAX_STAINS: int = 96
 const TEXTURE_SIZE: int = 64
 const SIZES: Dictionary[int, float] = {Kind.BULLET: 0.075, Kind.BITE: 0.15, Kind.CUT: 0.17}
-const BLOOD_DARK: Color = Color(0.20, 0.012, 0.01)
-const BLOOD_RED: Color = Color(0.42, 0.02, 0.015)
+const BLOOD_DARK: Color = Color(0.24, 0.014, 0.012)
+const BLOOD_RED: Color = Color(0.56, 0.025, 0.018)
 
 static var _textures: Dictionary[int, Texture2D] = {}
 static var _stain_texture: Texture2D = null
@@ -21,7 +21,16 @@ static var _stain_mesh: QuadMesh = null
 static var _drop_mesh: QuadMesh = null
 static var _mist_mesh: QuadMesh = null
 static var _chunk_mesh: QuadMesh = null
-static var _stains: Array[Node3D] = []
+static var _stains: Array = []
+
+
+## Removes references to blood stains that were freed (e.g. after a scene reload).
+static func _prune_stains() -> void:
+	var live: Array = []
+	for entry: Variant in _stains:
+		if is_instance_valid(entry):
+			live.append(entry)
+	_stains = live
 
 
 ## Takes every wound off `rig` (a body that is used again for somebody new).
@@ -137,21 +146,25 @@ static func spray(parent: Node, point: Vector3, direction: Vector3, amount: int,
 		cloud.emitting = true
 
 
-## Dense crimson mist, blood spray, and flying dark-red pieces for a bursting head kill.
+## Dense crimson mist, blood spray, neck fountain, and flying dark-red pieces for a bursting head kill.
 static func head_burst(parent: Node, point: Vector3, direction: Vector3) -> void:
 	if parent == null or not parent.is_inside_tree():
 		return
 	var dir: Vector3 = direction.normalized() if direction.length() > 0.001 else Vector3.UP
-	var drops: GPUParticles3D = _burst(_drops(), 34, 0.95, dir, 1.8, 4.6, 46.0, 10.5)
+	var drops: GPUParticles3D = _burst(_drops(), 44, 1.05, dir, 2.0, 5.2, 48.0, 10.5)
 	parent.add_child(drops)
 	drops.global_position = point
 	drops.emitting = true
-	var cloud: GPUParticles3D = _burst(_mist(), 18, 0.85, dir, 0.45, 1.65, 68.0, 0.5)
+	var fountain: GPUParticles3D = _burst(_drops(), 18, 0.85, (Vector3.UP * 0.85 + dir * 0.35).normalized(), 1.6, 3.6, 34.0, 11.0)
+	parent.add_child(fountain)
+	fountain.global_position = point + Vector3.DOWN * 0.08
+	fountain.emitting = true
+	var cloud: GPUParticles3D = _burst(_mist(), 24, 0.95, dir, 0.5, 1.85, 72.0, 0.45)
 	parent.add_child(cloud)
 	cloud.global_position = point
 	cloud.emitting = true
 	var chunk_dir: Vector3 = (dir * 0.65 + Vector3.UP * 0.35).normalized()
-	var chunks: GPUParticles3D = _burst(_chunks(), 6, 1.05, chunk_dir, 2.0, 4.4, 48.0, 12.5)
+	var chunks: GPUParticles3D = _burst(_chunks(), 10, 1.15, chunk_dir, 2.2, 4.9, 52.0, 12.5)
 	parent.add_child(chunks)
 	chunks.global_position = point
 	chunks.emitting = true
@@ -163,10 +176,11 @@ static func stain(parent: Node, point: Vector3, size: float, max_stains: int = M
 	if parent == null or not parent.is_inside_tree():
 		return
 	var limit: int = maxi(max_stains, 1)
+	_prune_stains()
 	while _stains.size() >= limit:
-		var old: Node3D = _stains.pop_front()
+		var old: Variant = _stains.pop_front()
 		if is_instance_valid(old):
-			old.queue_free()
+			(old as Node3D).queue_free()
 	var ground_pos: Vector3 = point
 	var ground_normal: Vector3 = Vector3.UP
 	var world_3d: World3D = (parent as Node3D).get_world_3d() if parent is Node3D else null
@@ -191,11 +205,33 @@ static func stain(parent: Node, point: Vector3, size: float, max_stains: int = M
 	_stains.append(patch)
 
 
+## Creates a standalone persistent blood stain mesh (not tracked in the combat ring buffer; caller frees it).
+static func create_stain_mesh(size: float, at: Vector3, normal: Vector3 = Vector3.UP, yaw: float = 0.0) -> MeshInstance3D:
+	var patch: MeshInstance3D = MeshInstance3D.new()
+	patch.name = "BloodStain"
+	patch.mesh = _get_stain_mesh()
+	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	patch.layers = ClubhouseRoom.LAYER_STATIC | 4 | 8
+	var up: Vector3 = normal.normalized() if normal.length() > 0.01 else Vector3.UP
+	var side: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+	var basis: Basis = Basis(side, up, side.cross(up)).rotated(up, yaw)
+	patch.transform = Transform3D(basis.scaled(Vector3(size, size, size)), at + up * 0.022)
+	return patch
+
+
+## Queues all active ground blood stains for removal without clearing static texture/mesh caches (safe mid-frame).
+static func clear_scene_stains() -> void:
+	for entry: Variant in _stains:
+		if is_instance_valid(entry):
+			(entry as Node3D).queue_free()
+	_stains.clear()
+
+
 ## Frees all ground blood stains and static caches (used by tests before quitting).
 static func clear_all_stains() -> void:
-	for node: Node3D in _stains:
-		if is_instance_valid(node):
-			node.free()
+	for entry: Variant in _stains:
+		if is_instance_valid(entry):
+			(entry as Node3D).free()
 	_stains.clear()
 	_textures.clear()
 	_stain_texture = null
@@ -208,8 +244,8 @@ static func clear_all_stains() -> void:
 ## Number of valid blood stains currently in the tree.
 static func active_stain_count() -> int:
 	var total: int = 0
-	for node: Node3D in _stains:
-		if is_instance_valid(node) and node.is_inside_tree():
+	for entry: Variant in _stains:
+		if is_instance_valid(entry) and (entry as Node3D).is_inside_tree():
 			total += 1
 	return total
 
@@ -256,7 +292,7 @@ static func _burst(mesh: QuadMesh, amount: int, lifetime: float, direction: Vect
 static func _drops() -> QuadMesh:
 	if _drop_mesh == null:
 		_drop_mesh = QuadMesh.new()
-		_drop_mesh.size = Vector2.ONE * 0.022
+		_drop_mesh.size = Vector2.ONE * 0.032
 		_drop_mesh.material = _particle_material(BLOOD_RED)
 	return _drop_mesh
 
@@ -264,8 +300,8 @@ static func _drops() -> QuadMesh:
 static func _mist() -> QuadMesh:
 	if _mist_mesh == null:
 		_mist_mesh = QuadMesh.new()
-		_mist_mesh.size = Vector2.ONE * 0.16
-		var mat: StandardMaterial3D = _particle_material(Color(BLOOD_RED, 0.45))
+		_mist_mesh.size = Vector2.ONE * 0.22
+		var mat: StandardMaterial3D = _particle_material(Color(BLOOD_RED, 0.58))
 		_mist_mesh.material = mat
 	return _mist_mesh
 
@@ -273,8 +309,8 @@ static func _mist() -> QuadMesh:
 static func _chunks() -> QuadMesh:
 	if _chunk_mesh == null:
 		_chunk_mesh = QuadMesh.new()
-		_chunk_mesh.size = Vector2.ONE * 0.055
-		_chunk_mesh.material = _particle_material(Color(0.24, 0.015, 0.012, 0.96))
+		_chunk_mesh.size = Vector2.ONE * 0.068
+		_chunk_mesh.material = _particle_material(Color(0.28, 0.016, 0.014, 0.96))
 	return _chunk_mesh
 
 

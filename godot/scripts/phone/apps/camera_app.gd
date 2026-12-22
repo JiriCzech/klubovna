@@ -41,7 +41,7 @@ func build() -> void:
 	add_child(_view)
 	_camera = Camera3D.new()
 	_camera.fov = FOV
-	_camera.near = 0.03
+	_camera.near = 0.06
 	_camera.far = 40.0
 	_view.add_child(_camera)
 	_finder = TextureRect.new()

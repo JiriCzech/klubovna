@@ -509,8 +509,8 @@ def build_tea_corner(kit: Kit) -> None:
         _fabric(kit, rng, "Detail", mk.box(0.222, 0.018, 0.022, 0.004), frame @ place((towel_x, rail_y - 0.004, rail_z - 0.35 + stripe)), (0.62, 0.14, 0.12),
                 0.06)
 
-    # The pedal bin by the north wall, east of the counter.
-    bin_at = place((-hx + d + 0.30, hy - 0.20, 0.0))
+    # The pedal bin on the west wall, immediately to the left (south) of the kitchen counter, pedal facing into the room.
+    bin_at = place((-hx + 0.24, c["center_y"] - w * 0.5 - 0.22, 0.0), rot_z_deg=90.0)
     bin_color: Color = (0.34, 0.40, 0.36)
     kit.paint("Furniture", mk.cylinder(0.13, 0.36, 18, 0.01), bin_at @ place((0.0, 0.0, 0.18)), bin_color, "M_Gloss")
     kit.paint("Detail", mk.cylinder(0.136, 0.03, 18, 0.012), bin_at @ place((0.0, 0.0, 0.375)), _tone(bin_color, 0.7), "M_Gloss")

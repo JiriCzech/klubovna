@@ -6,6 +6,8 @@ extends Node3D
 
 ## A round left the barrel: where from and which way (after the scatter).
 signal fired(origin: Vector3, direction: Vector3)
+## A round passed through a zombie into another target behind it.
+signal penetrated_hit(killed_second: bool)
 
 const VIEW_HOLD: Vector3 = Vector3(0.05, -0.19, -0.25)
 const VIEW_LOWERED: Vector3 = Vector3(0.20, -0.40, -0.28)
@@ -49,7 +51,9 @@ const BLOOM_PER_SHOT: float = 0.3
 const BLOOM_SPREAD: float = 1.5
 const BLOOM_CLOSE: float = 6.0
 ## The crosshair shows a hit for this long (s).
-const HIT_FLASH_SECONDS: float = 0.16
+const HIT_FLASH_SECONDS: float = 0.22
+const SHOVE_ANIM_SECONDS: float = 0.28
+const POINT_BLANK_DISTANCE: float = 3.5
 
 var has_gun: bool = false
 ## The right button is held with nothing else to do on it (the game sets it).
@@ -60,6 +64,9 @@ var locked: bool = false
 var bloom: float = 0.0
 var hit_flash: float = 0.0
 var hit_head: bool = false
+var hit_killed: bool = false
+## Current kill streak level fed by `NightFight` for audio punch escalation.
+var streak_level: int = 0
 ## The range: the spare rounds are topped up at every reload, so they never run out.
 var endless: bool = false
 var rounds: int = 0
@@ -92,9 +99,12 @@ var _take_t: float = -1.0
 var _take_from: Transform3D = Transform3D.IDENTITY
 var _fire_left: float = 0.0
 var _reload_left: float = 0.0
+var _reload_total: float = 1.25
 var _recoil_offset: Vector2 = Vector2.ZERO
 var _recoil_vel: Vector2 = Vector2.ZERO
 var _lowered: float = 0.0
+var _shove_t: float = -1.0
+var _empty_clicked: bool = false
 var _busy: bool = false
 var _bob_time: float = 0.0
 var _bullet_holes: Array[MeshInstance3D] = []
@@ -171,6 +181,12 @@ func take(from: Transform3D) -> void:
 	_audio.play(&"slide_rack", -7.0)
 
 
+## Plays a snappy melee pistol-whip sweep on the viewmodel.
+func trigger_shove() -> void:
+	if has_gun and not _busy and not locked:
+		_shove_t = 0.0
+
+
 ## The hands are busy with something else (the phone, the cards, a machine, the menu): the gun hangs low and stays
 ## silent.
 func set_busy(busy: bool) -> void:
@@ -203,20 +219,34 @@ func reloading() -> bool:
 	return _reload_left > 0.0
 
 
+## 0..1 progress through the current reload (0 when not reloading).
+func reload_progress() -> float:
+	if _reload_left <= 0.0 or _reload_total <= 0.001:
+		return 0.0
+	return clampf(1.0 - _reload_left / _reload_total, 0.0, 1.0)
+
+
 ## The trigger. True when a round went.
 func fire() -> bool:
 	if not can_fire():
-		# Clicked a moment too early: the round goes as soon as the gun is ready.
-		if has_gun and not _busy and not locked and _take_t < 0.0 and _reload_left <= 0.0 and rounds > 0 and _fire_left <= FIRE_BUFFER:
+		# Clicked a moment too early: the round goes as soon as the gun (or reload) is ready.
+		if has_gun and not _busy and not locked and _take_t < 0.0 and rounds > 0 \
+				and ((_reload_left <= 0.0 and _fire_left <= FIRE_BUFFER) or (_reload_left > 0.0 and _reload_left <= 0.14)):
 			_queued = true
 		return false
 	_queued = false
 	if rounds <= 0:
+		if _empty_clicked and spare > 0:
+			_empty_clicked = false
+			reload()
+			return false
+		_empty_clicked = true
 		_fire_left = 0.25
 		dry_clicks += 1
 		_pistol.click()
 		_audio.play(&"dry_click", -3.0, _rng.randf_range(0.95, 1.05))
 		return false
+	_empty_clicked = false
 	rounds -= 1
 	shots += 1
 	_fire_left = _config.fire_interval
@@ -262,17 +292,22 @@ func reload() -> bool:
 	spare -= moved
 	if endless:
 		spare = _config.magazine_size * SPARE_MAGAZINES
-	_reload_left = _config.reload_seconds
+	_reload_total = maxf(_config.reload_seconds, 0.4)
+	_reload_left = _reload_total
+	_empty_clicked = false
 	_queued = false
-	_pistol.reload(_config.reload_seconds)
+	if _pistol != null:
+		_pistol.reload(_reload_total)
 	return true
 
 
-## "8 / 16" for the corner of the screen, with the reload key when the magazine is empty; "" without a gun.
+## "8 / 16" for the corner of the screen, "Přebíjím…" while swapping magazines, or "" without a gun.
 func ammo_text() -> String:
 	if not has_gun:
 		return ""
-	return "%d / %d" % [rounds, spare] + ("  [R]" if rounds == 0 and spare > 0 and _reload_left <= 0.0 else "")
+	if _reload_left > 0.0:
+		return "Přebíjím…  (%d)" % spare
+	return "%d / %d" % [rounds, spare] + ("  [R]" if rounds == 0 and spare > 0 else "")
 
 
 ## How far the gun is up at the eye (0 to 1), and how much the look slows down with it.
@@ -314,11 +349,19 @@ func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
 				last_hit = String(part)
 				hit_flash = 1.0
 				hit_head = part == FinaleState.PART_HEAD
+				hit_killed = false
 			else:
 				penetrations += 1
 			var killed: bool = false
+			var is_point_blank: bool = hit_pos.distance_to(origin) < POINT_BLANK_DISTANCE
 			if _yard != null:
-				killed = _yard.hit_figure(actor, part, hit_pos, hit_normal, aim, damage_scale, bone_name)
+				killed = _yard.hit_figure(actor, part, hit_pos, hit_normal, aim, damage_scale, bone_name, is_point_blank, streak_level)
+			if seg_index == 0:
+				hit_killed = killed
+			else:
+				if killed:
+					hit_killed = true
+				penetrated_hit.emit(killed)
 			if actor != null:
 				exclude.append_array(actor.hitbox_rids())
 			# A killing round or limb hit passes through into the next target at reduced damage.
@@ -457,13 +500,17 @@ func _process(delta: float) -> void:
 		return
 	_fire_left = maxf(_fire_left - delta, 0.0)
 	_reload_left = maxf(_reload_left - delta, 0.0)
-	if _queued and not locked and _fire_left <= 0.0:
+	if _queued and not locked and _reload_left <= 0.0 and _fire_left <= 0.0:
 		_queued = false
 		fire()
 	if _take_t >= 0.0:
 		_take_t += delta / TAKE_SECONDS
 		if _take_t >= 1.0:
 			_take_t = -1.0
+	if _shove_t >= 0.0:
+		_shove_t += delta / SHOVE_ANIM_SECONDS
+		if _shove_t >= 1.0:
+			_shove_t = -1.0
 	# Second-order damped recoil spring on the view angle; camera shake itself lives in `FightFeedback`.
 	if _recoil_offset.length_squared() > 0.00000001 or _recoil_vel.length_squared() > 0.00001:
 		var old_offset: Vector2 = _recoil_offset
@@ -518,8 +565,15 @@ func _update_view(delta: float, camera: Camera3D) -> void:
 	var bob: Vector3 = Vector3(sin(_bob_time) * 0.008, -absf(cos(_bob_time)) * 0.010, 0.0) * sway
 	var up: float = smoothstep(0.0, 1.0, _aim)
 	var place: Vector3 = VIEW_HOLD.lerp(VIEW_AIM, up).lerp(VIEW_LOWERED, smoothstep(0.0, 1.0, _lowered)) + bob * (1.0 - 0.7 * up)
+	var shove_xform: Transform3D = Transform3D.IDENTITY
+	if _shove_t >= 0.0:
+		var pulse: float = sin(clampf(_shove_t, 0.0, 1.0) * PI)
+		var shove_pos: Vector3 = Vector3(-0.16 * pulse, 0.04 * pulse, -0.14 * pulse)
+		var shove_rot: Basis = Basis(Vector3.UP, deg_to_rad(52.0) * pulse) * Basis(Vector3.BACK, deg_to_rad(28.0) * pulse)
+		shove_xform = Transform3D(shove_rot, shove_pos)
+	var reload_xform: Transform3D = _reload_viewmodel_transform()
 	var view: Transform3D = camera.global_transform * Transform3D(Basis(Vector3.UP, 0.03 * (1.0 - up)) * Basis(Vector3.RIGHT, -0.5 * _lowered), place) \
-			* _pistol.kick_transform()
+			* reload_xform * shove_xform * _pistol.kick_transform()
 	if _take_t >= 0.0:
 		var t: float = smoothstep(0.0, 1.0, _take_t)
 		hold.weight = t
@@ -527,3 +581,26 @@ func _update_view(delta: float, camera: Camera3D) -> void:
 	else:
 		hold.weight = 1.0
 		hold.goal = view
+
+
+## Tactile 4-phase reload motion: cant/expose magwell -> dip for fresh mag -> snappy mag-slap jolt -> slide-rack settle.
+func _reload_viewmodel_transform() -> Transform3D:
+	if _reload_left <= 0.0:
+		return Transform3D.IDENTITY
+	var p: float = reload_progress()
+	var cant_in: float = smoothstep(0.0, 0.22, p)
+	var cant_out: float = 1.0 - smoothstep(0.76, 1.0, p)
+	var cant: float = cant_in * cant_out
+	# Dip slightly while swapping, then a crisp upward bump at ~0.68 when the magazine clicks home.
+	var dip: float = sin(clampf((p - 0.12) / 0.56, 0.0, 1.0) * PI)
+	var mag_slap: float = sin(clampf((p - 0.62) / 0.14, 0.0, 1.0) * PI)
+	var slide_pop: float = sin(clampf((p - 0.80) / 0.14, 0.0, 1.0) * PI)
+	var pos: Vector3 = Vector3(
+		0.045 * cant - 0.012 * slide_pop,
+		-0.055 * dip + 0.034 * mag_slap + 0.010 * slide_pop,
+		0.032 * cant + 0.024 * slide_pop
+	)
+	var rot: Basis = Basis(Vector3.BACK, deg_to_rad(32.0 * cant - 7.0 * slide_pop)) \
+			* Basis(Vector3.RIGHT, deg_to_rad(18.0 * cant + 9.0 * mag_slap - 6.0 * slide_pop)) \
+			* Basis(Vector3.UP, deg_to_rad(-10.0 * cant))
+	return Transform3D(rot, pos)

@@ -183,14 +183,28 @@ func choose(thread_id: String, index: int) -> bool:
 
 
 ## A message from `role` that the game sends into a thread while it runs (G3: "on the way"). It comes
-## after the usual typing pause, behind any message already on its way. False for an unknown thread,
-## a role that is not a member, or no text.
-func post(thread_id: String, role: String, text: String) -> bool:
+## after the usual typing pause, behind any message already on its way. When `next_node` is provided
+## (either a valid node id or `"__clear__"` to drop stale unanswered choices), the thread moves to that node
+## immediately so old earlier replies cannot linger under a new event message.
+func post(thread_id: String, role: String, text: String, next_node: String = "") -> bool:
 	var found: Dictionary = _thread(thread_id)
 	if found.is_empty() or text.strip_edges().is_empty() or not (found["members"] as Array).has(role):
 		return false
+	if next_node == "__clear__":
+		found["node"] = ""
+	elif not next_node.is_empty() and _nodes[thread_id].has(next_node):
+		found["node"] = next_node
 	_enqueue(found, role, text)
 	return true
+
+
+## Moves a thread directly to `node_id` (or `""` to clear any remaining reply choices).
+func set_node(thread_id: String, node_id: String) -> void:
+	var found: Dictionary = _thread(thread_id)
+	if found.is_empty():
+		return
+	if node_id.is_empty() or _nodes[thread_id].has(node_id):
+		found["node"] = node_id
 
 
 ## The player sends a photo (a file) into a thread: it shows as their message, and the thread answers

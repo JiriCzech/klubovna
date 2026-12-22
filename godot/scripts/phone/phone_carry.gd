@@ -22,7 +22,7 @@ const REACH_SHARE: float = 0.9
 const POCKET: Vector3 = Vector3(0.14, 0.9, 0.0)
 ## Camera mode: where the phone is held, from the eyes in the view's own axes (right, up, back), so its
 ## lens looks where the eyes look; and how long the view takes to go to the eyes and back to the phone.
-const CAMERA_HOLD: Vector3 = Vector3(0.0, -0.035, -0.27)
+const CAMERA_HOLD: Vector3 = Vector3(0.0, -0.032, -0.29)
 const AIM_SEC: float = 0.3
 
 var device: PhoneDevice = null
@@ -144,12 +144,17 @@ func key(keycode: Key) -> bool:
 	return is_ready() and device.os.key(keycode)
 
 
+func _ready() -> void:
+	# Run after PlayerController and animations so aiming phone + lens never lag by a frame while walking.
+	process_priority = 50
+
+
 func _process(delta: float) -> void:
 	if device == null:
 		return
-	device.tick(delta)
 	if _aiming and _amount >= 1.0:
 		_follow_view()
+	device.tick(delta)
 	if _amount == _wanted:
 		if _amount <= 0.0:
 			_park()
@@ -213,15 +218,16 @@ static func _facing(point: Vector3, eye: Vector3) -> Transform3D:
 	return Transform3D(Basis(side, facing.cross(side), facing), point)
 
 
-## Camera mode: the phone before the eyes where the view looks, its screen to the eyes.
+## Camera mode: the phone rigidly anchored before the eyes where the view looks (no shoulder-bob yanking
+## while walking, and applied before `device.tick()` so the rear camera lens never lags by a frame).
 func _follow_view() -> void:
 	var turn: Basis = Basis.looking_at(holder.view_direction(), Vector3.UP)
-	_goal = _within_reach(Transform3D(turn, holder.eye_position() + turn * CAMERA_HOLD))
+	_goal = Transform3D(turn, holder.eye_position() + turn * CAMERA_HOLD)
+	device.global_transform = _goal
 	var hold: CharacterPhoneHold = _hold()
 	if hold != null:
+		hold.attach = 0.0
 		hold.goal = _goal
-	else:
-		device.global_transform = _goal
 
 
 ## The phone at `xform`, moved towards the shoulder until the wrist is within the arm's reach.

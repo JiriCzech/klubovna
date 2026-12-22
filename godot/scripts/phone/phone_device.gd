@@ -51,7 +51,8 @@ func setup(names: Dictionary[String, String], data_dir: String = "user://") -> v
 	_add_camera_bump()
 	lens = Node3D.new()
 	lens.name = "Lens"
-	lens.position = Vector3(-0.0215, 0.061, -SIZE.z * 0.5 - 0.004)
+	# Clear of the phone back, camera bump and cradling fingers so walking never clips them into the viewfinder.
+	lens.position = Vector3(-0.0215, 0.061, -SIZE.z * 0.5 - 0.034)
 	add_child(lens)
 
 	screen_viewport = SubViewport.new()

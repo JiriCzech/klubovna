@@ -32,6 +32,25 @@ var snowfall_override: float = -1.0
 ## Holds the gust at this strength (0..1) when not negative, for look checks.
 var gust_override: float = -1.0
 
+const RUINED_FOG_BEGIN: float = 2.2
+const RUINED_FOG_END: float = 18.0
+const RUINED_FOG_COLOR: Color = Color(0.11, 0.135, 0.19)
+const RUINED_CORPSES: Array[Dictionary] = [
+	{"pos": Vector3(-1.55, 0.0, 6.20), "facing": Vector3(-0.6, 0.0, 0.8), "fall": Vector3(0.4, 0.0, 0.9), "seed": 6101, "stain": 1.35},
+	{"pos": Vector3(-3.35, 0.0, 6.95), "facing": Vector3(0.7, 0.0, 0.7), "fall": Vector3(-0.8, 0.0, 0.5), "seed": 6203, "stain": 1.25},
+	{"pos": Vector3(-0.35, 0.0, 7.55), "facing": Vector3(-0.9, 0.0, 0.4), "fall": Vector3(0.9, 0.0, -0.3), "seed": 6311, "stain": 1.40},
+	{"pos": Vector3(-2.45, 0.0, 8.45), "facing": Vector3(0.3, 0.0, -0.9), "fall": Vector3(-0.5, 0.0, 0.8), "seed": 6427, "stain": 1.30},
+	{"pos": Vector3(0.75, 0.0, 6.45), "facing": Vector3(-0.5, 0.0, -0.8), "fall": Vector3(0.7, 0.0, 0.7), "seed": 6551, "stain": 1.15},
+	{"pos": Vector3(-4.10, 0.0, 8.70), "facing": Vector3(0.8, 0.0, -0.5), "fall": Vector3(-0.6, 0.0, -0.7), "seed": 6673, "stain": 1.20},
+]
+const RUINED_EXTRA_STAINS: Array[Dictionary] = [
+	{"pos": Vector3(-2.00, 0.0, 5.45), "size": 1.45, "yaw": 0.4},
+	{"pos": Vector3(-2.15, 0.0, 4.75), "size": 1.10, "yaw": 1.8},
+	{"pos": Vector3(-1.10, 0.0, 7.10), "size": 1.05, "yaw": 2.7},
+	{"pos": Vector3(-2.85, 0.0, 7.75), "size": 1.25, "yaw": 4.1},
+	{"pos": Vector3(-2.05, 0.0, 9.25), "size": 1.35, "yaw": 5.2},
+]
+
 var _room: ClubhouseRoom = null
 var _arena: FinaleArena = null
 var _time: float = 0.0
@@ -40,6 +59,8 @@ var _gust_length: float = 3.2
 var _dust: Array[GPUParticles3D] = []
 var _ruined_boards: NightBoards = null
 var _ruined_police: NightPolice = null
+var _ruined_corpses: Array[ZombieActor] = []
+var _ruined_stains: Array[MeshInstance3D] = []
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -98,6 +119,60 @@ func set_ruined(world: Node) -> void:
 			world.add_child(_ruined_police)
 			_ruined_police.setup(_room, world, null)
 			_ruined_police.place_aftermath_ready(true)
+		_spawn_ruined_aftermath_details(world)
+	if _room != null and _room.environment != null:
+		_room.environment.fog_enabled = true
+		_room.environment.fog_mode = Environment.FOG_MODE_DEPTH
+		_room.environment.fog_light_color = RUINED_FOG_COLOR
+		_room.environment.fog_light_energy = 1.0
+		_room.environment.fog_density = 1.0
+		_room.environment.fog_depth_begin = RUINED_FOG_BEGIN
+		_room.environment.fog_depth_end = RUINED_FOG_END
+		_room.environment.fog_depth_curve = 0.78
+		_room.environment.fog_sky_affect = 0.88
+
+
+func _spawn_ruined_aftermath_details(world: Node) -> void:
+	if world == null or _arena == null or not _ruined_corpses.is_empty():
+		return
+	var catalog: CharacterCatalog = CharacterCatalog.load_default()
+	var cfg: FinaleConfig = FinaleConfig.load_default()
+	var ages: Array[int] = [25, 40, 60]
+	for idx: int in range(RUINED_CORPSES.size()):
+		var spec: Dictionary = RUINED_CORPSES[idx]
+		var pos: Vector3 = spec["pos"]
+		var gy: float = _arena.ground_height(pos.x, pos.z, -0.24)
+		var ground_pt: Vector3 = Vector3(pos.x, gy + 0.02, pos.z)
+		var seed_val: int = int(spec["seed"])
+		var actor: ZombieActor = ZombieActor.new()
+		actor.name = "RuinedCorpse_%d" % idx
+		actor.config = cfg
+		actor.decay = 0.95
+		actor.look_seed = seed_val
+		actor.appearance = CharacterGenerator.random_appearance(seed_val, catalog, ages) if catalog != null else CharacterAppearance.new()
+		world.add_child(actor)
+		NightYard.mark_yard(actor)
+		ClubhouseRoom.mark_dynamic(actor)
+		actor.place(ground_pt, spec["facing"])
+		actor.die(spec["fall"], idx % 2 == 0, false)
+		actor._fall = 1.0
+		actor._push = Vector3.ZERO
+		actor._apply_fall()
+		if actor.rig != null:
+			actor.rig.set_animation_speed(0.0)
+		if actor.action != null:
+			actor.action.active = false
+		actor.set_physics_process(false)
+		_ruined_corpses.append(actor)
+		var pool: MeshInstance3D = CharacterWounds.create_stain_mesh(float(spec["stain"]), ground_pt, Vector3.UP, float(idx) * 1.17)
+		world.add_child(pool)
+		_ruined_stains.append(pool)
+	for extra: Dictionary in RUINED_EXTRA_STAINS:
+		var ep: Vector3 = extra["pos"]
+		var egy: float = _arena.ground_height(ep.x, ep.z, -0.24)
+		var stain: MeshInstance3D = CharacterWounds.create_stain_mesh(float(extra["size"]), Vector3(ep.x, egy, ep.z), Vector3.UP, float(extra["yaw"]))
+		world.add_child(stain)
+		_ruined_stains.append(stain)
 
 
 func clear_ruined() -> void:
@@ -107,12 +182,23 @@ func clear_ruined() -> void:
 	if _ruined_police != null and is_instance_valid(_ruined_police):
 		_ruined_police.queue_free()
 		_ruined_police = null
+	for corpse: ZombieActor in _ruined_corpses:
+		if is_instance_valid(corpse):
+			corpse.queue_free()
+	_ruined_corpses.clear()
+	for stain: MeshInstance3D in _ruined_stains:
+		if is_instance_valid(stain):
+			stain.queue_free()
+	_ruined_stains.clear()
+	CharacterWounds.clear_scene_stains()
 	if _room != null:
 		_room.set_curtains_tucked("front_window", 0.0)
 	if _arena != null:
 		_arena.set_street_power(1.0)
 		_arena.set_gate_open(0.0)
 		_arena.set_aftermath(false)
+		if _room != null and _room.environment != null:
+			_arena.apply_fog(_room.environment)
 
 
 ## The light under the windows follows the room's lights (call after changing them).

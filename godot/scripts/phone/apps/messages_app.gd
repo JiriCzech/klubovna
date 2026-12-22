@@ -5,11 +5,18 @@ extends PhoneApp
 
 const BUBBLE_WIDTH: float = 292.0
 const PHOTO_WIDTH: float = 168.0        # a sent photo in its bubble
+const PICKER_COLUMNS: int = 3
+const PICKER_GAP: float = 4.0
 
 var _list_page: Control = null
 var _rows: VBoxContainer = null
 var _thread_page: Control = null
 var _thread_title: Label = null
+var _attach_btn: Button = null
+var _photo_picker: Control = null
+var _picker_grid: GridContainer = null
+var _picker_empty: VBoxContainer = null
+var _picker_tiles: Array[Button] = []
 var _scroll: ScrollContainer = null
 var _bubbles: VBoxContainer = null
 var _typing: Label = null
@@ -38,6 +45,13 @@ func build() -> void:
 	_thread_page.visible = false
 	var bar: Control = PhoneUi.header("", _show_list)
 	_thread_title = bar.get_node("Title")
+	_thread_title.size = Vector2(PhoneUi.SCREEN.x - 178.0, PhoneUi.HEADER_H)
+	_attach_btn = PhoneUi.button("Fotka", 16, PhoneUi.COL_ACCENT, Color(1.0, 1.0, 1.0), 14.0, open_photo_picker)
+	_attach_btn.name = "AttachPhoto"
+	_attach_btn.add_theme_stylebox_override("normal", PhoneUi.box(Color(1.0, 1.0, 1.0), 14.0, 10.0, 5.0, PhoneUi.COL_ACCENT))
+	_attach_btn.position = Vector2(size.x - 104.0, 12.0)
+	_attach_btn.size = Vector2(92.0, 36.0)
+	bar.add_child(_attach_btn)
 	_thread_page.add_child(bar)
 	_scroll = ScrollContainer.new()
 	_scroll.position = Vector2(0.0, PhoneUi.HEADER_H)
@@ -55,6 +69,7 @@ func build() -> void:
 	_choices.add_theme_constant_override("separation", 8)
 	_choices.size = Vector2(size.x - 28.0, 0.0)
 	_thread_page.add_child(_choices)
+	_build_photo_picker()
 	os.messages.message_added.connect(_on_message)
 	os.messages.typing_changed.connect(_on_typing)
 	_fill_list()
@@ -74,6 +89,9 @@ func closed() -> void:
 
 
 func back() -> bool:
+	if _photo_picker != null and _photo_picker.visible:
+		_photo_picker.visible = false
+		return true
 	if _thread_page.visible:
 		_show_list()
 		return true
@@ -89,12 +107,97 @@ func tick(_delta: float) -> void:
 ## Opens one thread.
 func show_thread(thread_id: String) -> void:
 	_thread_id = thread_id
+	if _photo_picker != null:
+		_photo_picker.visible = false
 	_list_page.visible = false
 	_thread_page.visible = true
 	_thread_title.text = os.messages.title(thread_id)
 	os.messages.viewing = thread_id
 	os.messages.mark_read(thread_id)
 	_fill_thread()
+
+
+func attach_button_center() -> Vector2:
+	return PhoneUi.center_of(_attach_btn) if _attach_btn != null else Vector2(-1.0, -1.0)
+
+
+func is_photo_picker_open() -> bool:
+	return _photo_picker != null and _photo_picker.visible
+
+
+func open_photo_picker() -> void:
+	if _photo_picker == null or _thread_id.is_empty():
+		return
+	for tile: Button in _picker_tiles:
+		tile.queue_free()
+	_picker_tiles.clear()
+	var files: PackedStringArray = PackedStringArray()
+	var folder: String = os.photos_dir()
+	if DirAccess.dir_exists_absolute(folder):
+		for file: String in DirAccess.get_files_at(folder):
+			if file.get_extension().to_lower() == "png":
+				files.append(folder.path_join(file))
+	files.sort()
+	files.reverse()
+	var side: float = floorf((size.x - PICKER_GAP * (PICKER_COLUMNS - 1)) / PICKER_COLUMNS)
+	for path: String in files:
+		var tile: Button = Button.new()
+		tile.flat = true
+		tile.focus_mode = Control.FOCUS_NONE
+		tile.custom_minimum_size = Vector2(side, side)
+		tile.pressed.connect(_attach_and_send.bind(path))
+		var picture: TextureRect = TextureRect.new()
+		picture.texture = _photo_thumb(path)
+		picture.size = Vector2(side, side)
+		picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		picture.clip_contents = true
+		picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tile.add_child(picture)
+		_picker_grid.add_child(tile)
+		_picker_tiles.append(tile)
+	_picker_empty.visible = files.is_empty()
+	_photo_picker.visible = true
+	os.play(&"phone_tap")
+
+
+func _build_photo_picker() -> void:
+	_photo_picker = Panel.new()
+	_photo_picker.size = size
+	_photo_picker.add_theme_stylebox_override("panel", PhoneUi.box(PhoneUi.COL_PAGE, 0.0))
+	_photo_picker.visible = false
+	_thread_page.add_child(_photo_picker)
+	_photo_picker.add_child(PhoneUi.header("Přiložit fotku", func() -> void:
+		_photo_picker.visible = false))
+	var picker_scroll: ScrollContainer = ScrollContainer.new()
+	picker_scroll.position = Vector2(0.0, PhoneUi.HEADER_H + PICKER_GAP)
+	picker_scroll.size = Vector2(size.x, size.y - PhoneUi.HEADER_H - PICKER_GAP)
+	picker_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_photo_picker.add_child(picker_scroll)
+	_picker_grid = GridContainer.new()
+	_picker_grid.columns = PICKER_COLUMNS
+	_picker_grid.add_theme_constant_override("h_separation", int(PICKER_GAP))
+	_picker_grid.add_theme_constant_override("v_separation", int(PICKER_GAP))
+	picker_scroll.add_child(_picker_grid)
+	_picker_empty = VBoxContainer.new()
+	_picker_empty.position = Vector2(36.0, size.y * 0.36)
+	_picker_empty.size = Vector2(size.x - 72.0, 140.0)
+	_picker_empty.add_theme_constant_override("separation", 16)
+	_photo_picker.add_child(_picker_empty)
+	var note: Label = PhoneUi.label("Zatím nemáš žádné fotky.", 19, PhoneUi.COL_TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_picker_empty.add_child(note)
+	var open_cam: Button = PhoneUi.button("Otevřít Foťák", 18, PhoneUi.COL_TEXT_LIGHT, PhoneUi.COL_ACCENT, 18.0, func() -> void:
+		_photo_picker.visible = false
+		os.open_app(&"camera"))
+	open_cam.custom_minimum_size = Vector2(220.0, 46.0)
+	_picker_empty.add_child(open_cam)
+
+
+func _attach_and_send(path: String) -> void:
+	_photo_picker.visible = false
+	if not _thread_id.is_empty():
+		os.send_photo(_thread_id, path)
 
 
 ## The thread on the screen ("" = the list).

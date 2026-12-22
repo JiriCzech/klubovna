@@ -12,7 +12,7 @@ extends RefCounted
 ##        -> BREAK   (the front window holds; a short quiet)
 ##        -> BOARD_EAST (the east window breaks in, arms reach through; "Zabedni i to druhé")
 ##        -> SEALED  (both windows hold; a breath)
-##        -> CRATE   ("Otevři dědovu bednu": the lock knocked off with the crowbar, the lid pulled up)
+##        -> CRATE   ("Otevři dědovu bednu": unlocked with the key from the vase, the lid pulled up)
 ##        -> GUNS    (the lid is up; "Vezmi si pistoli")
 ##        -> ARMED   (the pistol is in the hand; a short quiet)
 ##        -> POLICE  (the patrol car comes, the shooting, the silence)
@@ -39,23 +39,23 @@ const MESSAGE_TEXT: String = "Jste v pořádku? Nejezděte domů. Lidi venku se 
 const AFTER_READ_SEC: float = 3.0
 const UNREAD_SEC: float = 20.0
 ## In the dark: the friends' lines, the nudge to the window, and the figures that come without a look.
-const SHRUG_AT: float = 2.5
-const TORCH_AT: float = 6.5
-const NUDGE_AT: float = 15.0
-const UNSEEN_FIGURES_AT: float = 28.0
+const SHRUG_AT: float = 1.8
+const TORCH_AT: float = 4.2
+const NUDGE_AT: float = 8.5
+const UNSEEN_FIGURES_AT: float = 3.5
 ## After the look: a friend's gasp; the banging starts when a figure is at the door, at the latest after this long.
-const GASP_AT: float = 1.6
-const WALK_MOST_SEC: float = 22.0
+const GASP_AT: float = 1.0
+const WALK_MOST_SEC: float = 13.0
 ## The quiet between the front window's last nail and the east window breaking in.
-const BREAK_AFTER_SEC: float = 4.8
+const BREAK_AFTER_SEC: float = 3.5
 ## In that quiet something hits the east window's glass twice (the pane cracks), and a friend hears the first blow.
-const BLOW_AT: PackedFloat32Array = [1.4, 3.1]
+const BLOW_AT: PackedFloat32Array = [1.0, 2.2]
 const LINE_BLOW: String = "Ticho. Slyšíte to?"
 ## The breath after the last board, the quiet with the pistol in the hand before the siren, and when a friend
-## hears it.
-const SEALED_QUIET_SEC: float = 4.0
-const ARMED_QUIET_SEC: float = 6.0
-const SIREN_HEARD_AT: float = 2.4
+## hears it (the police now start rolling right when the crate opens).
+const SEALED_QUIET_SEC: float = 2.4
+const ARMED_QUIET_SEC: float = 0.0
+const SIREN_HEARD_AT: float = 1.0
 
 const LINE_SHRUG: String = "To je jen výpadek, ne?"
 const LINE_TORCH: String = "Kdo má baterku?"
@@ -70,10 +70,11 @@ const LINE_BOARD: String = "Zabedni to!"
 const OBJECTIVE_CRATE: String = "Otevři dědovu bednu"
 const OBJECTIVE_GUN: String = "Vezmi si pistoli"
 const OBJECTIVE_OUT: String = "Odemkni a jdi ven"
-const LINE_CRATE: String = "Dědova bedna! Uraz ten zámek."
+const LINE_CRATE: String = "Dědova bedna! Je zamčená… klíč bývá ve staré váze!"
 const LINE_GUNS: String = "Děda měl pistole?!"
 const LINE_SIREN: String = "Slyšíte? Policajti!"
-const HINT_GUN: String = "[LTM] Střílet    [R] Nabít"
+const LINE_SIREN_FAR: String = "Počkat… slyšíte z dálky sirénu?"
+const HINT_GUN: String = "[LTM] Střílet   [PTM] Mířit   [R] Nabít   [F/Q] Odstrčit"
 
 var stage: Stage = Stage.IDLE
 ## Seconds in the current stage.
@@ -85,12 +86,16 @@ var _blows: int = 0                  # blows on the east window's glass in the B
 var _read_for: float = -1.0          # seconds since the message was read (-1 = not yet)
 var _said: Dictionary[String, bool] = {}
 var _walk_time: float = 0.0
+var _police_finished: bool = false
+var _siren_said: bool = false
 
 
 ## Starts the turn (Mum's message goes out). False when it already runs.
 func start() -> bool:
 	if stage != Stage.IDLE:
 		return false
+	_police_finished = false
+	_siren_said = false
 	_set_stage(Stage.MESSAGE)
 	return true
 
@@ -137,6 +142,14 @@ func door_locked() -> bool:
 	return stage >= Stage.BOARD_FRONT and stage < Stage.OPEN
 
 
+## Called when the distant police siren begins while the player approaches grandpa's crate.
+func notify_distant_siren() -> void:
+	if _siren_said:
+		return
+	_siren_said = true
+	line.emit(1, LINE_SIREN_FAR)
+
+
 ## The crate's lid gave.
 func crate_opened() -> void:
 	if stage == Stage.CRATE:
@@ -147,13 +160,17 @@ func crate_opened() -> void:
 ## The player took a pistol out of the crate.
 func gun_taken() -> void:
 	if stage == Stage.GUNS:
-		_set_stage(Stage.ARMED)
 		hint.emit(HINT_GUN)
+		if _police_finished:
+			_set_stage(Stage.CALL)
+		else:
+			_set_stage(Stage.POLICE)
 
 
 ## It has gone quiet outside after the shooting.
 func police_done() -> void:
-	if stage == Stage.POLICE:
+	_police_finished = true
+	if stage == Stage.POLICE or stage == Stage.ARMED:
 		_set_stage(Stage.CALL)
 
 
@@ -193,7 +210,7 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 			_say_once("shrug", SHRUG_AT, 0, LINE_SHRUG)
 			if _say_once("torch", TORCH_AT, 1, LINE_TORCH):
 				hint.emit(HINT_TORCH)
-			if looking_out and time > 1.0:
+			if looking_out and time > 0.4:
 				_send_figures()
 				_set_stage(Stage.SEEN)
 				return
@@ -219,11 +236,17 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 			if time >= SEALED_QUIET_SEC:
 				_set_stage(Stage.CRATE)
 				line.emit(0, LINE_CRATE)
+		Stage.GUNS:
+			if not _siren_said and time >= SIREN_HEARD_AT:
+				_siren_said = true
+				line.emit(1, LINE_SIREN)
 		Stage.ARMED:
 			if time >= ARMED_QUIET_SEC:
 				_set_stage(Stage.POLICE)
 		Stage.POLICE:
-			_say_once("siren", SIREN_HEARD_AT, 1, LINE_SIREN)
+			if not _siren_said and time >= SIREN_HEARD_AT:
+				_siren_said = true
+				line.emit(1, LINE_SIREN)
 
 
 func _send_figures() -> void:

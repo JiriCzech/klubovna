@@ -124,7 +124,7 @@ def _pack(margin: float) -> None:
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.select_all(action="SELECT")
     try:
-        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="AABB")
+        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="CONCAVE")
     except TypeError:
         bpy.ops.uv.pack_islands(rotate=True, margin=margin)
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -245,24 +245,30 @@ def make_lights(info: Dict[str, Any]) -> Dict[str, List[bpy.types.Object]]:
     for index, bulb in enumerate(info["bulbs"]):
         if index % L.FAIRY_BAKE_EVERY:
             continue
-        light = _light("Fairy_%03d" % index, "POINT", (bulb.x, bulb.y, bulb.z - 0.024), L.WARM_BULB, L.FAIRY_BAKE_POWER_W * L.FAIRY_BAKE_EVERY, collection)
-        light.data.shadow_soft_size = 0.02
+        # Pull each baked fairy point light slightly off the walls/chimney and below the ceiling so
+        # inverse-square falloff creates a warm ambient wash instead of blowing out brick/plank hotspots.
+        inward = Vector((-bulb.x, -bulb.y, 0.0))
+        if inward.length > 0.01:
+            inward = inward.normalized() * 0.09
+        loc = (bulb.x + inward.x, bulb.y + inward.y, bulb.z - 0.055)
+        light = _light("Fairy_%03d" % index, "POINT", loc, L.WARM_BULB, L.FAIRY_BAKE_POWER_W * L.FAIRY_BAKE_EVERY, collection)
+        light.data.shadow_soft_size = 0.14
         fairy.append(light)
     lamp = L.FLOOR_LAMP
     bulb = _light("FloorLamp", "POINT", (lamp["position"][0], lamp["position"][1], lamp["height"] - 0.14), L.WARM_BULB,
                   lamp["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
-    bulb.data.shadow_soft_size = 0.03
+    bulb.data.shadow_soft_size = 0.12
     # Moonlight through the window: a sun lamp, so the strength is already in W/m2.
     moon = _light("Moon", "SUN", (L.HALF_X + 3.0, L.WINDOW["center_y"], 3.0), L.MOON, L.MOON_LIGHT["strength"], collection)
     moon.data.angle = math.radians(3.0)
     moon.rotation_mode = "QUATERNION"
     moon.rotation_quaternion = Vector(L.MOON_LIGHT["direction"]).normalized().to_track_quat("-Z", "Y")
     fire = _light("Fire_Stove", "POINT", L.FIRE_LIGHT["position"], L.FIRE_LIGHT["color"], L.FIRE_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
-    fire.data.shadow_soft_size = 0.07
+    fire.data.shadow_soft_size = 0.13
     key = _light("Key_Pendant", "SPOT", L.KEY_LIGHT["position"], L.KEY_LIGHT["color"], L.KEY_LIGHT["energy"] * L.GODOT_ENERGY_TO_WATTS, collection)
     key.data.spot_size = math.radians(2.0 * L.KEY_LIGHT["angle_deg"])
-    key.data.spot_blend = 0.35
-    key.data.shadow_soft_size = 0.05
+    key.data.spot_blend = 0.65
+    key.data.shadow_soft_size = 0.14
     return {"moon": [moon], "fairy": fairy, "floor": [bulb], "key": [key], "fire": [fire]}
 
 

@@ -13,8 +13,9 @@ const DOOR_DEPTH: float = 0.45
 ## A friend waits this far out on the porch (`ClubhouseRoom.door_outside`) until the door opens.
 const PORCH_WAIT: float = 0.9
 ## Around the table centre, clear of the chairs: their backs end about 1.3 m from the centre.
-const RING_RADIUS: float = 1.75
-const RING_STEP: float = PI / 6.0
+const RING_RADIUS: float = 1.82
+const TABLE_CLEAR_RADIUS: float = 1.52
+const RING_STEP: float = PI / 10.0
 ## The friend stops this far behind the chair's centre (away from the table), then sits.
 const STAND_BACK: float = 0.62
 ## A point counts as reached this near (m).
@@ -56,6 +57,46 @@ static func path_to_seat(door_inside: Vector3, table_center: Vector3, seat: Tran
 	var behind: Vector3 = seat.origin - Vector3(seat.basis.z.x, 0.0, seat.basis.z.z).normalized() * STAND_BACK
 	points.append(Vector3(behind.x, 0.0, behind.z))
 	return points
+
+
+## Safe indoor path from any floor point `from` to any floor destination `dest`, strictly routing around
+## the table + chairs exclusion circle so NPCs never clip through the table or any chair.
+static func path_to_point(from: Vector3, table_center: Vector3, dest: Vector3, ring_radius: float = RING_RADIUS) -> PackedVector3Array:
+	var center: Vector3 = Vector3(table_center.x, 0.0, table_center.z)
+	var start_flat: Vector3 = Vector3(from.x, 0.0, from.z)
+	var dest_flat: Vector3 = Vector3(dest.x, 0.0, dest.z)
+	var points: PackedVector3Array = PackedVector3Array()
+	var start_r: float = start_flat.distance_to(center)
+	var dest_r: float = dest_flat.distance_to(center)
+	var needs_ring: bool = start_r < TABLE_CLEAR_RADIUS + 0.08 or dest_r < TABLE_CLEAR_RADIUS + 0.08 \
+			or _segment_hits_circle(start_flat, dest_flat, center, TABLE_CLEAR_RADIUS)
+	if not needs_ring:
+		points.append(dest_flat)
+		return points
+	var from_angle: float = _angle_of(start_flat - center)
+	var to_angle: float = _angle_of(dest_flat - center)
+	var turn: float = wrapf(to_angle - from_angle, -PI, PI)
+	var entry: Vector3 = center + _ring_dir(from_angle) * ring_radius
+	if start_flat.distance_to(entry) > 0.14:
+		points.append(entry)
+	var steps: int = int(ceil(absf(turn) / RING_STEP - 0.001))
+	for index: int in range(1, steps):
+		points.append(center + _ring_dir(from_angle + signf(turn) * RING_STEP * index) * ring_radius)
+	var exit_pt: Vector3 = center + _ring_dir(to_angle) * ring_radius
+	if exit_pt.distance_to(dest_flat) > 0.18 and (points.is_empty() or points[points.size() - 1].distance_to(exit_pt) > 0.14):
+		points.append(exit_pt)
+	points.append(dest_flat)
+	return points
+
+
+static func _segment_hits_circle(a: Vector3, b: Vector3, center: Vector3, radius: float) -> bool:
+	var ab: Vector2 = Vector2(b.x - a.x, b.z - a.z)
+	var len_sq: float = ab.length_squared()
+	if len_sq < 0.0001:
+		return Vector2(a.x - center.x, a.z - center.z).length() < radius
+	var t: float = clampf(Vector2(center.x - a.x, center.z - a.z).dot(ab) / len_sq, 0.0, 1.0)
+	var closest: Vector2 = Vector2(a.x, a.z) + ab * t
+	return closest.distance_to(Vector2(center.x, center.z)) < radius
 
 
 static func _angle_of(offset: Vector3) -> float:

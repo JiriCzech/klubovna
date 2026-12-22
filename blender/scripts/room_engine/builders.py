@@ -159,7 +159,17 @@ def build_shell(kit: Kit) -> None:
     for sx in (-1.0, 1.0):
         _board(kit, own, (0.03, reveal, dh), frame @ place((sx * (dw * 0.5 + 0.015), reveal * 0.5, dh * 0.5)), L.WOOD_TINT_TRIM, 0.003)
     _board(kit, own, (dw + 0.06, reveal, 0.03), frame @ place((0.0, reveal * 0.5, dh + 0.015)), L.WOOD_TINT_TRIM, 0.003)
-    _board(kit, own, (dw, reveal, 0.012), frame @ place((0.0, reveal * 0.5, 0.006)), L.WOOD_TINT_DARK, 0.002)
+    # Split threshold at the outer door stop (sunk 2 cm below z=0 with no bottom bevel so zero sky crack leaks under it).
+    stop_y = door["inset"] + door["leaf"] + 0.015
+    _board(kit, own, (dw, stop_y, 0.032), frame @ place((0.0, stop_y * 0.5, -0.004)), L.WOOD_TINT_FRAME, 0.0)
+    outer_t = reveal - stop_y
+    _board(kit, own, (dw, outer_t, 0.032), frame @ place((0.0, stop_y + outer_t * 0.5, -0.004)), L.WOOD_TINT_DARK, 0.0)
+    # Door stop rebate strips behind the closed leaf (outer side of leaf, so inward swing clears them) + threshold lip
+    # to block every edge/bottom light leak from the porch.
+    for sx in (-1.0, 1.0):
+        _board(kit, own, (0.024, 0.030, dh), frame @ place((sx * (dw * 0.5 - 0.012), stop_y, dh * 0.5)), L.WOOD_TINT_FRAME, 0.002)
+    _board(kit, own, (dw, 0.030, 0.024), frame @ place((0.0, stop_y, dh - 0.012)), L.WOOD_TINT_FRAME, 0.002)
+    _board(kit, own, (dw, 0.036, 0.028), frame @ place((0.0, stop_y + 0.003, 0.014)), L.WOOD_TINT_FRAME, 0.002)
     build_porch(kit, frame)
 
     # Framed posters.
@@ -1040,24 +1050,26 @@ def build_plant(kit: Kit) -> None:
     soil_z = ph - 0.034
     kit.paint("Detail", mk.cylinder(r * 0.87, 0.006, 24), base @ place((0.0, 0.0, soil_z)), (0.16, 0.11, 0.08))
 
-    wall_x, wall_y = -L.HALF_X + 0.05, L.HALF_Y - 0.05      # leaves stay this far from the walls
-    corner = math.atan2(y - wall_y, x - wall_x)            # away from the corner, into the room
+    wall_x, wall_y, shelf_x = -L.HALF_X + 0.72, L.HALF_Y - 0.05, -1.48   # stay clear of north wall, counter and neon/shelf
+    corner = -math.pi * 0.5                                 # fan south into the room from beside the games shelf
     count = 22
     for i in range(count):
         # Leaves spread round the room side in layers: the low ones big and hanging, the top ones smaller
         # and lifted.
-        spread = math.radians(118.0)
+        spread = math.radians(104.0)
         angle = corner + spread * (2.0 * ((i * 0.618034) % 1.0) - 1.0) + rng.uniform(-0.12, 0.12)
         direction = Vector((math.cos(angle), math.sin(angle), 0.0))
         t = (0.31 + i * 0.7548777) % 1.0                         # 0 = lowest layer, 1 = top (not tied to the angle)
-        height = 0.60 + (p["height"] - 0.60) * t
-        length = rng.uniform(0.40, 0.50) - 0.12 * t
-        pitch = rng.uniform(32.0, 52.0) - 34.0 * t
-        reach = rng.uniform(0.16, 0.36) - 0.10 * t
-        # How far this direction may go before a wall: the stalk's reach plus the leaf.
+        height = 0.58 + (p["height"] - 0.58) * t
+        length = rng.uniform(0.36, 0.45) - 0.11 * t
+        pitch = rng.uniform(34.0, 54.0) - 34.0 * t
+        reach = rng.uniform(0.13, 0.28) - 0.08 * t
+        # How far this direction may go before a wall or the games shelf / neon cord: the stalk's reach plus the leaf.
         limits = []
         if direction.x < -1e-3:
             limits.append((x - wall_x) / -direction.x)
+        elif direction.x > 1e-3:
+            limits.append((shelf_x - x) / direction.x)
         if direction.y > 1e-3:
             limits.append((wall_y - y) / direction.y)
         room = min(limits) if limits else 9.0
@@ -1256,7 +1268,7 @@ def build_pendant(kit: Kit) -> None:
     kit.add("Emissive", mk.tube([(0.0, 0.0, beam_bottom - 0.02), (0.0, 0.0, top + 0.03)], 0.006, 6), IDENTITY, "M_Wire", (0.05, 0.05, 0.05))
     outer = mk.lathe([(0.0, top + 0.045), (0.035, top + 0.04), (0.055, top + 0.005), (radius - 0.01, bottom + 0.016), (radius, bottom + 0.004),
                       (radius + 0.004, bottom)], 36)
-    kit.paint("Furniture", outer, IDENTITY, (0.09, 0.27, 0.20), "M_Gloss")
+    kit.paint("Shell", outer, IDENTITY, (0.09, 0.27, 0.20), "M_Gloss")
     inner = mk.lathe([(radius + 0.003, bottom), (radius - 0.008, bottom + 0.012), (0.05, top - 0.004), (0.0, top - 0.002)], 36)
     bmesh.ops.reverse_faces(inner, faces=inner.faces[:])
     lining = kit.add("Emissive", inner, IDENTITY, "M_EmitKey", (0.62, 0.45, 0.26)).data

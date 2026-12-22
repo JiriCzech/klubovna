@@ -59,6 +59,8 @@ var _credits: CreditsPanel = null
 var _time: float = 0.0
 var _shots_dir: String = ""
 var _force_ruined: bool = false
+var _dev_items: Array[Button] = []
+var _dev_shown: bool = false
 
 
 func _ready() -> void:
@@ -111,6 +113,22 @@ func set_view(eye: Vector3, target: Vector3, fov: float) -> void:
 	view_target = target
 	if _camera != null:
 		_camera.fov = fov
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key_event: InputEventKey = event as InputEventKey
+		if key_event.pressed and not key_event.echo and key_event.keycode == KEY_TAB:
+			if not _arriving and _menu != null and _menu.visible and not _settings_layer.visible and not _credits_layer.visible:
+				toggle_dev_menu()
+				get_viewport().set_input_as_handled()
+
+
+func toggle_dev_menu() -> void:
+	_dev_shown = not _dev_shown
+	for item: Button in _dev_items:
+		if is_instance_valid(item):
+			item.visible = _dev_shown
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -233,20 +251,28 @@ func _build_menu() -> void:
 
 	_first_item = UiKit.menu_item("Nový večer", _play)
 	_menu.add_child(_first_item)
-	# The evening at the moment it turns (plan_konec_vecera): the same game, started late. For testing the ending.
-	_menu.add_child(UiKit.menu_item("Konec večera", func() -> void:
+	# Secret test shortcuts: hidden by default, toggled silently with Tab.
+	_dev_items.clear()
+	_dev_shown = false
+	var turn_btn: Button = UiKit.menu_item("Konec večera", func() -> void:
 		EveningStart.ruined = false
 		if night != null:
 			night.clear_ruined()
 		EveningStart.mode = EveningStart.Mode.TURN
-		App.go_to(App.CLUBHOUSE_SCENE)))
-	_menu.add_child(UiKit.menu_item("Střelnice", func() -> void:
+		App.go_to(App.CLUBHOUSE_SCENE))
+	turn_btn.visible = false
+	_menu.add_child(turn_btn)
+	_dev_items.append(turn_btn)
+	var range_btn: Button = UiKit.menu_item("Střelnice", func() -> void:
 		EveningStart.ruined = false
 		if night != null:
 			night.clear_ruined()
 		EveningStart.mode = EveningStart.Mode.RANGE
 		EveningStart.range_no_grab = false
-		App.go_to(App.CLUBHOUSE_SCENE)))
+		App.go_to(App.CLUBHOUSE_SCENE))
+	range_btn.visible = false
+	_menu.add_child(range_btn)
+	_dev_items.append(range_btn)
 	_menu.add_child(UiKit.menu_item("Šatní skříň", func() -> void: App.go_to(App.CREATOR_SCENE)))
 	_menu.add_child(UiKit.menu_item("Nastavení", func() -> void: _show_settings(true)))
 	_menu.add_child(UiKit.menu_item("Autoři", func() -> void: _show_credits(true)))

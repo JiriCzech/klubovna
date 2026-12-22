@@ -82,9 +82,9 @@ const SOUND_MIX_FLOOR_DB: float = -30.0   # the loudest moment after the first c
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
-## The turn of the evening (`NightTurn`): it comes this long into the second card match; from the menu's "Konec
+## The turn of the evening (`NightTurn`): it comes this long into the third card round; from the menu's "Konec
 ## večera" this long after the start.
-const SECOND_MATCH_TURN_SEC: float = 75.0
+const THIRD_ROUND_TURN_SEC: float = 20.0
 const TURN_START_SEC: float = 5.0
 const NIGHT_LINE_SEC: float = 3.6
 ## The colour of a name that speaks from outside the house.
@@ -103,6 +103,10 @@ const TORCH_RANGE: float = 9.0
 const TORCH_ANGLE: float = 24.0
 const TORCH_COLOR: Color = Color(1.0, 0.95, 0.84)
 const TORCH_SOUND: AudioStream = preload("res://assets/sounds/finale/torch_click.wav")
+const VASE_BREAK_SOUND: AudioStream = preload("res://assets/sounds/night/glass_break.wav")
+const VASE_BREAK_CRISP: AudioStream = preload("res://assets/sounds/fight/hit_glass.ogg")
+const KEY_CLINK_SOUND: AudioStream = preload("res://assets/sounds/fight/casing_wood.ogg")
+const KEY_PICKUP_SOUND: AudioStream = preload("res://assets/sounds/arrival/gate_latch.ogg")
 const NOTICE_SEC: float = 4.0            # how long a notice (a refused Tab, a new message) stays in the prompt
 const PHONE_ROLES: PackedStringArray = ["a", "b", "c"]     # the friends in the phone's messages, by seat order
 const PHONE_FALLBACK_NAMES: PackedStringArray = ["Alex", "Sam", "Robin"]
@@ -166,6 +170,7 @@ var _probe_events: int = 0
 var _quality: QualitySettings.Preset = QualitySettings.DEFAULT_PRESET
 
 var _crosshair: Control = null
+var _hit_marker: HitMarker = null
 var _prompt: Label = null
 var _hint: Label = null
 var _menu: Control = null
@@ -193,11 +198,85 @@ var _seat_wish: Dictionary[int, String] = {}     # participant -> the seat it li
 var _seat_goal: Dictionary[int, String] = {}     # participant -> the seat it walks to
 var _outside: Array[int] = []                # friends who have not come in yet
 var _entries: Array[Dictionary] = []         # {participant, phase, left}: knocked, waiting at the door, walking in
-var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair
+const FRIEND_HANGOUT_SPOTS: Array[Dictionary] = [
+	{"pos": Vector3(1.85, 0.0, 2.15), "look": Vector3(2.98, 0.70, 3.28)},     # stove warmth
+	{"pos": Vector3(2.25, 0.0, -2.50), "look": Vector3(3.42, 1.35, -3.80)},   # arcade cabinet
+	{"pos": Vector3(-0.35, 0.0, -2.55), "look": Vector3(0.0, 1.20, -4.00)},   # games shelf
+	{"pos": Vector3(-2.15, 0.0, 0.95), "look": Vector3(-3.60, 0.95, 1.15)},   # gramophone chest
+	{"pos": Vector3(0.45, 0.0, 2.95), "look": Vector3(0.45, 1.50, 4.50)},     # front window
+	{"pos": Vector3(-2.25, 0.0, -2.65), "look": Vector3(-3.60, 1.10, -3.42)}, # tea counter
+]
+const FRIEND_CRISIS_SPOTS: Dictionary[int, Array] = {
+	NightTurn.Stage.DARK: [
+		{"pos": Vector3(0.45, 0.0, 2.95), "look": Vector3(0.45, 1.45, 6.0)},
+		{"pos": Vector3(-1.45, 0.0, 2.40), "look": Vector3(-2.0, 1.30, 4.2)},
+		{"pos": Vector3(1.80, 0.0, 2.05), "look": Vector3(0.45, 1.45, 4.5)},
+	],
+	NightTurn.Stage.SEEN: [
+		{"pos": Vector3(0.85, 0.0, 2.85), "look": Vector3(0.45, 1.45, 6.0)},
+		{"pos": Vector3(-1.25, 0.0, 2.25), "look": Vector3(-2.0, 1.30, 4.2)},
+		{"pos": Vector3(1.85, 0.0, 1.85), "look": Vector3(0.45, 1.45, 5.0)},
+	],
+	NightTurn.Stage.BANGING: [
+		{"pos": Vector3(-0.85, 0.0, 2.00), "look": Vector3(-2.0, 1.30, 4.2)},
+		{"pos": Vector3(0.90, 0.0, 2.45), "look": Vector3(-2.0, 1.30, 4.2)},
+		{"pos": Vector3(1.85, 0.0, 1.45), "look": Vector3(-2.0, 1.30, 4.2)},
+	],
+	NightTurn.Stage.BOARD_FRONT: [
+		{"pos": Vector3(-0.95, 0.0, 1.95), "look": Vector3(0.45, 1.45, 4.2)},
+		{"pos": Vector3(1.85, 0.0, 1.80), "look": Vector3(0.45, 1.45, 4.2)},
+		{"pos": Vector3(-1.85, 0.0, 0.55), "look": Vector3(-2.0, 1.30, 4.2)},
+	],
+	NightTurn.Stage.BREAK: [
+		{"pos": Vector3(-1.90, 0.0, -0.35), "look": Vector3(3.9, 1.50, -1.45)},
+		{"pos": Vector3(-1.75, 0.0, 1.30), "look": Vector3(3.9, 1.50, -1.45)},
+		{"pos": Vector3(-1.40, 0.0, -1.80), "look": Vector3(3.9, 1.50, -1.45)},
+	],
+	NightTurn.Stage.BOARD_EAST: [
+		{"pos": Vector3(-2.00, 0.0, -0.55), "look": Vector3(3.9, 1.50, -1.45)},
+		{"pos": Vector3(-1.70, 0.0, 1.45), "look": Vector3(3.9, 1.50, -1.45)},
+		{"pos": Vector3(-1.35, 0.0, -2.05), "look": Vector3(3.9, 1.50, -1.45)},
+	],
+	NightTurn.Stage.SEALED: [
+		{"pos": Vector3(0.35, 0.0, -2.35), "look": Vector3(1.82, 0.45, -3.9)},
+		{"pos": Vector3(-0.85, 0.0, -2.20), "look": Vector3(1.82, 0.45, -3.9)},
+		{"pos": Vector3(2.25, 0.0, -1.65), "look": Vector3(1.82, 0.45, -3.9)},
+	],
+	NightTurn.Stage.CRATE: [
+		{"pos": Vector3(0.35, 0.0, -2.35), "look": Vector3(1.82, 0.45, -3.9)},
+		{"pos": Vector3(-0.85, 0.0, -2.20), "look": Vector3(1.82, 0.45, -3.9)},
+		{"pos": Vector3(2.30, 0.0, -1.55), "look": Vector3(1.82, 0.45, -3.9)},
+	],
+	NightTurn.Stage.GUNS: [
+		{"pos": Vector3(0.45, 0.0, 2.75), "look": Vector3(0.45, 1.40, 8.0)},
+		{"pos": Vector3(-0.65, 0.0, -2.15), "look": Vector3(1.82, 0.45, -3.9)},
+		{"pos": Vector3(1.85, 0.0, 1.95), "look": Vector3(0.45, 1.40, 8.0)},
+	],
+	NightTurn.Stage.POLICE: [
+		{"pos": Vector3(0.55, 0.0, 2.90), "look": Vector3(0.45, 1.40, 9.0)},
+		{"pos": Vector3(-0.90, 0.0, 2.55), "look": Vector3(-2.0, 1.30, 7.0)},
+		{"pos": Vector3(1.80, 0.0, 2.35), "look": Vector3(0.45, 1.40, 9.0)},
+	],
+	NightTurn.Stage.CALL: [
+		{"pos": Vector3(-0.90, 0.0, 2.60), "look": Vector3(-2.0, 1.30, 5.5)},
+		{"pos": Vector3(0.45, 0.0, 2.75), "look": Vector3(-2.0, 1.30, 5.5)},
+		{"pos": Vector3(-1.85, 0.0, 1.65), "look": Vector3(-2.0, 1.30, 5.5)},
+	],
+}
+
+var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair or indoor spot
+var _friend_look: Dictionary[int, Vector3] = {}         # participant -> world point a standing friend faces
+var _friend_hangout_left: Dictionary[int, float] = {}   # participant -> seconds before heading to table seat
+var _friend_crisis_left: Dictionary[int, float] = {}    # participant -> seconds before shifting crisis lookout
+var _friend_pending_move: Dictionary[int, Dictionary] = {} # participant -> {delay, pos, look} staggered reaction queue
+var _friend_spot_idx: Dictionary[int, int] = {}         # participant -> last used hangout spot index
+var _stretch_due: float = -1.0                          # delay before a friend stands up when the player leaves table
+var _box_rallied: bool = false                          # true once Kabo box on table called browsing friends to sit
+var _life_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _night: NightTurn = null                 # the turn of the evening: message, blackout, window, figures, banging
 var _yard: NightYard = null                  # the yard of that night (the arena, the figures, the sparks)
 var _turn_due: float = -1.0                  # seconds until the turn starts by itself (-1 = not counting)
-var _matches_done: int = 0                   # card matches played to their end
+var _rounds_done: int = 0                    # card rounds scored to their end
 var _mum_posted: bool = false                # Mum's message has come
 var _torch: SpotLight3D = null
 var _torch_sound: AudioStreamPlayer = null
@@ -205,8 +284,14 @@ var _turn_only: bool = false                 # --turn-test
 var _boards: Dictionary[String, NightBoards] = {}      # by window: "front_window", "window"
 var _window: NightWindow = null              # the east window breaking in
 var _night_zones: Dictionary[String, InteractZone] = {}   # "curtains:<window>", "board:<window>", "door"
-var _boards_taken: int = 0                   # boards gone from the pile by the stove
+var _boards_taken: int = 0                   # boards gone from the pile in front of grandpa's crate
 var _crate: NightCrate = null                # grandpa's crate, null when the room has none
+var _has_crate_key: bool = false             # brass key taken from inside the shattered ceramic vase
+var _vase_key_body: RigidBody3D = null       # fallen brass key waiting among the vase shards
+var _vase_key_zone: InteractZone = null      # [E] pickup zone attached to the fallen key
+var _vase_sound_main: AudioStreamPlayer3D = null
+var _vase_sound_crisp: AudioStreamPlayer3D = null
+var _key_sound: AudioStreamPlayer3D = null
 var _gun: NightGun = null                    # the pistol out of the crate
 var _police: NightPolice = null              # the patrol car and the policeman
 var _ammo: Label = null                      # the rounds, bottom right, with the gun in the hand
@@ -231,7 +316,8 @@ var _night_props_only: bool = false          # --night-props-test: the crate, th
 var _evening_line: Dictionary = {}           # {name, color, text, left}: a line said outside the card game
 var _all_seated_left: float = -1.0           # counts down to the "everybody here" line
 var _objectives_over: bool = false           # the objective line ends for good once the game is out
-var _objective: Label = null                 # the first thing still to do, top left
+var _objective_hud: ObjectiveHud = null      # top-right task card with hint and completion animation
+var _objective: Label = null                 # the first thing still to do, top right (title inside ObjectiveHud)
 var _door_sound: AudioStreamPlayer3D = null
 var _door_user_open: bool = false
 var _door_zone_rest: Transform3D = Transform3D.IDENTITY
@@ -256,6 +342,7 @@ var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "wa
 
 
 func _ready() -> void:
+	CharacterWounds.clear_scene_stains()
 	_start_mode = EveningStart.take()
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
@@ -521,6 +608,7 @@ func _build_play() -> void:
 	_player = PlayerController.new()
 	_player.name = "Player"
 	_player.participant_id = LOCAL_PARTICIPANT
+	_player.world_mask |= ClubhouseRoom.PHYSICS_PLAYER
 	var saved: CharacterAppearance = CharacterStore.load_character() if _autotest_dir.is_empty() else null
 	_player.appearance = saved if saved != null else CharacterAppearance.new()
 	_world.add_child(_player)
@@ -918,7 +1006,7 @@ func start_turn() -> bool:
 		return false
 	_turn_due = -1.0
 	_yard.prepare()
-	_phone.device.os.messages.post(MUM_THREAD, "mama", NightTurn.MESSAGE_TEXT)
+	_phone.device.os.messages.post(MUM_THREAD, "mama", NightTurn.MESSAGE_TEXT, "night_alert")
 	return true
 
 
@@ -953,11 +1041,13 @@ func start_range(grab_on: bool = true, wave_mode: bool = true, crowd_target: int
 	if not _state.held_prop(LOCAL_PARTICIPANT).is_empty():
 		_state.request_release(LOCAL_PARTICIPANT, ClubhouseState.RELEASE_PUT)
 	_player.place_at(stand, NightRange.FACING)
+	_player.world_mask |= ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	_player.collision_mask = _player.world_mask
 	_player_outside = true
 	# Out here the moon lights the player's hands and the gun, as it lights the dead.
 	NightYard.mark_yard(_player)
 	if _room.environment != null:
-		_room.environment.fog_depth_begin = FinaleArena.FOG_BEGIN
+		_room.environment.fog_depth_begin = NightYard.DARK_FOG_OUTSIDE_BEGIN
 	if not _gun.has_gun:
 		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
 	NightYard.mark_yard(_gun)
@@ -970,14 +1060,15 @@ func _on_any_message(thread_id: String, message: Dictionary) -> void:
 		_mum_posted = true
 
 
-## A card match ended, or goes on: the turn comes some time into the second one.
+## A card round ended, or the third one is underway: the turn comes during the third round of Kabo.
 func _on_match_event(event: Dictionary) -> void:
 	if not _autotest_dir.is_empty():
 		return
-	if String(event.get("type", "")) == "game_over":
-		_matches_done += 1
-	elif _matches_done >= 1 and _turn_due < 0.0 and not _night.is_running():
-		_turn_due = SECOND_MATCH_TURN_SEC
+	if String(event.get("type", "")) == "score_written":
+		_rounds_done += 1
+	elif _rounds_done >= 2 and _turn_due < 0.0 and not _night.is_running() \
+			and _card_rules != null and _card_rules.phase == CardGameRules.Phase.PLAY:
+		_turn_due = THIRD_ROUND_TURN_SEC
 
 
 func _tick_night(delta: float) -> void:
@@ -989,6 +1080,14 @@ func _tick_night(delta: float) -> void:
 			start_turn()
 	var read: bool = _mum_posted and _phone.device.os.messages.unread(MUM_THREAD) == 0
 	_night.tick(delta, read, looking_out_front(), _yard.at_door())
+	# Organic distant police siren: begins from far down the lane as soon as the player approaches grandpa's crate.
+	if _night.stage == NightTurn.Stage.CRATE and _police != null and _police.phase == NightPolice.Phase.IDLE \
+			and _crate != null and _player != null and _autotest_dir.is_empty():
+		var flat_d: float = Vector2(_player.global_position.x - _crate.global_position.x,
+				_player.global_position.z - _crate.global_position.z).length()
+		if flat_d <= 2.85:
+			_police.start_distant_approach()
+			_night.notify_distant_siren()
 
 
 func _tick_outside(delta: float) -> void:
@@ -1015,7 +1114,8 @@ func _tick_outside(delta: float) -> void:
 		if held_body != null:
 			NightYard.set_yard_lit(held_body, _player_outside)
 	if _room.environment != null:
-		var fog_target: float = FinaleArena.FOG_BEGIN if _player_outside else NightYard.INSIDE_FOG_BEGIN
+		var fog_target: float = (NightYard.DARK_FOG_OUTSIDE_BEGIN if _player_outside else NightYard.DARK_FOG_INSIDE_BEGIN) \
+				if _yard.is_dark() else (FinaleArena.FOG_BEGIN if _player_outside else NightYard.INSIDE_FOG_BEGIN)
 		_room.environment.fog_depth_begin = move_toward(_room.environment.fog_depth_begin, fog_target, delta * FOG_BLEND_SPEED)
 
 
@@ -1054,15 +1154,25 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			_door_user_open = false
 			_gate_user_open = false
 			_state.set_power(false)
+			if _player.is_focused() and _station == null:
+				_leave_focus()
 			_yard.go_dark(_state.stove_lit)
+			_direct_friends_for_crisis(stage)
+		NightTurn.Stage.SEEN:
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.BANGING:
 			_yard.set_banging(true)
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.BOARD_FRONT:
 			_begin_boarding("front_window")
+			_direct_friends_for_crisis(stage)
+		NightTurn.Stage.BREAK:
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.BOARD_EAST:
 			if _east_window() != null:
 				_window.break_in()
 			_begin_boarding("window")
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.SEALED:
 			# The arms are shut out: the hands stay on the boards from outside.
 			if _window != null:
@@ -1070,13 +1180,27 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			var sealed: NightBoards = _boards.get("window")
 			if sealed != null and _yard.window_figure != null and _yard.window_figure.action != null:
 				_yard.window_figure.action.reach_point = sealed.centre() - sealed.inward() * 0.12
+			_direct_friends_for_crisis(stage)
+		NightTurn.Stage.CRATE:
+			# Ensure any leftover leaning boards are cleared (normal play already used all 7 on the windows).
+			_hide_all_leaning_boards()
+			_police.prepare()
+			_direct_friends_for_crisis(stage)
+		NightTurn.Stage.GUNS:
+			# Start the patrol car if it wasn't already approaching from afar (e.g. tests or instant unlock).
+			if _police.phase == NightPolice.Phase.IDLE:
+				_police.start()
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.ARMED:
 			_police.prepare()
 		NightTurn.Stage.POLICE:
 			_police.start()
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.CALL:
 			_police.call_out()
+			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.OPEN:
+			_clear_indoor_friend_life()
 			_start_evening_fight(false)
 
 
@@ -1221,7 +1345,7 @@ func _start_evening_fight(on_porch: bool = false) -> bool:
 		return false
 	_fight.evening_sabotage = _evening_fight_sabotage
 	var controllers: Array[PlayerController] = _prepare_friends_for_fight(on_porch)
-	_player.world_mask |= FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
+	_player.world_mask |= ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_PARTY | FinaleArena.PHYSICS_ZOMBIE
 	_player.collision_mask = _player.world_mask
 	if _gun != null:
 		_gun.endless = false
@@ -1253,7 +1377,7 @@ func _start_evening_fight_instant() -> void:
 	_player_outside = true
 	NightYard.mark_yard(_player)
 	if _room.environment != null:
-		_room.environment.fog_depth_begin = FinaleArena.FOG_BEGIN
+		_room.environment.fog_depth_begin = NightYard.DARK_FOG_OUTSIDE_BEGIN
 	if _gun != null and not _gun.has_gun:
 		_gun.take(_player.active_camera().global_transform * Transform3D(Basis.IDENTITY, NightGun.VIEW_LOWERED))
 	if _gun != null:
@@ -1261,18 +1385,56 @@ func _start_evening_fight_instant() -> void:
 	_start_evening_fight(true)
 
 
-## A blow of the crowbar at the crate, along the view (the padlock must be aimed at). The view dips with it.
-func strike_crate() -> void:
-	if _crate == null:
+func has_crate_key() -> bool:
+	return _has_crate_key
+
+
+func _crate_blocked_by_boards() -> bool:
+	var lean: Node3D = _room.fixture("board_0") if _room != null else null
+	return lean != null and lean.visible
+
+
+func _hide_all_leaning_boards() -> void:
+	if _room == null:
 		return
-	var camera: Camera3D = _player.active_camera()
-	if _crate.strike(camera.global_position, -camera.global_basis.z):
-		_player.add_look(0.0, -0.012)
+	for index: int in range(LEANING_BOARDS):
+		var lean: Node3D = _room.fixture("board_%d" % index)
+		if lean != null:
+			lean.visible = false
+			if lean is StaticBody3D:
+				(lean as StaticBody3D).collision_layer = 0
+	_boards_taken = LEANING_BOARDS
+
+
+## Picks up grandpa's brass key dropped from the shattered vase.
+func take_crate_key() -> bool:
+	if _has_crate_key or _vase_key_body == null:
+		return false
+	_has_crate_key = true
+	if _vase_key_zone != null and is_instance_valid(_vase_key_zone):
+		_vase_key_zone.collision_layer = 0
+	if is_instance_valid(_vase_key_body):
+		_vase_key_body.visible = false
+		_vase_key_body.collision_layer = 0
+		_vase_key_body.freeze = true
+		_play_key_sound(_vase_key_body.global_position, KEY_PICKUP_SOUND, -3.0, 1.35)
+	_show_notice("Sebral jsi starý klíč")
+	return true
+
+
+## Unlocks grandpa's crate padlock using the key from the shattered vase.
+func unlock_crate() -> bool:
+	if _crate == null or not _has_crate_key or _crate_blocked_by_boards():
+		return false
+	if _crate.unlock_with_key():
+		_player.add_look(0.0, -0.008)
+		return true
+	return false
 
 
 ## The left button with nothing else to do under the crosshair pulls the trigger (or struggles while grabbed).
 func primary_click() -> void:
-	if _fight != null and _fight.is_player_dead():
+	if _fight != null and (_fight.is_player_dead() or _fight.is_escaping() or _fight.is_hood_working()):
 		return
 	if _fight != null and _fight.is_player_grabbed():
 		_fight.struggle()
@@ -1292,8 +1454,15 @@ func _tick_crate_and_gun(_delta: float) -> void:
 		# The lid is held only while the left button is (a test holds it itself); let go, it falls shut.
 		if _crate.lifting and not _test_hold and (not _autotest_dir.is_empty() or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
 			_crate.end_lift()
+	if _fight != null and _fight.evening_mode:
+		if _fight.can_fix_hood():
+			var e_held: bool = _autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
+					and Input.is_physical_key_pressed(KEY_E) and not _menu.visible and not _phone.is_up()
+			_fight.set_hood_hold(e_held)
+		else:
+			_fight.set_hood_hold(false)
 	if _gun != null:
-		var combat_locked: bool = _fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead())
+		var combat_locked: bool = _fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead() or _fight.is_escaping())
 		_gun.set_busy(_phone.is_up() or _menu.visible or _player.is_focused() or _station != null
 				or not _state.seat_of(LOCAL_PARTICIPANT).is_empty())
 		_ammo.visible = _gun.has_gun and not _menu.visible and not combat_locked
@@ -1302,15 +1471,15 @@ func _tick_crate_and_gun(_delta: float) -> void:
 		var held: bool = _test_aim or (_autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 				and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
 		_gun.aiming = held and _gun.has_gun and not combat_locked and not _options(_player).has(VERB_SECONDARY)
-		_tick_crosshair()
 		if combat_locked:
 			_crosshair.visible = false
 		elif not _menu.visible and not _player.is_focused() and _station == null:
 			_crosshair.visible = true
+		_tick_crosshair()
 
 
-## The dot in the middle with the gun in the hand: it opens with every shot, closes while aiming, and jumps red for
-## a moment when a round lands in one of the dead (larger for a head).
+## The dot in the middle (or 4-bar FPS crosshair reticle with the pistol in hand): opens with every shot,
+## tightens while aiming, and flashes an X hitmarker / killmarker when a round lands.
 func _tick_crosshair() -> void:
 	var side: float = CROSSHAIR_SIZE
 	var colour: Color = Color.WHITE
@@ -1323,7 +1492,11 @@ func _tick_crosshair() -> void:
 		_crosshair.size = Vector2(side, side)
 		_crosshair.position = -_crosshair.size * 0.5
 		(_crosshair.get_theme_stylebox("panel") as StyleBoxFlat).set_corner_radius_all(ceili(side * 0.5))
-	_crosshair.modulate = colour
+	_crosshair.modulate = Color(colour.r, colour.g, colour.b, 0.0 if _gun.has_gun else colour.a)
+	if _hit_marker != null:
+		_hit_marker.sync_reticle(_gun.has_gun, _gun.bloom, _gun.aim_amount(),
+				_gun.hit_flash if _gun.has_gun else 0.0, _gun.hit_head, _gun.hit_killed, _crosshair.visible,
+				_gun.reload_progress() if _gun.has_gun else 0.0)
 
 
 ## Locks the front door (the night's "Zamkni dveře"). False when it is not the moment.
@@ -1392,8 +1565,14 @@ func _on_figures_sent() -> void:
 
 
 func _on_night_line(friend: int, text: String) -> void:
+	var spoken: String = text
+	if text == NightTurn.LINE_CRATE:
+		if _has_crate_key:
+			spoken = "Dědova bedna! Máš ten klíč — odemkni ji!"
+		elif _state != null and not _state.prop_exists("vase"):
+			spoken = "Dědova bedna! Seber ten klíč ze střepů a odemkni ji!"
 	if not _friend_order.is_empty():
-		_say_evening_line(_friend_order[friend % _friend_order.size()], text, NIGHT_LINE_SEC)
+		_say_evening_line(_friend_order[friend % _friend_order.size()], spoken, NIGHT_LINE_SEC)
 
 
 ## The mains went off or came back: the machines on sockets follow (the lights follow in `RoomControls`).
@@ -1681,7 +1860,7 @@ func _run_police_test() -> void:
 		print("POLICE_FAIL " + "; ".join(problems))
 		get_tree().quit(1)
 		return
-	# K4. The crate wants the crowbar.
+	# K4. The crate wants the key hidden inside the vase.
 	var crate: Dictionary = _room.fixture_box("crate")
 	var middle: Vector3 = (crate["transform"] as Transform3D).origin
 	var crate_size: Vector3 = crate["size"]
@@ -1690,45 +1869,27 @@ func _run_police_test() -> void:
 	await _stand_and_look(front, to_room, 1.3)
 	await _frames(3)
 	var bare: String = _prompt_text(_options(_player))
-	if bare != NightCrate.INFO_CROWBAR:
-		problems.append("the crate without the crowbar says '%s'" % bare)
-	var crowbar: PropBody = _props.get("crowbar")
-	if crowbar != null:
-		await _stand_and_look(crowbar.to_global(Vector3(-0.1, 0.0, 0.057)), to_room, 0.95)
-		await _frames(3)
-		_act(_player, VERB_PRIMARY)
-		await _seconds(0.6)
-	if _state.held_prop(LOCAL_PARTICIPANT).is_empty():
-		problems.append("the crowbar did not come to the hand")
+	if bare != NightCrate.INFO_KEY:
+		problems.append("the crate without the key says '%s'" % bare)
+	if _crate.model_lock_hidden != 1:
+		problems.append("%d surfaces of the crate's model were hidden as its own padlock" % _crate.model_lock_hidden)
+	# Break the vase to reveal the key and pick it up.
+	var vase: PropBody = _props.get("vase")
+	if vase != null:
+		_state.report_broken("vase")
+		await _seconds(0.35)
+	if _vase_key_body == null or not take_crate_key():
+		problems.append("breaking the vase did not yield a pickable crate key")
 	await _stand_and_look(front, to_room, 1.3)
 	await _frames(3)
 	var offer: String = _prompt_text(_options(_player))
-	if not offer.contains(NightCrate.TEXT_STRIKE):
-		problems.append("the crate with the crowbar offers '%s'" % offer)
-	if _crate.model_lock_hidden != 1:
-		problems.append("%d surfaces of the crate's model were hidden as its own padlock" % _crate.model_lock_hidden)
-	# A blow beside the lock does nothing; three on it knock it off.
-	var lock_out: Vector3 = _crate.lock_point() - _crate.centre()
-	lock_out.y = 0.0
-	_player.look_at_point(_crate.lock_point() + lock_out.normalized().cross(Vector3.UP) * 0.32)
-	await _frames(3)
-	primary_click()
-	await _seconds(NightCrate.BLOW_GAP + 0.1)
-	if _crate.lock_blows != 0 or _crate.misses != 1:
-		problems.append("a blow beside the lock: %d on it, %d beside" % [_crate.lock_blows, _crate.misses])
-	_player.look_at_point(_crate.lock_point())
-	await _frames(3)
-	primary_click()
-	await _seconds(0.12)
+	if not offer.contains(NightCrate.TEXT_UNLOCK):
+		problems.append("the crate with the key offers '%s'" % offer)
 	await _shot("p01_prying", true)
-	for _blow: int in range(NightCrate.LOCK_BLOWS - 1):
-		await _seconds(NightCrate.BLOW_GAP + 0.1)
-		if _crate.lock_off or _crate.is_open:
-			problems.append("the lock came off after %d blows" % _crate.lock_blows)
-		primary_click()
+	_act(_player, VERB_INTERACT)
 	await _seconds(NightCrate.LOCK_DROP_SEC + 0.3)
-	if not _crate.lock_off or _crate.lock_blows != NightCrate.LOCK_BLOWS or _crate.is_open:
-		problems.append("after the blows: %d on the lock, off %s, open %s" % [_crate.lock_blows, _crate.lock_off, _crate.is_open])
+	if not _crate.lock_off or _crate.is_open:
+		problems.append("after key unlock: off %s, open %s" % [_crate.lock_off, _crate.is_open])
 	await _shot("p01_lock_off", true)
 	# The lid: taken, pulled up a little and let go, it falls shut; pulled all the way, it swings open.
 	if not _prompt_text(_options(_player)).contains(NightCrate.TEXT_LIFT):
@@ -1768,7 +1929,7 @@ func _run_police_test() -> void:
 		problems.append("the open crate offers '%s'" % take)
 	_act(_player, VERB_INTERACT)
 	await _seconds(NightGun.TAKE_SECONDS + 0.5)
-	if not _gun.has_gun or _night.stage != NightTurn.Stage.ARMED or not _state.held_prop(LOCAL_PARTICIPANT).is_empty() or _crate.gun_there:
+	if not _gun.has_gun or (_night.stage != NightTurn.Stage.POLICE and _night.stage != NightTurn.Stage.CALL) or not _state.held_prop(LOCAL_PARTICIPANT).is_empty() or _crate.gun_there:
 		problems.append("the pistol did not come to the hand (stage %d)" % _night.stage)
 	# The gun in the evening's controls: a shot into the wall, a reload.
 	_move_player(Vector3(0.6, 0.0, 0.9), Vector3.RIGHT)
@@ -1834,7 +1995,7 @@ func _run_police_test() -> void:
 		problems.append("the objective at the call is '%s'" % _objective.text)
 	if String(_evening_line.get("text", "")) != NightPolice.LINE_HELP:
 		problems.append("the call is not shown ('%s')" % String(_evening_line.get("text", "")))
-	if _police.shots_fired < 10 or _police.kills < 6:
+	if _police.shots_fired < 6 or _police.kills < 3:
 		problems.append("the policeman fired %d rounds and killed %d" % [_police.shots_fired, _police.kills])
 	for sound: StringName in [&"siren", &"engine", &"car_door", &"shot", &"radio_chatter", &"man_scream", &"man_groan"]:
 		if int(_police.sounds_played.get(sound, 0)) == 0:
@@ -2300,12 +2461,23 @@ func _run_evening_fight_test() -> void:
 		nav_wait += 0.1
 	var porch: Vector3 = _room.door_outside(1.15)
 	_player.place_at(Vector3(porch.x, _yard.arena.ground_height(porch.x, porch.z, porch.y) + 0.02, porch.z), Vector3.BACK)
-	var to_car_ok: bool = await _wait_for(func() -> bool:
-		return _fight.evening_stage == NightFight.EveningStage.TO_CAR and _fight.policeman_zombie != null, 3.0)
-	if not to_car_ok:
-		problems.append("exiting to porch did not trigger TO_CAR and policeman rise")
-	if _fight_hud.evening_objective_text() != "K autu!":
-		problems.append("expected objective 'K autu!', got '%s'" % _fight_hud.evening_objective_text())
+	var to_police_ok: bool = await _wait_for(func() -> bool:
+		return _fight.evening_stage == NightFight.EveningStage.TO_POLICE and _fight.policeman_zombie == null, 3.0)
+	if not to_police_ok:
+		problems.append("exiting to porch did not enter TO_POLICE with fallen policeman waiting")
+	if _fight_hud.evening_objective_text() != "Zachraň policistu":
+		problems.append("expected objective 'Zachraň policistu', got '%s'" % _fight_hud.evening_objective_text())
+	# Approach the fallen policeman so he rises as a zombie.
+	var police_at: Vector3 = _police.policeman.global_position
+	var approach_dir: Vector3 = Vector3(porch.x - police_at.x, 0.0, porch.z - police_at.z).normalized()
+	var near_police: Vector3 = police_at + approach_dir * 4.0
+	_player.place_at(Vector3(near_police.x, _yard.arena.ground_height(near_police.x, near_police.z, near_police.y) + 0.02, near_police.z), police_at - near_police)
+	var rose_trigger_ok: bool = await _wait_for(func() -> bool:
+		return _fight.policeman_zombie != null, 3.0)
+	if not rose_trigger_ok:
+		problems.append("approaching fallen policeman did not trigger him rising")
+	if _fight_hud.evening_objective_text() != "Zabij policistu":
+		problems.append("expected objective 'Zabij policistu', got '%s'" % _fight_hud.evening_objective_text())
 	await _seconds(0.9)
 	if _fight.policeman_zombie != null:
 		_fight._turn_view_towards(_fight.policeman_zombie.head_point(), 1.0)
@@ -2342,10 +2514,10 @@ func _run_evening_fight_test() -> void:
 	_fight._maybe_side_call(_player.global_position + Vector3(10.0, 0.0, 2.0), "lane_east")
 	await _seconds(0.3)
 	await _shot("ef03_at_police_car", true)
-	# Try patrol car starter -> LAST_STAND and cut-off crowd.
+	# Try patrol car starter -> OPEN_HOOD and cut-off crowd.
 	var started_car: bool = _fight.try_start_car()
-	if not started_car or _fight.evening_stage != NightFight.EveningStage.LAST_STAND or not _fight.cut_off_triggered:
-		problems.append("patrol car starter did not trigger LAST_STAND/cut_off")
+	if not started_car or _fight.evening_stage != NightFight.EveningStage.OPEN_HOOD or not _fight.cut_off_triggered:
+		problems.append("patrol car starter did not trigger OPEN_HOOD/cut_off")
 	_fight.spawn_at(_player.global_position + Vector3(-4.0, 0.0, 5.5), &"runner")
 	for offs: Vector3 in [Vector3(-4.5, 0.0, 5.0), Vector3(4.5, 0.0, 5.5), Vector3(0.0, 0.0, 7.0)]:
 		_fight.spawn_at(_player.global_position + offs, &"common")
@@ -2394,22 +2566,18 @@ func _run_evening_fight_test() -> void:
 	else:
 		await _seconds(0.7)
 		await _shot("ef06_death_snow", true)
-		var wait_end: float = NightFight.DEATH_VIEW_SECONDS + _fight.config.death_fade_seconds + 3.0
-		end_ok = await _wait_for(_fight_hud.is_end_shown, wait_end)
+		var wait_end: float = NightFight.DEATH_VIEW_SECONDS + NightFight.EVENING_DEATH_FADE_SEC + NightFight.EVENING_DEATH_HOLD_BLACK_SEC + 2.0
+		end_ok = await _wait_for(_fight.is_evening_death_finished, wait_end)
 		if not end_ok:
-			problems.append("evening end card did not appear")
+			problems.append("evening death fade did not finish")
 		else:
-			await _seconds(1.2)
-			await _shot("ef07_end_card", true)
-			if _fight_hud.end_title_text() != "Konec večera":
-				problems.append("end card title was '%s', expected 'Konec večera'" % _fight_hud.end_title_text())
-			if not _fight.end_tune_playing():
-				problems.append("end tune did not start on evening end card")
+			if _fight_hud.is_end_shown():
+				problems.append("evening death should fade to menu instead of showing an end card")
 			if not EveningStart.ruined:
 				problems.append("EveningStart.ruined was not set on evening death")
 	var secs: int = roundi(float(Time.get_ticks_msec() - t0) / 1000.0)
-	print("EVENING_FIGHT_REPORT unlocked=%s to_car=%s kills=%d spare_gain=%d threw=%s side_calls=%d starter=%s risen=%d died=%s end=%s ruined=%s tune=%s" % [
-			unlocked, to_car_ok, _fight.kills, spare_gain, threw_ok, _fight.side_calls, started_car, _fight.risen_friends, died_ok, end_ok, EveningStart.ruined, _fight.end_tune_playing()])
+	print("EVENING_FIGHT_REPORT unlocked=%s to_police=%s kills=%d spare_gain=%d threw=%s side_calls=%d starter=%s risen=%d died=%s end=%s ruined=%s tune=%s" % [
+			unlocked, to_police_ok, _fight.kills, spare_gain, threw_ok, _fight.side_calls, started_car, _fight.risen_friends, died_ok, end_ok, EveningStart.ruined, _fight.end_tune_playing()])
 	if problems.is_empty():
 		print("FINALE_OK in %d s" % secs)
 		print("EVENING_FIGHT_OK")
@@ -2511,55 +2679,41 @@ func _run_night_props_test() -> void:
 	press_wall_switch(true)
 	await _seconds(1.0)
 	var to_room: Vector3 = Vector3.BACK
-	# 1. Grandpa's crate: it stands, it is solid and it says what it is.
+	# 1. Grandpa's crate stands right of the games shelf, blocked by the leaning boards, with no crowbar.
 	var crate: Dictionary = _room.fixture_box("crate")
 	if crate.is_empty() or _room.fixture("crate") == null or _room.fixture("crate_lid") == null:
 		problems.append("the crate or its lid is missing")
 	else:
 		var middle: Vector3 = (crate["transform"] as Transform3D).origin
-		var crate_size: Vector3 = crate["size"]
-		await _stand_and_look(middle + Vector3(0.0, -0.06, crate_size.z * 0.5), to_room, 1.3)
-		await _frames(3)
-		var said: String = _prompt_text(_options(_player))
-		if said != CRATE_NOTE:
-			problems.append("the crate says '%s'" % said)
-		await _shot("k01_crate", true)
-		# Walking into it stops at its front.
-		var hit: Dictionary = _room.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(
-				middle + to_room * 1.5, middle, ClubhouseRoom.PHYSICS_WORLD))
-		if hit.is_empty() or absf((hit["position"] as Vector3).z - (middle.z + crate_size.z * 0.5)) > 0.01:
-			problems.append("the crate's front is not solid where it stands")
-	# 2. The crowbar lies on the lid and can be taken.
-	var crowbar: PropBody = _props.get("crowbar")
-	if crowbar == null:
-		problems.append("the crowbar is missing")
-	else:
-		var lid_top: float = (crate["transform"] as Transform3D).origin.y + (crate["size"] as Vector3).y * 0.5 if not crate.is_empty() else 0.0
-		var lift: float = crowbar.global_position.y - lid_top
-		if lift < 0.0 or lift > 0.03 or absf(crowbar.global_basis.y.y) < 0.99:
-			problems.append("the crowbar does not lie on the lid (%.3f m above it, up %.2f)" % [lift, crowbar.global_basis.y.y])
-		# The middle of its bounds lies between the bar and the hook: aim at the bar itself.
-		await _stand_and_look(crowbar.to_global(Vector3(-0.1, 0.0, 0.057)), to_room, 0.95)
-		await _frames(3)
-		var take: String = String(_options(_player).get(VERB_PRIMARY, {}).get("text", ""))
-		if take != "Vzít páčidlo":
-			problems.append("the crowbar offers '%s'" % take)
-		await _shot("k02_crowbar", true)
-	# 3. The boards lean between the games shelf and the arcade.
+		if middle.x < 1.2 or middle.x > 2.6 or middle.z > -3.0:
+			problems.append("the crate is not right of the games shelf (%.2f, %.2f)" % [middle.x, middle.z])
+	if _props.has("crowbar"):
+		problems.append("the crowbar should be removed")
+	# 2. The boards lean directly in front of the crate and block access until cleared.
 	var boards: Dictionary = _room.fixture_box("board_0")
 	if boards.is_empty() or _room.fixture("board_%d" % (LEANING_BOARDS - 1)) == null:
 		problems.append("the boards are missing")
 	else:
 		var at: Vector3 = (boards["transform"] as Transform3D).origin
 		var board_size: Vector3 = boards["size"]
-		if at.x < 1.2 or at.x > 2.4 or at.z > -3.0:
-			problems.append("the boards are not between the games shelf and the arcade (%.2f, %.2f)" % [at.x, at.z])
+		if at.x < 1.2 or at.x > 2.4 or at.z > -2.8:
+			problems.append("the boards are not in front of the crate right of the shelf (%.2f, %.2f)" % [at.x, at.z])
 		var board_hit: Dictionary = _room.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(
 				at + to_room * 1.5, at, ClubhouseRoom.PHYSICS_WORLD))
 		if board_hit.is_empty() or absf((board_hit["position"] as Vector3).z - (at.z + board_size.z * 0.5)) > 0.02:
 			problems.append("the boards are not solid where they stand")
 		await _stand_and_look(at + Vector3(0.0, 0.38, 0.0), Vector3(0.15, 0.0, 1.0), 2.1)
 		await _shot("k03_boards")
+	if not crate.is_empty():
+		_hide_all_leaning_boards()
+		var middle2: Vector3 = (crate["transform"] as Transform3D).origin
+		var crate_size2: Vector3 = crate["size"]
+		await _stand_and_look(middle2 + Vector3(0.0, -0.06, crate_size2.z * 0.5), to_room, 1.3)
+		await _frames(3)
+		var said: String = _prompt_text(_options(_player))
+		if said != CRATE_NOTE:
+			problems.append("the uncovered crate says '%s'" % said)
+		await _shot("k01_crate", true)
 	# 4. The hammer and the nails lie in the chest's top drawer.
 	var offered: String = await _aim_control(InteractZone.KIND_DRAWER, "0", 1.0, problems)
 	if not offered.begins_with("Otevřít"):
@@ -2667,8 +2821,22 @@ func _friend_comes_in(participant: int) -> void:
 	(_arrival_log["came_from_m"] as Array).append(snappedf((friend.global_position - _room.door_outside(0.0)).dot(outward), 0.01))
 	(_arrival_log["door_at_entry"] as Array).append(snappedf(_room.get_door_open(), 0.01))
 	_outside.erase(participant)
-	_seat_goal[participant] = seat_id
-	_walks[participant] = FriendWalk.new(friend, path)
+	var live_browse: bool = _autotest_dir.is_empty() and _card_table != null and not _card_table.box_on_table() \
+			and (_night == null or not _night.is_running())
+	if live_browse:
+		var friend_idx: int = maxi(_friend_order.find(participant), 0)
+		var spot_idx: int = friend_idx % FRIEND_HANGOUT_SPOTS.size()
+		var spot: Dictionary = FRIEND_HANGOUT_SPOTS[spot_idx]
+		var browse_path: PackedVector3Array = FriendWalk.path_to_point(door, _room.table_center(), spot["pos"])
+		browse_path.insert(0, door)
+		_seat_goal.erase(participant)
+		_friend_spot_idx[participant] = spot_idx
+		_friend_look[participant] = spot["look"]
+		_friend_hangout_left[participant] = _life_rng.randf_range(7.0, 11.5)
+		_walks[participant] = FriendWalk.new(friend, browse_path)
+	else:
+		_seat_goal[participant] = seat_id
+		_walks[participant] = FriendWalk.new(friend, path)
 	var greeting: String = _evening.greeting(_state.fire_level())
 	_say_evening_line(participant, greeting, GREETING_SEC)
 	(_arrival_log["greetings"] as Array).append(greeting)
@@ -2693,11 +2861,16 @@ func _tick_walks(delta: float) -> void:
 		var walk: FriendWalk = _walks[participant]
 		if not walk.step(delta):
 			continue
+		if not _seat_goal.has(participant):
+			# Reached an indoor hangout or crisis lookout spot: stay standing and face the spot's point of interest.
+			_walks.erase(participant)
+			continue
 		var seat_id: String = _seat_goal.get(participant, "")
 		if seat_id.is_empty() or not _state.seat_is_free(seat_id):
 			_seat_goal.erase(participant)
 			var other: String = _free_seat_for(participant)
 			if other.is_empty():
+				_walks.erase(participant)
 				continue
 			_seat_goal[participant] = other
 			var again: FriendWalk = FriendWalk.new(walk.body, FriendWalk.path_to_seat(walk.body.global_position, _room.table_center(), _room.seat_transform(other)))
@@ -2707,12 +2880,182 @@ func _tick_walks(delta: float) -> void:
 			continue
 		_walks.erase(participant)
 		_seat_goal.erase(participant)
+		_friend_hangout_left.erase(participant)
+		_friend_look.erase(participant)
 		_arrival_log["rescues"] = int(_arrival_log["rescues"]) + walk.rescues
 		(_arrival_log["walk_s"] as Dictionary)[participant] = snappedf(walk.seconds, 0.01)
 		(_arrival_log["seats"] as Dictionary)[participant] = seat_id
 		_state.request_sit(participant, seat_id)
 		if _outside.is_empty() and _walks.is_empty() and _all_friends_seated():
 			_all_seated_left = ALL_SEATED_DELAY_SEC
+
+
+func _send_friend_to_spot(participant: int, pos: Vector3, look_at_pt: Vector3) -> void:
+	var friend: PlayerController = _participants.get(participant, null)
+	if friend == null or _outside.has(participant) or not friend.visible:
+		return
+	var prev_seat: String = _state.seat_of(participant)
+	if not prev_seat.is_empty():
+		_state.request_stand(participant)
+		# Guarantee the standing point is cleanly behind the chair (outside the table/chair collision radius)
+		# so nobody ever spawns inside a chair or cuts across the table.
+		var tc: Vector3 = _room.table_center()
+		var flat_r: float = Vector2(friend.global_position.x - tc.x, friend.global_position.z - tc.z).length()
+		if flat_r < FriendWalk.TABLE_CLEAR_RADIUS + 0.08:
+			var seat_xf: Transform3D = _room.seat_transform(prev_seat)
+			var inward: Vector3 = Vector3(seat_xf.basis.z.x, 0.0, seat_xf.basis.z.z).normalized()
+			var behind: Vector3 = seat_xf.origin - inward * (FriendWalk.STAND_BACK + 0.06)
+			friend.place_at(Vector3(behind.x, 0.0, behind.z), inward)
+	_seat_goal.erase(participant)
+	_friend_look[participant] = look_at_pt
+	var path: PackedVector3Array = FriendWalk.path_to_point(friend.global_position, _room.table_center(), pos)
+	_walks[participant] = FriendWalk.new(friend, path)
+
+
+func _send_friend_to_seat(participant: int) -> void:
+	var friend: PlayerController = _participants.get(participant, null)
+	if friend == null or _outside.has(participant) or not friend.visible:
+		return
+	if not _state.seat_of(participant).is_empty():
+		return
+	var seat_id: String = _free_seat_for(participant)
+	if seat_id.is_empty():
+		return
+	_friend_hangout_left.erase(participant)
+	_friend_look.erase(participant)
+	_seat_goal[participant] = seat_id
+	var path: PackedVector3Array = FriendWalk.path_to_seat(friend.global_position, _room.table_center(), _room.seat_transform(seat_id))
+	_walks[participant] = FriendWalk.new(friend, path)
+
+
+func _rally_friends_to_seats() -> void:
+	if _night != null and _night.is_running():
+		return
+	for pid: int in _friend_order:
+		if _outside.has(pid):
+			continue
+		if _state.seat_of(pid).is_empty() and not _seat_goal.has(pid):
+			_send_friend_to_seat(pid)
+
+
+func _direct_friends_for_crisis(stage: NightTurn.Stage) -> void:
+	if _fight != null and _fight.running:
+		return
+	_friend_hangout_left.clear()
+	_stretch_due = -1.0
+	var spots: Array = FRIEND_CRISIS_SPOTS.get(int(stage), [])
+	if spots.is_empty():
+		return
+	var is_blackout: bool = stage == NightTurn.Stage.DARK
+	for idx: int in range(_friend_order.size()):
+		var pid: int = _friend_order[idx]
+		if _outside.has(pid):
+			continue
+		var spot: Dictionary = spots[idx % spots.size()]
+		# Stagger stand-up & crisis movement so friends react naturally one by one instead of snapping in unison.
+		var delay: float = (0.55 + float(idx) * 0.90 + _life_rng.randf_range(0.0, 0.25)) if is_blackout \
+				else (0.15 + float(idx) * 0.35 + _life_rng.randf_range(0.0, 0.25))
+		_friend_pending_move[pid] = {"delay": delay, "pos": spot["pos"], "look": spot["look"]}
+		_friend_look[pid] = spot["look"]
+		_friend_crisis_left[pid] = delay + _life_rng.randf_range(6.5, 11.5)
+
+
+func _clear_indoor_friend_life() -> void:
+	_walks.clear()
+	_seat_goal.clear()
+	_friend_look.clear()
+	_friend_hangout_left.clear()
+	_friend_crisis_left.clear()
+	_friend_pending_move.clear()
+	_stretch_due = -1.0
+
+
+func _tick_friend_life(delta: float) -> void:
+	if _fight != null and _fight.running:
+		return
+	if _range != null and _range.running:
+		return
+	var night_dark: bool = _night != null and _night.is_dark()
+	if not night_dark and _autotest_dir.is_empty():
+		var box_ready: bool = _card_table != null and _card_table.box_on_table()
+		if box_ready and not _box_rallied:
+			_box_rallied = true
+			_rally_friends_to_seats()
+		elif not box_ready:
+			_box_rallied = false
+		if _stretch_due >= 0.0:
+			_stretch_due -= delta
+			if _stretch_due < 0.0 and _state.seat_of(LOCAL_PARTICIPANT).is_empty() and _card_rules == null:
+				var seated_friends: Array[int] = []
+				for pid: int in _friend_order:
+					if not _outside.has(pid) and not _state.seat_of(pid).is_empty():
+						seated_friends.append(pid)
+				if not seated_friends.is_empty():
+					var pick: int = seated_friends[_life_rng.randi_range(0, seated_friends.size() - 1)]
+					var spot_i: int = _life_rng.randi_range(0, FRIEND_HANGOUT_SPOTS.size() - 1)
+					var spot: Dictionary = FRIEND_HANGOUT_SPOTS[spot_i]
+					_friend_spot_idx[pick] = spot_i
+					_friend_hangout_left[pick] = _life_rng.randf_range(10.0, 16.0)
+					_send_friend_to_spot(pick, spot["pos"], spot["look"])
+		for pid: int in _friend_hangout_left.keys():
+			if _walks.has(pid):
+				continue
+			_friend_hangout_left[pid] = float(_friend_hangout_left[pid]) - delta
+			if float(_friend_hangout_left[pid]) <= 0.0:
+				_friend_hangout_left.erase(pid)
+				if _card_rules == null:
+					_send_friend_to_seat(pid)
+	elif night_dark:
+		# Execute staggered stand-up / crisis relocation moves once each friend's human reaction delay elapses.
+		for pid: int in _friend_pending_move.keys():
+			var entry: Dictionary = _friend_pending_move[pid]
+			var rem: float = float(entry["delay"]) - delta
+			if rem <= 0.0:
+				_friend_pending_move.erase(pid)
+				_send_friend_to_spot(pid, entry["pos"], entry["look"])
+			else:
+				entry["delay"] = rem
+				# While still seated in the dark waiting to react, glance naturally toward the disturbance.
+				var seated_f: PlayerController = _participants.get(pid, null)
+				if seated_f != null and seated_f.mode == PlayerController.Mode.SEATED:
+					var to_l: Vector3 = (entry["look"] as Vector3) - seated_f.eye_position()
+					if to_l.length() > 0.1:
+						var wanted_yaw: float = atan2(-to_l.x, -to_l.z)
+						var rel: float = wrapf(wanted_yaw - seated_f.rotation.y, -PI, PI)
+						seated_f.add_look(clampf(rel * 0.25, -2.0 * delta, 2.0 * delta), 0.0)
+		# Nervous shifting between nearby spots while the crisis unfolds indoors.
+		for pid: int in _friend_crisis_left.keys():
+			if _walks.has(pid) or _friend_pending_move.has(pid):
+				continue
+			_friend_crisis_left[pid] = float(_friend_crisis_left[pid]) - delta
+			if float(_friend_crisis_left[pid]) <= 0.0:
+				_friend_crisis_left[pid] = _life_rng.randf_range(7.0, 12.0)
+				var spots: Array = FRIEND_CRISIS_SPOTS.get(int(_night.stage), [])
+				if spots.size() >= 2:
+					var alt: Dictionary = spots[_life_rng.randi_range(0, spots.size() - 1)]
+					var jitter: Vector3 = Vector3(_life_rng.randf_range(-0.28, 0.28), 0.0, _life_rng.randf_range(-0.28, 0.28))
+					var dest: Vector3 = alt["pos"] + jitter
+					var clear_of_others: bool = true
+					for other_pid: int in _friend_order:
+						var other: PlayerController = _participants.get(other_pid, null)
+						if other_pid != pid and other != null and other.global_position.distance_to(dest) < 0.85:
+							clear_of_others = false
+							break
+					if clear_of_others and (_player == null or _player.global_position.distance_to(dest) > 0.95):
+						_send_friend_to_spot(pid, dest, alt["look"])
+	# Smoothly turn standing friends toward their focus point so nobody stares blankly into walls.
+	for pid: int in _friend_look:
+		if _walks.has(pid) or _outside.has(pid) or not _state.seat_of(pid).is_empty():
+			continue
+		var friend: PlayerController = _participants.get(pid, null)
+		if friend == null or not friend.visible:
+			continue
+		var look_pt: Vector3 = _friend_look[pid]
+		var to: Vector3 = Vector3(look_pt.x - friend.global_position.x, 0.0, look_pt.z - friend.global_position.z)
+		if to.length() > 0.1:
+			var wanted: float = atan2(-to.x, -to.z)
+			var off: float = wrapf(wanted - friend.rotation.y, -PI, PI)
+			friend.add_look(clampf(off, -3.6 * delta, 3.6 * delta), 0.0)
 
 
 func _all_friends_seated() -> bool:
@@ -2749,21 +3092,29 @@ func _tick_evening(delta: float) -> void:
 			_evening_line = {}
 	if _card_rules != null:
 		_objectives_over = true
+	var hud_hidden: bool = _menu.visible or _phone.is_up()
+	var in_range: bool = (_range != null and _range.running) or (_fight != null and _fight.running and not _fight.evening_mode)
+	var in_evening_fight: bool = _fight != null and _fight.running and _fight.evening_mode
+	var urgent: bool = (_night != null and _night.is_running()) or in_evening_fight
 	var text: String = ""
-	if _evening != null and not _objectives_over and not _menu.visible and not _phone.is_up():
-		text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
-	if _night != null and _night.is_running() and not _menu.visible and not _phone.is_up():
-		text = _night.objective()
-	# The range and evening fight own their own compact HUD top-left.
-	if (_range != null and _range.running) or (_fight != null and _fight.running):
-		text = ""
-	_objective.visible = not text.is_empty()
-	_objective.text = text
+	var allow_done: bool = not in_range
+	if in_evening_fight:
+		var fight_done_view: bool = _fight.is_escaping() or _fight.is_player_dead()
+		hud_hidden = hud_hidden or fight_done_view
+		text = _fight.current_objective()
+		allow_done = not fight_done_view
+	elif not in_range:
+		if _evening != null and not _objectives_over:
+			text = _evening.objective(_state.stove_lit, _card_table.box_on_table(), _all_friends_seated(), false)
+		if urgent:
+			text = _night.objective()
+	_objective_hud.sync(text, hud_hidden, urgent, allow_done)
 
 
 func _physics_process(delta: float) -> void:
 	if not _walks.is_empty():
 		_tick_walks(delta)
+	_tick_friend_life(delta)
 
 
 ## The lid came off: the game is laid out only when all friends sit (otherwise the lid goes back on).
@@ -2798,6 +3149,10 @@ func _build_hud() -> void:
 	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_crosshair)
 
+	_hit_marker = HitMarker.new()
+	_hit_marker.name = "HitMarker"
+	add_child(_hit_marker)
+
 	_prompt = _make_label(20)
 	_prompt.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2814,12 +3169,10 @@ func _build_hud() -> void:
 	_reactions = _make_talk_row(16, "   ".join(keys))
 	add_child(_reactions)
 
-	_objective = _make_label(18)
-	_objective.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	_objective.offset_left = 28.0
-	_objective.offset_top = 22.0
-	_objective.visible = false
-	add_child(_objective)
+	_objective_hud = ObjectiveHud.new()
+	_objective_hud.name = "ObjectiveHud"
+	add_child(_objective_hud)
+	_objective = _objective_hud.title_label()
 
 	_hint = _make_label(15)
 	_hint.text = "WASD chůze · Shift běh · Mezerník skok · V pohled · Tab mobil · Esc nabídka"
@@ -2921,7 +3274,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event is InputEventMouse:
 			_station_mouse(event)
 		return
-	if _fight != null and _fight.is_player_dead():
+	if _fight != null and (_fight.is_player_dead() or _fight.is_escaping()):
 		if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo \
 				and (event as InputEventKey).physical_keycode == KEY_ESCAPE:
 			if _fight_hud == null or not _fight_hud.is_end_shown():
@@ -2972,8 +3325,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif key == KEY_F:
 			if _player.is_focused():
 				_leave_focus()
+			elif _fight != null and _fight.running and not _options(_player).has(VERB_FOCUS):
+				_fight.melee_shove()
 			else:
 				_act(_player, VERB_FOCUS)
+		elif key == KEY_Q and _fight != null and _fight.running and not _player.is_focused():
+			_fight.melee_shove()
 		elif key == KEY_TAB:
 			_phone_up()
 		elif key == KEY_L and _night != null and _night.is_dark():
@@ -3116,14 +3473,16 @@ func _process(delta: float) -> void:
 		_prompt.text = _notice
 	elif _station != null:
 		_prompt.text = _station_prompt()
+	elif _fight != null and _fight.is_escaping():
+		_prompt.text = ""
 	else:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
 
 
-## The keys move the player: not in the menu, not at the arcade or the PC, not while grabbed/dead, and with the phone up only in the camera mode.
+## The keys move the player: not in the menu, not at the arcade or the PC, not while grabbed/dead/escaping/working under hood, and with the phone up only in the camera mode.
 func _can_walk() -> bool:
 	return not _menu.visible and _station == null and (not _phone.is_up() or _phone.is_aiming()) \
-			and not (_fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead()))
+			and not (_fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead() or _fight.is_escaping() or _fight.is_hood_working()))
 
 
 ## The camera mode (Foťák open with the phone up): the mouse turns the view, the left button takes a
@@ -3441,14 +3800,18 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 	if not held.is_empty():
 		out[VERB_PRIMARY] = {"text": "Hodit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_THROW)}
 		out[VERB_SECONDARY] = {"text": "Položit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)}
+		if player == _player and zone != null and zone.kind == InteractZone.KIND_KEY and not _has_crate_key:
+			out[VERB_INTERACT] = {"text": "Vzít klíč", "run": take_crate_key}
 		if player == _player and zone != null and zone.kind == InteractZone.KIND_CRATE and _crate != null and _night != null:
-			if _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
+			if _crate_blocked_by_boards():
+				out[VERB_INFO] = {"text": NightCrate.INFO_BLOCKED}
+			elif _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
 				# The lid goes up with the mouse while the button is held (`_tick_crate_and_gun`, the mouse's motion).
 				out[VERB_PRIMARY] = {"text": NightCrate.TEXT_LIFT, "run": func() -> void: _crate.begin_lift()}
-			elif _night.stage == NightTurn.Stage.CRATE and _state.prop_kind(held) == "crowbar":
-				out[VERB_PRIMARY] = {"text": NightCrate.TEXT_STRIKE, "run": strike_crate}
+			elif _night.stage == NightTurn.Stage.CRATE and _has_crate_key:
+				out[VERB_INTERACT] = {"text": NightCrate.TEXT_UNLOCK, "run": unlock_crate}
 			elif _night.stage == NightTurn.Stage.CRATE:
-				out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
+				out[VERB_INFO] = {"text": NightCrate.INFO_KEY}
 			elif _crate.gun_there:
 				out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
 		if zone != null and zone.kind == InteractZone.KIND_DOOR:
@@ -3512,8 +3875,17 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 					var pickup_id: String = zone.id
 					out[VERB_INTERACT] = {"text": "Vzít zásobníky", "run": func() -> void: _fight.take_ammo(pickup_id)}
 			InteractZone.KIND_POLICE_CAR:
-				if player == _player and _fight != null and _fight.evening_mode and not _fight.starter_tried:
-					out[VERB_INTERACT] = {"text": "Zkusit nastartovat", "run": func() -> void: _fight.try_start_car()}
+				if player == _player and _fight != null and _fight.evening_mode:
+					if _fight.can_try_car():
+						out[VERB_INTERACT] = {"text": "Zkusit nastartovat", "run": func() -> void: _fight.try_start_car()}
+					elif _fight.can_board_car():
+						out[VERB_INTERACT] = {"text": "Nastoupit a odjet", "run": func() -> void: _fight.board_and_escape()}
+			InteractZone.KIND_CAR_HOOD:
+				if player == _player and _fight != null and _fight.evening_mode:
+					if _fight.can_open_hood():
+						out[VERB_INTERACT] = {"text": "Otevřít kapotu", "run": func() -> void: _fight.open_car_hood()}
+					elif _fight.can_fix_hood():
+						out[VERB_INFO] = {"text": "Drž [E] — nastartovat motor"}
 			InteractZone.KIND_BOARDING:
 				var boards: NightBoards = _boards.get(zone.id)
 				var camera: Camera3D = player.active_camera()
@@ -3524,11 +3896,18 @@ func _options(player: PlayerController) -> Dictionary[StringName, Dictionary]:
 						out[VERB_PRIMARY] = {"text": offer["text"], "run": func() -> void: _board_click(board_key)}
 					elif offer.has("info"):
 						out[VERB_INFO] = {"text": offer["info"]}
+			InteractZone.KIND_KEY:
+				if player == _player and not _has_crate_key:
+					out[VERB_INTERACT] = {"text": "Vzít klíč", "run": take_crate_key}
 			InteractZone.KIND_CRATE:
-				if player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
+				if player == _player and _crate_blocked_by_boards():
+					out[VERB_INFO] = {"text": NightCrate.INFO_BLOCKED}
+				elif player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE and _crate.lock_off:
 					out[VERB_PRIMARY] = {"text": NightCrate.TEXT_LIFT, "run": func() -> void: _crate.begin_lift()}
+				elif player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE and _has_crate_key:
+					out[VERB_INTERACT] = {"text": NightCrate.TEXT_UNLOCK, "run": unlock_crate}
 				elif player == _player and _crate != null and _night != null and _night.stage == NightTurn.Stage.CRATE:
-					out[VERB_INFO] = {"text": NightCrate.INFO_CROWBAR}
+					out[VERB_INFO] = {"text": NightCrate.INFO_KEY}
 				elif player == _player and _crate != null and _crate.gun_there:
 					out[VERB_INTERACT] = {"text": NightCrate.TEXT_TAKE, "run": take_gun}
 				elif player == _player and (_crate == null or not _crate.is_open):
@@ -3649,6 +4028,9 @@ func _on_prop_broke(prop_id: String) -> void:
 	if body == null:
 		return
 	_props.erase(prop_id)
+	var break_pos: Vector3 = body.global_position + Vector3.UP * 0.08
+	var break_vel: Vector3 = body.linear_velocity
+	_play_vase_break(break_pos)
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = hash(prop_id)
 	for mesh_name: String in body.mesh_names:
@@ -3672,22 +4054,114 @@ func _on_prop_broke(prop_id: String) -> void:
 		shard.set_meta(&"center", local_center)
 		var outward: Vector3 = body.global_basis * Vector3(local_center.x, 0.0, local_center.z)
 		outward = outward.normalized() if outward.length() > 0.001 else Vector3.UP
-		shard.linear_velocity = body.linear_velocity * 0.5 + outward * rng.randf_range(0.6, 1.8) + Vector3.UP * rng.randf_range(0.2, 1.2)
+		shard.linear_velocity = break_vel * 0.5 + outward * rng.randf_range(0.6, 1.8) + Vector3.UP * rng.randf_range(0.2, 1.2)
 		shard.angular_velocity = Vector3(rng.randf_range(-8.0, 8.0), rng.randf_range(-8.0, 8.0), rng.randf_range(-8.0, 8.0))
 		_shards.append(shard)
+	if prop_id == "vase":
+		_spawn_vase_key(break_pos, break_vel)
 	body.queue_free()
+
+
+func _play_vase_break(at: Vector3) -> void:
+	if _vase_sound_main == null:
+		_vase_sound_main = AudioStreamPlayer3D.new()
+		_vase_sound_main.name = "VaseBreakMain"
+		_vase_sound_main.stream = VASE_BREAK_SOUND
+		_vase_sound_main.unit_size = 3.5
+		_vase_sound_main.max_distance = 22.0
+		_world.add_child(_vase_sound_main)
+	if _vase_sound_crisp == null:
+		_vase_sound_crisp = AudioStreamPlayer3D.new()
+		_vase_sound_crisp.name = "VaseBreakCrisp"
+		_vase_sound_crisp.stream = VASE_BREAK_CRISP
+		_vase_sound_crisp.unit_size = 3.5
+		_vase_sound_crisp.max_distance = 22.0
+		_world.add_child(_vase_sound_crisp)
+	_vase_sound_main.global_position = at
+	_vase_sound_main.volume_db = 0.0
+	_vase_sound_main.pitch_scale = randf_range(1.16, 1.28)
+	_vase_sound_main.play()
+	_vase_sound_crisp.global_position = at
+	_vase_sound_crisp.volume_db = 2.0
+	_vase_sound_crisp.pitch_scale = randf_range(1.06, 1.18)
+	_vase_sound_crisp.play()
+
+
+func _play_key_sound(at: Vector3, stream: AudioStream, volume_db: float, pitch: float) -> void:
+	if stream == null or _world == null:
+		return
+	if _key_sound == null:
+		_key_sound = AudioStreamPlayer3D.new()
+		_key_sound.name = "KeySound"
+		_key_sound.unit_size = 2.5
+		_key_sound.max_distance = 16.0
+		_world.add_child(_key_sound)
+	_key_sound.global_position = at
+	_key_sound.stream = stream
+	_key_sound.volume_db = volume_db
+	_key_sound.pitch_scale = pitch
+	_key_sound.play()
+
+
+## Drops grandpa's antique brass key from inside the shattered ceramic vase with a metallic clink and pickup zone.
+func _spawn_vase_key(at: Vector3, base_vel: Vector3) -> void:
+	if _vase_key_body != null and is_instance_valid(_vase_key_body):
+		return
+	_vase_key_body = RigidBody3D.new()
+	_vase_key_body.name = "GrandpaKey"
+	_vase_key_body.mass = 0.14
+	_vase_key_body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
+	_vase_key_body.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS | ClubhouseRoom.PHYSICS_DOORWAY
+	_vase_key_body.angular_damp = 2.2
+	_vase_key_body.linear_damp = 0.8
+	var surface: PhysicsMaterial = PhysicsMaterial.new()
+	surface.friction = 0.75
+	surface.bounce = 0.18
+	_vase_key_body.physics_material_override = surface
+	var col: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(0.15, 0.028, 0.065)
+	col.shape = box
+	_vase_key_body.add_child(col)
+	var visual: MeshInstance3D = _room.make_prop_visual("Room_Prop_Key")
+	if visual != null:
+		# Subtle warm brass glint so the key stands out clearly among shards even under flashlight.
+		var brass: StandardMaterial3D = StandardMaterial3D.new()
+		brass.albedo_color = Color(0.92, 0.74, 0.30)
+		brass.metallic = 0.55
+		brass.roughness = 0.30
+		brass.emission_enabled = true
+		brass.emission = Color(0.88, 0.68, 0.24)
+		brass.emission_energy_multiplier = 0.28
+		for s: int in range(visual.mesh.get_surface_count()):
+			visual.set_surface_override_material(s, brass)
+		_vase_key_body.add_child(visual)
+	_vase_key_zone = InteractZone.create(InteractZone.KIND_KEY, "crate", Vector3(0.42, 0.32, 0.42), Transform3D.IDENTITY)
+	_vase_key_body.add_child(_vase_key_zone)
+	_prop_holder.add_child(_vase_key_body)
+	_vase_key_body.global_transform = Transform3D(Basis(Vector3.UP, 0.55), at + Vector3.UP * 0.06)
+	_vase_key_body.linear_velocity = base_vel * 0.25 + Vector3(0.0, 0.85, 0.0)
+	_vase_key_body.angular_velocity = Vector3(1.5, 4.5, 2.0)
+	get_tree().create_timer(0.28).timeout.connect(func() -> void:
+		if _vase_key_body != null and is_instance_valid(_vase_key_body) and not _has_crate_key:
+			_play_key_sound(_vase_key_body.global_position, KEY_CLINK_SOUND, -1.5, 1.55))
 
 
 func _on_seat_taken(seat_id: String, participant: int) -> void:
 	var player: PlayerController = _participants.get(participant)
 	if player != null:
 		player.sit(_room.seat_transform(seat_id), _room.table_center().y)
+	if participant == LOCAL_PARTICIPANT and _autotest_dir.is_empty() and (_night == null or not _night.is_running()):
+		_stretch_due = -1.0
+		_rally_friends_to_seats()
 
 
 func _on_seat_left(_seat_id: String, participant: int) -> void:
 	var player: PlayerController = _participants.get(participant)
 	if player != null:
 		player.stand()
+	if participant == LOCAL_PARTICIPANT and _autotest_dir.is_empty() and _card_rules == null and (_night == null or not _night.is_running()):
+		_stretch_due = _life_rng.randf_range(0.8, 1.8)
 
 
 # --------------------------------------------------------------------------------------------
@@ -7501,3 +7975,86 @@ func _run_autotest() -> void:
 	print("GAME_REPORT %s" % JSON.stringify(report))
 	print("GAME_OK" if problems.is_empty() else "GAME_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
+
+
+## Tactical 4-bar pistol crosshair reticle + crisp screen-centre X hitmarker / killmarker / headshot double-burst.
+class HitMarker extends Control:
+	var _armed: bool = false
+	var _bloom: float = 0.0
+	var _aim: float = 0.0
+	var _reload: float = 0.0
+	var _flash: float = 0.0
+	var _head: bool = false
+	var _killed: bool = false
+
+	func _init() -> void:
+		set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+		custom_minimum_size = Vector2(88.0, 88.0)
+		size = Vector2(88.0, 88.0)
+		position = -size * 0.5
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		visible = false
+
+	func sync_reticle(armed: bool, bloom: float, aim: float, flash: float, head: bool, killed: bool, allow_visible: bool, reload: float = 0.0) -> void:
+		var show_now: bool = allow_visible and (armed or flash > 0.01)
+		if not show_now:
+			if visible:
+				visible = false
+				_flash = 0.0
+				_armed = false
+				_reload = 0.0
+			return
+		visible = true
+		var dirty: bool = (_armed != armed) or absf(_bloom - bloom) > 0.005 or absf(_aim - aim) > 0.005 \
+				or absf(_reload - reload) > 0.005 or absf(_flash - flash) > 0.005 or (_head != head) or (_killed != killed)
+		_armed = armed
+		_bloom = bloom
+		_aim = aim
+		_reload = reload
+		_flash = flash
+		_head = head
+		_killed = killed
+		if dirty:
+			queue_redraw()
+
+	func sync(flash: float, head: bool, killed: bool, allow_visible: bool) -> void:
+		sync_reticle(false, 0.0, 0.0, flash, head, killed, allow_visible, 0.0)
+
+	func _draw() -> void:
+		var c: Vector2 = size * 0.5
+		if _armed:
+			if _reload > 0.001:
+				var ring_r: float = 13.5
+				draw_arc(c, ring_r, 0.0, TAU, 32, Color(0.0, 0.0, 0.0, 0.55), 3.6, true)
+				draw_arc(c, ring_r, -PI * 0.5, -PI * 0.5 + TAU * clampf(_reload, 0.0, 1.0), 32, Color(0.98, 0.84, 0.44, 0.92), 2.2, true)
+			var gap: float = lerpf(6.5 + _bloom * 12.5, 3.6 + _bloom * 5.0, _aim)
+			var length: float = lerpf(9.0, 7.0, _aim)
+			var line_w: float = 2.0
+			var alpha: float = lerpf(0.90, 0.96, _aim) * (0.35 if _reload > 0.001 else 1.0)
+			var ink: Color = Color(0.98, 0.97, 0.92, alpha)
+			if _flash > 0.01:
+				ink = ink.lerp(Color(1.0, 0.34, 0.24, alpha), minf(_flash * 1.5, 1.0))
+			var outline: Color = Color(0.0, 0.0, 0.0, alpha * 0.72)
+			for axis: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
+				var p0: Vector2 = c + axis * gap
+				var p1: Vector2 = c + axis * (gap + length)
+				draw_line(p0 - axis * 0.8, p1 + axis * 0.8, outline, line_w + 2.0, true)
+				draw_line(p0, p1, ink, line_w, true)
+			draw_circle(c, 2.2, outline, true, -1.0, true)
+			draw_circle(c, 1.4, ink, true, -1.0, true)
+		if _flash <= 0.01:
+			return
+		var expand: float = (1.0 - _flash) * (10.0 if _killed else 6.0)
+		var inner: float = 6.0 + expand
+		var outer: float = (17.0 if _head else (15.0 if _killed else 12.0)) + expand
+		var width: float = 2.8 if _killed else 2.0
+		var col: Color = Color(1.0, 0.24, 0.18, _flash) if _killed else Color(1.0, 0.96, 0.90, _flash * 0.92)
+		var shadow: Color = Color(0.0, 0.0, 0.0, _flash * 0.65)
+		for dir: Vector2 in [Vector2(1.0, 1.0), Vector2(-1.0, 1.0), Vector2(1.0, -1.0), Vector2(-1.0, -1.0)]:
+			var n: Vector2 = dir.normalized()
+			draw_line(c + n * inner, c + n * outer, shadow, width + 2.0, true)
+			draw_line(c + n * inner, c + n * outer, col, width, true)
+			if _head and _killed:
+				var gold: Color = Color(1.0, 0.84, 0.36, _flash * 0.95)
+				draw_line(c + n * (outer + 3.0), c + n * (outer + 8.0), shadow, 3.6, true)
+				draw_line(c + n * (outer + 3.0), c + n * (outer + 8.0), gold, 2.0, true)

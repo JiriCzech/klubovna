@@ -47,11 +47,11 @@ LAMP_SHADE_BOTTOM_Z = 1.97
 LAMP_SHADE_TOP_Z = 2.18
 LAMP_SHADE_RADIUS = 0.27
 KEY_LIGHT = {
-    "position": (0.0, 0.0, LAMP_SHADE_BOTTOM_Z + 0.05),
-    "color": (1.0, 0.84, 0.64),
-    "energy": 1.6,              # Godot light energy (spot attenuation 2 = inverse square)
-    "angle_deg": 64.0,
-    "range": 8.0,
+    "position": (0.0, 0.0, LAMP_SHADE_BOTTOM_Z + 0.02),
+    "color": (1.0, 0.85, 0.66),
+    "energy": 1.32,             # Godot light energy (spot attenuation 2 = inverse square)
+    "angle_deg": 75.0,
+    "range": 9.0,
 }
 # A Godot light of energy e (inverse-square falloff) lights a surface like a Blender point or spot
 # light of 4 * pi^2 * e watts. The bake uses this, so every lightmap is in Godot's light units.
@@ -92,7 +92,7 @@ FAIRY_HOOK_SPACING = 0.85
 FAIRY_SAG = 0.10
 FAIRY_BULB_SPACING = 0.115
 FAIRY_BAKE_EVERY = 2            # one baked point light per this many bulbs
-FAIRY_BAKE_POWER_W = 1.3
+FAIRY_BAKE_POWER_W = 0.55
 
 # --- Poster / screen atlas (pixels in a 2048 x 2048 image) --------------------------------------
 ATLAS_SIZE = 2048
@@ -134,7 +134,7 @@ POSTERS: List[Dict[str, Any]] = [
 NEON_TUBE_RADIUS = 0.011
 NEON_SIGNS: List[Dict[str, Any]] = [
     {"id": "klubovna", "kind": "text", "text": "KLUBOVNA", "wall": "north", "along": 0.0, "z": 2.03, "height": 0.27,
-     "color": NEON_SIGN, "fill_energy": 1.2},
+     "color": NEON_SIGN, "fill_energy": 0.85},
 ]
 
 # --- Furniture placement ------------------------------------------------------------------------
@@ -151,9 +151,8 @@ PC_MONITOR = {"screen": (0.36, 0.27), "screen_z": 0.30, "bezel": (0.46, 0.10, 0.
 ARCADE = {"center_x": HALF_X - 0.48, "width": 0.66}                                # north wall, east corner
 # A small round side table at the south end of the couch; the vase stands on it.
 SIDE_TABLE = {"position": (HALF_X - 0.38, -1.98), "radius": 0.24, "height": 0.56}
-# A big plant in a terracotta pot by the west wall, between the desk and the tea corner (the north-west corner
-# itself is the counter's).
-PLANT = {"position": (-HALF_X + 0.48, 2.22), "pot_radius": 0.25, "pot_height": 0.46, "height": 1.62}
+# A big plant in a terracotta pot beside the games shelf (clear of the kitchen walkway and the neon socket at -1.42).
+PLANT = {"position": (-1.82, HALF_Y - 0.36), "pot_radius": 0.22, "pot_height": 0.44, "height": 1.40}
 COUCH = {"center_y": -0.75, "width": 1.76, "depth": 0.84}                          # east wall
 # South wall. The leaf (a loose prop) hangs on the west jamb, `gap` clear of the linings, its room side
 # `inset` behind the wall, and opens into the room by `open_deg`. Outside: a porch of boards (width, depth,

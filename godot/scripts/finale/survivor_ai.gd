@@ -12,8 +12,10 @@ enum Role { PISTOL, HATCHET, TORCH }
 
 const THINK_SECONDS: float = 0.2
 const TURN_RATE: float = 5.5
-const FOLLOW_NEAR: float = 2.2
-const FOLLOW_FAR: float = 4.0
+const FOLLOW_NEAR: float = 2.4
+const FOLLOW_FAR: float = 4.2
+const FRIEND_SEPARATION_DIST: float = 1.20
+const PLAYER_CLEAR_DIST: float = 1.30
 const THREAT_DISTANCE: float = 11.0
 const BACK_OFF_DISTANCE: float = 3.2
 const HATCHET_REACH: float = 1.35
@@ -50,6 +52,8 @@ var torch_light: SpotLight3D = null
 var focus: ZombieActor = null
 ## False while the scene drives the friend itself (the intro inside): it only holds its thing.
 var active: bool = false
+## Optional rally destination (e.g. patrol car door when the engine starts and everyone boards).
+var rally_point: Vector3 = Vector3.INF
 
 var _think_left: float = 0.0
 var _react_left: float = 0.0
@@ -188,6 +192,13 @@ func _think() -> void:
 			_goal = victim_zombie.global_position
 			_running = true
 		return
+	# 1b. Evacuation rally (engine is running — sprint to the car!).
+	if rally_point != Vector3.INF:
+		var slot: int = posmod(survivor_id, 3)
+		var rally_off: Vector3 = Vector3(-0.6 + float(slot) * 0.6, 0.0, -0.5 + float(slot % 2) * 0.8)
+		_goal = rally_point + rally_off
+		_running = me.distance_to(_goal) > 1.8
+		return
 	# 2. The nearest of the dead coming.
 	var nearest: ZombieActor = null
 	var nearest_gap: float = INF
@@ -244,13 +255,18 @@ func _follow_goal(me: Vector3) -> void:
 	elif gap < FOLLOW_NEAR:
 		_following = false
 	if _following:
-		var side: Vector3 = leader.global_basis.x * (1.0 if survivor_id % 2 == 0 else -1.0)
-		_goal = there + side * 1.4 + leader.global_basis.z * 1.0
+		var slot: int = posmod(survivor_id, 3)
+		var side_sign: float = -1.0 if slot == 0 else (1.0 if slot == 1 else -0.45)
+		var back_dist: float = 1.15 if slot < 2 else 2.05
+		var side: Vector3 = leader.global_basis.x * side_sign
+		_goal = there + side * 1.55 + leader.global_basis.z * back_dist
 		if finale.in_room(_goal) != finale.in_room(there):
 			_goal = there
 		_running = gap > FOLLOW_FAR * 2.0
-	elif gap < FOLLOW_NEAR * 0.5:
-		_goal = me + (me - there).normalized() * 1.0
+	elif gap < PLAYER_CLEAR_DIST:
+		var away: Vector3 = Vector3(me.x - there.x, 0.0, me.z - there.z)
+		var away_dir: Vector3 = away.normalized() if away.length() > 0.05 else leader.global_basis.z
+		_goal = me + away_dir * 1.1
 
 
 func _act(delta: float) -> void:
@@ -386,7 +402,12 @@ func _walk(delta: float) -> void:
 		controller.set_move(Vector2(0.0, -0.75))
 		return
 	if _goal == Vector3.INF:
-		controller.set_move(Vector2.ZERO)
+		var sep_idle: Vector3 = _companion_separation()
+		if sep_idle.length() > 0.15:
+			var local_idle: Vector3 = controller.global_basis.inverse() * sep_idle
+			controller.set_move(Vector2(local_idle.x, -local_idle.z).limit_length(0.65), false)
+		else:
+			controller.set_move(Vector2.ZERO)
 		if focus != null:
 			_turn_to(focus.global_position, delta)
 		elif finale.player != null:
@@ -405,14 +426,43 @@ func _walk(delta: float) -> void:
 		next = _path[0]
 	var flat: Vector3 = Vector3(_goal.x - controller.global_position.x, 0.0, _goal.z - controller.global_position.z)
 	if flat.length() < 0.6:
-		controller.set_move(Vector2.ZERO)
+		var sep_stop: Vector3 = _companion_separation()
+		if sep_stop.length() > 0.15:
+			var local_stop: Vector3 = controller.global_basis.inverse() * sep_stop
+			controller.set_move(Vector2(local_stop.x, -local_stop.z).limit_length(0.65), false)
+		else:
+			controller.set_move(Vector2.ZERO)
 		return
 	if focus != null and _aiming and role != Role.HATCHET:
 		_turn_to(focus.global_position, delta)
 	else:
 		_turn_to(next, delta)
 	var ahead: float = 1.0 if _facing(next, 0.8) else 0.3
-	controller.set_move(Vector2(0.0, ahead), _running)
+	var sep_move: Vector3 = _companion_separation()
+	var local_sep: Vector3 = controller.global_basis.inverse() * sep_move
+	controller.set_move(Vector2(local_sep.x * 0.7, ahead - local_sep.z * 0.45).limit_length(1.0), _running)
+
+
+## Keeps companions fanned out from each other and clear of the player's personal space / muzzle.
+func _companion_separation() -> Vector3:
+	if finale == null or controller == null:
+		return Vector3.ZERO
+	var push: Vector3 = Vector3.ZERO
+	var me: Vector3 = controller.global_position
+	var rescuing: bool = focus != null and state != null and state.holding(focus.zombie_id) != 0
+	if not rescuing and finale.player != null and is_instance_valid(finale.player) and state != null and state.is_alive(finale.player_id):
+		var dp: Vector3 = Vector3(me.x - finale.player.global_position.x, 0.0, me.z - finale.player.global_position.z)
+		var dist_p: float = dp.length()
+		if dist_p < PLAYER_CLEAR_DIST and dist_p > 0.01:
+			push += (dp / dist_p) * ((PLAYER_CLEAR_DIST - dist_p) / PLAYER_CLEAR_DIST)
+	for other: SurvivorAI in finale.friends:
+		if other == self or not is_instance_valid(other) or other.is_dead() or other.controller == null:
+			continue
+		var df: Vector3 = Vector3(me.x - other.controller.global_position.x, 0.0, me.z - other.controller.global_position.z)
+		var dist_f: float = df.length()
+		if dist_f < FRIEND_SEPARATION_DIST and dist_f > 0.01:
+			push += (df / dist_f) * ((FRIEND_SEPARATION_DIST - dist_f) / FRIEND_SEPARATION_DIST)
+	return push.limit_length(1.0)
 
 
 func _turn_to(point: Vector3, delta: float) -> void:

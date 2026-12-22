@@ -1,29 +1,26 @@
 class_name NightCrate
 extends Node3D
-## Grandpa's crate on the night the evening turns (plan_konec_vecera, step K4; the opening redone on the user's
-## wish of 2026-12-14): a padlock hangs on it. Three blows of the crowbar aimed at the lock knock it off, then the
-## lid is taken by the hand and pulled up with the mouse (let go too early, it falls shut). In it lie two
-## pistols, two magazines and a torch. The player takes one pistol; the rest waits for the friends.
+## Grandpa's crate on the night the evening turns (plan_konec_vecera, step K4): a padlock hangs on it. Once the
+## leaning window boards in front of it are gone, the player unlocks the padlock with the key hidden inside the
+## ceramic vase, then pulls the lid up with the mouse (let go too early, it falls shut). In it lie two pistols,
+## two magazines and a torch. The player takes one pistol; the rest waits for the friends.
 
 signal opened
 signal gun_taken
-## The padlock is knocked off.
+## The padlock is unlocked and drops off.
 signal lock_broke
 
-const TEXT_STRIKE: String = "Urazit zámek"
+const TEXT_UNLOCK: String = "Odemknout klíčem"
 const TEXT_LIFT: String = "Zvednout víko (drž a táhni nahoru)"
 ## The lid stands this far over the body's front (props.py, `CRATE["lid_over"]`); the model's own padlock lies
 ## within this distance of where the lock hangs.
 const LID_OVER: float = 0.012
 const MODEL_LOCK_REACH: float = 0.075
-const INFO_CROWBAR: String = "Zamčeno. Chce to páčidlo"
+const INFO_KEY: String = "Zamčeno. Potřebuješ klíč"
+const INFO_BLOCKED: String = "Dědova bedna — přístup blokují prkna"
 const TEXT_TAKE: String = "Vzít pistoli"
-## Blows that knock the lock off, seconds between two, and how far beside the lock the view's ray may pass (m).
-const LOCK_BLOWS: int = 3
-const BLOW_GAP: float = 0.45
-const LOCK_AIM: float = 0.13
 const LOCK_DROP_SEC: float = 0.4
-## The lid: its rattle at a blow (degrees), how much a pixel of the mouse lifts it (share of the way), from where
+## The lid: its rattle at unlock (degrees), how much a pixel of the mouse lifts it (share of the way), from where
 ## it swings open by itself, how fast a let-go lid falls (share per second), and thrown open (it leans on the wall).
 const JOLT_DEG: float = 1.6
 const LIFT_PER_PIXEL: float = 0.0022
@@ -31,7 +28,7 @@ const LIFT_OPEN_AT: float = 0.62
 const LID_FALL_PER_SEC: float = 2.6
 const OPEN_DEG: float = 74.0
 const OPEN_SEC: float = 0.45
-const BLOW_SOUNDS: PackedStringArray = ["res://assets/sounds/night/hammer_blow_1.wav"]
+const UNLOCK_SOUNDS: PackedStringArray = ["res://assets/sounds/arrival/key_unlock.ogg", "res://assets/sounds/night/nail_home.wav"]
 const MISS_SOUNDS: PackedStringArray = ["res://assets/sounds/night/board_place.wav"]
 const DROP_SOUNDS: PackedStringArray = ["res://assets/sounds/night/nail_home.wav"]
 const SOUND_DIR: String = "res://assets/sounds/police/"
@@ -59,9 +56,7 @@ var _gun: Node3D = null
 var _second_gun: Node3D = null
 var _torch_item: Node3D = null
 var _mags: Array[Node3D] = []
-## The padlock: blows landed on it and beside it, and whether it is off; the lid is held by the hand.
-var lock_blows: int = 0
-var misses: int = 0
+## The padlock: whether it has been unlocked with the key; the lid is held by the hand.
 var lock_off: bool = false
 var lifting: bool = false
 ## Surfaces of the crate's model that were its own padlock and are hidden (1 is right; 0 means two locks show).
@@ -73,14 +68,12 @@ var _lock_floor_drop: float = 0.0
 var _out_local: Vector3 = Vector3.BACK
 var _drop_t: float = -1.0
 var _drop_from: Transform3D = Transform3D.IDENTITY
-var _sparks: CPUParticles3D = null
-var _blow_left: float = 0.0
 var _jolt: float = 0.0
 var _lift: float = 0.0
 var _dropped_from: float = 0.0
 var _open_from: float = 0.0
 var _filled: bool = false
-var _blow_sound: AudioStreamPlayer3D = null
+var _unlock_sound: AudioStreamPlayer3D = null
 var _miss_sound: AudioStreamPlayer3D = null
 var _drop_sound: AudioStreamPlayer3D = null
 var _pry_sound: AudioStreamPlayer3D = null
@@ -105,7 +98,7 @@ func setup(room: ClubhouseRoom) -> bool:
 	global_position = _centre
 	_pry_sound = _speaker(PRY_SOUNDS, -4.0)
 	_lid_sound = _speaker(LID_SOUNDS, 0.0)
-	_blow_sound = _speaker(BLOW_SOUNDS, 1.0)
+	_unlock_sound = _speaker(UNLOCK_SOUNDS, 1.0)
 	_miss_sound = _speaker(MISS_SOUNDS, -3.0)
 	_drop_sound = _speaker(DROP_SOUNDS, -6.0)
 	_build_lock(room)
@@ -126,34 +119,21 @@ func lock_point() -> Vector3:
 	return _lock.global_position if _lock != null else _centre
 
 
-## A blow of the crowbar along the view's ray. On the lock it counts (the third one knocks it off); beside it
-## the crowbar only thuds on the wood. True when it landed on the lock. Nothing while the last blow still rings.
-func strike(origin: Vector3, direction: Vector3) -> bool:
-	if lock_off or is_open or _blow_left > 0.0:
+## Unlocks the padlock with grandpa's key: clicks open, drops to the floor, and lets the lid be lifted.
+func unlock_with_key() -> bool:
+	if lock_off or is_open:
 		return false
-	_blow_left = BLOW_GAP
-	_jolt = 1.0
-	var to_lock: Vector3 = lock_point() - origin
-	var beside: float = (to_lock - direction.normalized() * to_lock.dot(direction.normalized())).length()
-	if beside > LOCK_AIM or to_lock.dot(direction) <= 0.0:
-		misses += 1
-		_miss_sound.pitch_scale = randf_range(0.9, 1.05)
-		_miss_sound.play()
-		return false
-	lock_blows += 1
-	progress = 0.5 * float(lock_blows) / float(LOCK_BLOWS)
-	_blow_sound.pitch_scale = randf_range(0.78, 0.9) + 0.06 * float(lock_blows)
-	_blow_sound.play()
-	sounds_played[&"blow"] = int(sounds_played.get(&"blow", 0)) + 1
-	_sparks.restart()
-	_sparks.emitting = true
-	# The lock is knocked askew a little more with each blow, and off with the last.
-	_lock_swing = 1.0
-	if lock_blows >= LOCK_BLOWS:
-		lock_off = true
-		_drop_t = 0.0
+	lock_off = true
+	progress = 0.5
+	_jolt = 0.65
+	_drop_t = 0.0
+	if _lock != null:
 		_drop_from = _lock.transform
-		lock_broke.emit()
+	if _unlock_sound != null and _unlock_sound.stream != null:
+		_unlock_sound.pitch_scale = randf_range(0.96, 1.04)
+		_unlock_sound.play()
+		sounds_played[&"unlock"] = int(sounds_played.get(&"unlock", 0)) + 1
+	lock_broke.emit()
 	return true
 
 
@@ -230,7 +210,6 @@ func _process(delta: float) -> void:
 	if _lid == null:
 		return
 	_time += delta
-	_blow_left = maxf(_blow_left - delta, 0.0)
 	_jolt = maxf(_jolt - delta * 5.0, 0.0)
 	_tick_lock(delta)
 	if not lifting and not is_open and _lift > 0.0:
@@ -279,7 +258,7 @@ func _tick_lock(delta: float) -> void:
 			_drop_sound.play()
 		return
 	_lock_swing = maxf(_lock_swing - delta * 3.0, 0.0)
-	var askew: float = 0.16 * float(lock_blows) + sin(_time * 24.0) * 0.35 * _lock_swing
+	var askew: float = sin(_time * 24.0) * 0.35 * _lock_swing
 	_lock.transform = Transform3D(_lock_rest.basis * Basis(Vector3.FORWARD, askew), _lock_rest.origin)
 
 
@@ -358,28 +337,6 @@ func _build_lock(room: ClubhouseRoom) -> void:
 	shackle.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 	shackle.position = Vector3(0.0, 0.008, 0.0)
 	_lock.add_child(shackle)
-	_sparks = CPUParticles3D.new()
-	_sparks.name = "Sparks"
-	_sparks.amount = 18
-	_sparks.lifetime = 0.35
-	_sparks.one_shot = true
-	_sparks.explosiveness = 1.0
-	_sparks.emitting = false
-	_sparks.direction = Vector3(0.0, 0.4, 1.0)
-	_sparks.spread = 60.0
-	_sparks.initial_velocity_min = 1.0
-	_sparks.initial_velocity_max = 3.2
-	_sparks.gravity = Vector3(0.0, -7.0, 0.0)
-	var spark: QuadMesh = QuadMesh.new()
-	spark.size = Vector2(0.012, 0.012)
-	var glow: StandardMaterial3D = StandardMaterial3D.new()
-	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	glow.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	glow.albedo_color = Color(1.0, 0.78, 0.35)
-	spark.material = glow
-	_sparks.mesh = spark
-	add_child(_sparks)
-	_sparks.global_transform = Transform3D(Basis.looking_at(-out, Vector3.UP), _lock.global_position + out * 0.02)
 
 
 ## What lies in the crate, on its floor.

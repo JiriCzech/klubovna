@@ -375,6 +375,12 @@ def _porch_outside(kit: Kit, rec: Record) -> None:
     # The player has no step-up: a ramp from the deck's edge to the snow carries every pair of feet over the steps.
     reach = (treads + 1) * run
     rec.wedge([(x, y, z) for x in (PORCH_X0, PORCH_X1) for y, z in ((y1 + 0.04, 0.0), (y1 - reach - 0.06, ground - 0.012), (y1 + 0.04, ground - 0.12))])
+    # Solid deck under the porch (up to the doorway): the title screen does not build the room's collision,
+    # so without this the arrival's raycast drops through the porch floor to the snow underneath.
+    deck_y0, deck_y1 = -L.HALF_Y, y1 + 0.04
+    deck_h = 0.0 - (ground - 0.04)
+    rec.box(((PORCH_X0 + PORCH_X1) * 0.5, (deck_y0 + deck_y1) * 0.5, -deck_h * 0.5),
+            (PORCH_X1 - PORCH_X0, deck_y0 - deck_y1, deck_h))
     # The wall's outer face inside the porch, beside and above the doorway (the room build leaves it open: the
     # porch was only ever seen from inside). Upright boards; colliders through the wall's thickness.
     door = L.DOOR
@@ -390,6 +396,16 @@ def _porch_outside(kit: Kit, rec: Record) -> None:
         rec.box(((a + b) * 0.5, -OY + 0.06, PORCH_H * 0.5), (b - a, 0.24, PORCH_H))
     top = door["height"] + 0.03
     kit.add(HOUSE, mk.box(2.0 * lining, 0.04, PORCH_H - top, 0.003), place((cx, face_y, (top + PORCH_H) * 0.5)), MAT, LOG_DARK, smooth=False)
+    # Solid dark-wood backing behind the porch boards and cut log ends so no seam or corner gap shows into the room.
+    back_in, back_out = -L.HALF_Y - 0.02, -OY + 0.08
+    back_depth, back_y = back_in - back_out, (back_in + back_out) * 0.5
+    back_z0, back_z1 = ground - 0.05, PORCH_H + 0.18
+    back_wood = (0.20, 0.14, 0.10)
+    for bx0, bx1, bz0 in ((PORCH_X0 - 0.18, cx - lining + 0.01, back_z0),
+                          (cx + lining - 0.01, PORCH_X1 + 0.18, back_z0),
+                          (cx - lining, cx + lining, door["height"] + 0.02)):
+        kit.add(HOUSE, mk.box(bx1 - bx0, back_depth, back_z1 - bz0, 0.0),
+                place(((bx0 + bx1) * 0.5, back_y, (bz0 + back_z1) * 0.5)), MAT, back_wood, smooth=False)
     mid = ((PORCH_X0 + PORCH_X1) * 0.5, (y0 + y1) * 0.5)
     # The roof falls towards the open front (+6 degrees about X lifts the wall's side).
     kit.add(HOUSE, mk.box(PORCH_X1 - PORCH_X0 + 0.30, abs(y1 - y0) + 0.30, 0.08, 0.01), place((mid[0], mid[1] - 0.10, PORCH_H + 0.14),
@@ -407,20 +423,90 @@ def _porch_outside(kit: Kit, rec: Record) -> None:
 
 
 def _woodpile(kit: Kit, rng: random.Random, rec: Record) -> None:
-    """Split logs stacked against the west wall under the eave, a tarp of snow on top."""
-    x = -OX - LOG_OUT - 0.35
-    y0, y1 = -1.2, 1.6
-    rows = 6
-    base = L.EXTERIOR["ground_z"] + 0.13          # the middle of the lowest row: the logs lie a little in the snow
-    for row in range(rows):
-        y = y0 + (0.12 if row % 2 else 0.0)
-        while y < y1:
-            spin = Matrix.Rotation(math.radians(rng.uniform(0.0, 60.0)), 4, "Z")          # about the log's own axis
-            kit.add(HOUSE, mk.cylinder(0.10, 0.62, 6), place((x, y, base + row * 0.19), rot_y_deg=90.0) @ spin, MAT,
-                    (0.60, 0.45, 0.30) if rng.random() < 0.6 else (0.48, 0.35, 0.24), smooth=False)
-            y += 0.22
-    kit.add(HOUSE, mk.box(0.72, y1 - y0 + 0.2, 0.10, 0.05), place((x, (y0 + y1) * 0.5, base + rows * 0.19)), MAT, SNOW, smooth=False)
-    rec.box((x, (y0 + y1) * 0.5, base + 0.5), (0.8, y1 - y0 + 0.3, 1.3))
+    """Believable rustic firewood stack against the west wall under the eave: timber floor skids, braced end-stakes,
+    gravity-packed varied logs with bark sides & pale cut ends, and organic snow drifts conforming to the top logs."""
+    x = -OX - LOG_OUT - 0.36
+    y0, y1 = -1.30, 1.65
+    ground = L.EXTERIOR["ground_z"]
+    pile_rng = random.Random(7331)
+    # Two weathered wooden floor skids lifting the firewood stack cleanly out of the snow.
+    skid_h = 0.065
+    for sx in (x - 0.18, x + 0.18):
+        kit.add(HOUSE, mk.box(0.08, y1 - y0 + 0.24, skid_h, 0.008), place((sx, (y0 + y1) * 0.5, ground + skid_h * 0.5)), MAT, LOG_DARK, smooth=False)
+    # Braced vertical timber end-stakes at both ends of the stack so the logs look physically held in place.
+    stake_h = 1.24
+    for end_y, lean_y in ((y0 - 0.06, -1.8), (y1 + 0.06, 1.5)):
+        for sx in (x - 0.20, x + 0.20):
+            kit.add(HOUSE, mk.box(0.075, 0.075, stake_h, 0.008),
+                    place((sx, end_y, ground + stake_h * 0.5 - 0.04), rot_x_deg=lean_y), MAT, LOG_DARK, smooth=False)
+            # Small soft snow cap on top of each exposed stake.
+            cap = ex._icosphere(1.0, 1)
+            bmesh.ops.scale(cap, vec=Vector((0.055, 0.055, 0.028)), verts=cap.verts)
+            kit.add(HOUSE, cap, place((sx, end_y, ground + stake_h - 0.025)), MAT, SNOW, smooth=False)
+        for bar_z in (0.38, 0.92):
+            kit.add(HOUSE, mk.box(0.46, 0.045, 0.07, 0.006), place((x, end_y, ground + bar_z)), MAT, ex.BOARDS_DARK, smooth=False)
+
+    # Gravity-packed varied firewood logs (higher toward the north end, naturally dipped where wood was taken near south).
+    z_base = ground + skid_h
+    def _cap_z(ly: float) -> float:
+        t = (ly - y0) / max(y1 - y0, 1e-4)
+        # Organic uneven crown profile: slightly lower near the front/south end (used for stove), fuller mid/north.
+        return z_base + 0.88 + 0.24 * math.sin(t * math.pi * 0.85 + 0.2) + 0.05 * math.sin(t * 7.5)
+
+    logs = ex._pack_firewood_rank(pile_rng, y0 + 0.02, y1 - 0.02, z_base, _cap_z, eps=0.004)
+    bark_cols = ((0.29, 0.20, 0.13), (0.23, 0.16, 0.11), (0.35, 0.24, 0.16), (0.31, 0.23, 0.16))
+    cut_cols = ((0.70, 0.54, 0.35), (0.62, 0.47, 0.30), (0.76, 0.60, 0.40))
+    split_cols = ((0.64, 0.48, 0.31), (0.58, 0.43, 0.27))
+    for ly, lz, r in logs:
+        length = pile_rng.uniform(0.54, 0.66)
+        lx = x + pile_rng.uniform(-0.045, 0.035)
+        segs = 7 if pile_rng.random() < 0.55 else 8
+        spin = Matrix.Rotation(pile_rng.uniform(0.0, math.tau), 4, "Z")
+        xform = place((lx, ly, lz), rot_y_deg=90.0) @ spin
+        # Mix mostly bark-wrapped round logs with occasional split pale-faced pieces for realistic hand-split texture.
+        body_col = pile_rng.choice(split_cols) if pile_rng.random() < 0.24 else pile_rng.choice(bark_cols)
+        kit.add(HOUSE, mk.cylinder(r, length, segs), xform, MAT, body_col, smooth=False)
+        cut_col = pile_rng.choice(cut_cols)
+        for end_sign in (-1.0, 1.0):
+            kit.add(HOUSE, mk.cylinder(r * 0.85, 0.010, segs), xform @ place((0.0, 0.0, end_sign * (length * 0.5 + 0.002))), MAT, cut_col, smooth=False)
+
+    # Organic windblown snow pillows resting directly on the exposed top logs (no floating rectangular box!),
+    # thicker on the exposed outer (-X) half away from the cabin's sheltering eave and nestling between log crowns.
+    top_logs: List[Tuple[float, float, float]] = []
+    for i, (ly, lz, r) in enumerate(logs):
+        covered = False
+        for j, (oy, oz, orad) in enumerate(logs):
+            if i != j and oz > lz + 0.02 and abs(oy - ly) < (r + orad) * 0.85:
+                covered = True
+                break
+        if not covered:
+            top_logs.append((ly, lz, r))
+    top_logs.sort(key=lambda item: item[0])
+    # Per-log snow caps nestled directly on top of each exposed crown log.
+    for idx, (ly, lz, r) in enumerate(top_logs):
+        snow_thick = pile_rng.uniform(0.045, 0.075)
+        # Outer half (exposed beyond eave drip line) collects deeper snow than inner wall-sheltered half.
+        outer_x = x - 0.07 + pile_rng.uniform(-0.04, 0.03)
+        pillow = ex._icosphere(1.0, 1)
+        bmesh.ops.scale(pillow, vec=Vector((pile_rng.uniform(0.24, 0.32), r * pile_rng.uniform(1.15, 1.45), snow_thick)), verts=pillow.verts)
+        kit.add(HOUSE, pillow, place((outer_x, ly, lz + r * 0.72), rot_z_deg=pile_rng.uniform(-8.0, 8.0), rot_y_deg=pile_rng.uniform(-5.0, 4.0)),
+                MAT, SNOW, smooth=False)
+        # Bridge snow saddle into the crevice between adjacent crown logs so the drift flows organically.
+        if idx + 1 < len(top_logs):
+            ny, nz, nr = top_logs[idx + 1]
+            if ny - ly < 0.34:
+                mid_y = (ly + ny) * 0.5
+                mid_z = min(lz + r, nz + nr) - 0.015
+                bridge = ex._icosphere(1.0, 1)
+                bmesh.ops.scale(bridge, vec=Vector((0.26, (ny - ly) * 0.62, 0.055)), verts=bridge.verts)
+                kit.add(HOUSE, bridge, place((x - 0.06, mid_y, mid_z)), MAT, SNOW, smooth=False)
+    # Soft drifted snow bank banked lightly against the bottom outer skid & ground.
+    for sy in (y0 + 0.35, (y0 + y1) * 0.5, y1 - 0.35):
+        bank = ex._icosphere(1.0, 1)
+        bmesh.ops.scale(bank, vec=Vector((0.22, 0.55, 0.11)), verts=bank.verts)
+        kit.add(HOUSE, bank, place((x - 0.34, sy, ground + 0.03)), MAT, SNOW, smooth=False)
+
+    rec.box((x, (y0 + y1) * 0.5, ground + 0.62), (0.82, y1 - y0 + 0.34, 1.32))
 
 
 def _snow_against_walls(kit: Kit, rng: random.Random) -> None:
@@ -483,7 +569,7 @@ def _plinth(kit: Kit) -> None:
 
 def build_house(kit: Kit, rng: random.Random, rec: Record) -> None:
     win = L.WINDOW
-    door_gap = (PORCH_X0 - 0.06, PORCH_X1 + 0.06, -1.0, PORCH_H + 0.12)
+    door_gap = (PORCH_X0 + 0.02, PORCH_X1 - 0.02, -1.0, PORCH_H + 0.12)
     window_gap = (win["center_y"] - win["width"] * 0.5 - 0.07, win["center_y"] + win["width"] * 0.5 + 0.07, win["sill_z"] - 0.04,
                   win["top_z"] + 0.06)
     fw = L.FRONT_WINDOW

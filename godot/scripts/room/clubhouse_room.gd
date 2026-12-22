@@ -60,6 +60,7 @@ var missing_materials: PackedStringArray = PackedStringArray()
 
 var _model: Node3D = null
 var _key_light: SpotLight3D = null
+var _key_bounce: OmniLight3D = null
 var _fill_lights: Array[Light3D] = []
 var _fill_by_id: Dictionary[String, Light3D] = {}
 ## Fill lights switched off one by one (the PC's monitor while the PC is off).
@@ -69,7 +70,7 @@ var _lit_materials: Array[ShaderMaterial] = []
 var _key_emitters: Dictionary[ShaderMaterial, float] = {}
 var _key_energy: float = 0.0
 var _lamp_level: float = 1.0
-var _fire_light: OmniLight3D = null
+var _fire_light: Light3D = null
 var _fire_emitters: Dictionary[ShaderMaterial, float] = {}
 ## Materials that draw the flames themselves: they get the fire level and the fire's clock.
 var _flame_materials: Array[ShaderMaterial] = []
@@ -421,6 +422,9 @@ func set_lamp_level(level: float) -> void:
 	if _key_light != null:
 		_key_light.light_energy = _key_energy * _lamp_level
 		_key_light.visible = _lamp_level > 0.001
+	if _key_bounce != null:
+		_key_bounce.light_energy = RoomLook.PENDANT_BOUNCE_ENERGY * _lamp_level
+		_key_bounce.visible = _fills_enabled and _lamp_level > 0.001
 	for mat: ShaderMaterial in _lit_materials:
 		mat.set_shader_parameter(&"key_energy", RoomLook.KEY_LIGHTMAP_ENERGY * _lamp_level)
 	for mat: ShaderMaterial in _key_emitters:
@@ -561,6 +565,8 @@ func set_fill_lights_enabled(enabled: bool) -> void:
 	_fills_enabled = enabled
 	if _fire_light != null:
 		_fire_light.visible = enabled and _fire_level > 0.001
+	if _key_bounce != null:
+		_key_bounce.visible = enabled and _lamp_level > 0.001
 	for id: String in _fill_by_id:
 		_apply_fill(id)
 
@@ -681,7 +687,9 @@ func _dynamic_material(mat_name: String) -> BaseMaterial3D:
 		textured.albedo_texture = _texture("%s_albedo.png" % cfg["set"])
 		textured.normal_enabled = true
 		textured.normal_texture = _texture("%s_normal.png" % cfg["set"])
+		textured.normal_scale = float(cfg.get("normal_scale", 1.0))
 		textured.orm_texture = _texture("%s_orm.png" % cfg["set"])
+		textured.ao_light_affect = 0.5
 		mat = textured
 	else:
 		var plain: StandardMaterial3D = StandardMaterial3D.new()
@@ -689,6 +697,8 @@ func _dynamic_material(mat_name: String) -> BaseMaterial3D:
 		mat = plain
 	mat.resource_name = mat_name
 	mat.vertex_color_use_as_albedo = true
+	if cfg.has("specular"):
+		mat.metallic_specular = float(cfg["specular"])
 	if cfg.get("double_sided", false):
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	if cfg.has("alpha"):
@@ -798,6 +808,23 @@ func _build_door() -> void:
 	_door_rest = transform_from(door["transform"])
 	_door_leaf.transform = _door_rest
 	add_child(_door_leaf)
+	# Solid sub-threshold draft seal extending below y = 0 so the threshold bevel never exposes a hairline crack.
+	if door.has("center"):
+		var sill: MeshInstance3D = MeshInstance3D.new()
+		sill.name = "DoorThresholdSeal"
+		var box: BoxMesh = BoxMesh.new()
+		box.size = Vector3(door_width() + 0.06, 0.034, 0.14)
+		sill.mesh = box
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.albedo_color = Color(0.11, 0.075, 0.05)
+		mat.roughness = 0.92
+		mat.metallic_specular = 0.15
+		sill.material_override = mat
+		sill.layers = LAYER_STATIC | LAYER_DYNAMIC
+		sill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var dc: Vector3 = _vec(door["center"])
+		sill.position = Vector3(dc.x, -0.004, dc.z + 0.06)
+		add_child(sill)
 
 
 ## Things that stand where they are (grandpa's crate and its lid, the boards by the games shelf): a mesh lit like the
@@ -867,28 +894,50 @@ func _build_lights() -> void:
 		_key_light.light_color = _color(key["color"])
 		_key_energy = float(key["energy"])
 		_key_light.spot_range = float(key["range"])
-		_key_light.spot_attenuation = 2.0
+		_key_light.spot_attenuation = 1.75
 		_key_light.spot_angle = float(key["angle_deg"])
 		_key_light.spot_angle_attenuation = RoomLook.KEY_ANGLE_ATTENUATION
 		_key_light.shadow_enabled = true
 		_key_light.shadow_blur = RoomLook.KEY_SHADOW_BLUR
-		_key_light.shadow_bias = 0.03
+		_key_light.shadow_bias = 0.015
+		_key_light.shadow_normal_bias = 0.75
 		_key_light.light_cull_mask = LAYER_STATIC | LAYER_DYNAMIC
 		lights.add_child(_key_light)
+		# Soft ceiling bounce for characters and loose props, following the pendant lamp level.
+		_key_bounce = OmniLight3D.new()
+		_key_bounce.name = "PendantBounce"
+		_key_bounce.position = Vector3(0.0, 2.25, 0.0)
+		_key_bounce.light_color = _color(key["color"])
+		_key_bounce.light_energy = RoomLook.PENDANT_BOUNCE_ENERGY
+		_key_bounce.omni_range = 7.5
+		_key_bounce.omni_attenuation = 1.2
+		_key_bounce.shadow_enabled = false
+		_key_bounce.light_specular = 0.15
+		_key_bounce.light_cull_mask = LAYER_DYNAMIC
+		lights.add_child(_key_bounce)
 	var fire: Dictionary = data.get("fire_light", {})
 	if not fire.is_empty():
-		# The room gets the firelight from its lightmap; this light is for characters and loose things.
-		_fire_light = OmniLight3D.new()
-		_fire_light.name = "FireLight"
-		_fire_light.position = _vec(fire["position"])
+		# The room gets the firelight from its lightmap; this shadowed spot lights characters and loose props
+		# from the stove's front so furniture naturally blocks firelight instead of shining through walls/sofas.
+		var fire_spot: SpotLight3D = SpotLight3D.new()
+		fire_spot.name = "FireLight"
+		var fire_pos: Vector3 = _vec(fire["position"])
+		fire_spot.position = fire_pos
+		fire_spot.basis = Basis.looking_at((Vector3(0.0, 0.72, 0.0) - fire_pos).normalized(), Vector3.UP)
 		_fire_color = _color(fire["color"])
-		_fire_light.light_color = _fire_color
+		fire_spot.light_color = _fire_color
 		_fire_energy = float(fire["energy"])
-		_fire_light.omni_range = float(fire["range"])
-		_fire_light.omni_attenuation = 2.0
-		_fire_light.shadow_enabled = false
-		_fire_light.light_specular = 0.3
-		_fire_light.light_cull_mask = LAYER_DYNAMIC
+		fire_spot.spot_range = float(fire["range"]) + 0.8
+		fire_spot.spot_attenuation = 1.4
+		fire_spot.spot_angle = 85.0
+		fire_spot.spot_angle_attenuation = 1.35
+		fire_spot.shadow_enabled = true
+		fire_spot.shadow_blur = 2.6
+		fire_spot.shadow_bias = 0.02
+		fire_spot.shadow_normal_bias = 0.8
+		fire_spot.light_specular = 0.22
+		fire_spot.light_cull_mask = LAYER_DYNAMIC
+		_fire_light = fire_spot
 		lights.add_child(_fire_light)
 	for fill: Dictionary in data.get("fill_lights", []):
 		# A fill with a direction (a neon sign on a wall) lights only what is in front of it.
@@ -896,14 +945,14 @@ func _build_lights() -> void:
 		if fill.has("direction"):
 			var spot: SpotLight3D = SpotLight3D.new()
 			spot.spot_range = float(fill["range"])
-			spot.spot_attenuation = 2.0
+			spot.spot_attenuation = 1.45
 			spot.spot_angle = float(fill.get("spot_angle", 65.0))
-			spot.spot_angle_attenuation = 0.6
+			spot.spot_angle_attenuation = 1.15
 			light = spot
 		else:
 			var omni: OmniLight3D = OmniLight3D.new()
 			omni.omni_range = float(fill["range"])
-			omni.omni_attenuation = 2.0
+			omni.omni_attenuation = 1.35
 			light = omni
 		light.name = "Fill_%s" % fill["id"]
 		light.position = _vec(fill["position"])
@@ -913,7 +962,7 @@ func _build_lights() -> void:
 		_fill_energy[String(fill["id"])] = float(fill["energy"])
 		light.light_energy = float(fill["energy"]) * RoomLook.FILL_LIGHT_SCALE
 		light.shadow_enabled = false
-		light.light_specular = 0.3
+		light.light_specular = 0.18
 		light.light_cull_mask = LAYER_DYNAMIC
 		light.visible = _fills_enabled and not _fills_off.has(String(fill["id"]))
 		lights.add_child(light)
@@ -951,8 +1000,13 @@ func _build_environment() -> void:
 	environment.glow_bloom = RoomLook.GLOW_BLOOM
 	environment.glow_hdr_threshold = RoomLook.GLOW_THRESHOLD
 	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
-	environment.ssao_radius = 0.6
-	environment.ssao_intensity = 1.6
+	environment.ssao_enabled = true
+	environment.ssao_radius = 0.42
+	environment.ssao_intensity = 1.25
+	environment.ssao_power = 1.6
+	environment.ssao_detail = 0.45
+	environment.ssao_horizon = 0.08
+	environment.ssao_light_affect = 0.35
 	var world_environment: WorldEnvironment = WorldEnvironment.new()
 	world_environment.name = "Atmosphere"
 	world_environment.environment = environment

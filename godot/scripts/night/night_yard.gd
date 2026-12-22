@@ -21,17 +21,18 @@ const FUSE_STAND: Vector3 = Vector3(-0.02, 0.0, 11.42)
 ## The figures that come: where each starts on the lane and where it stops at the door (`stop`: x = to the side of
 ## the door's middle, y = out from the wall's inner face, see `_walker_stop`).
 const WALKERS: Array[Dictionary] = [
-	{"from": Vector3(-3.4, 0.0, 15.2), "stop": Vector2(-0.18, 0.80), "speed": 0.95, "wait": 2.6},
-	{"from": Vector3(-0.2, 0.0, 16.4), "stop": Vector2(0.28, 1.02), "speed": 0.80, "wait": 4.2},
-	{"from": Vector3(-5.6, 0.0, 16.8), "stop": Vector2(-0.05, 1.85), "speed": 0.70, "wait": 6.0},
+	{"from": Vector3(-8.5, 0.0, 16.8), "stop": Vector2(-0.18, 1.08), "speed": 2.10, "wait": 0.0},
+	{"from": Vector3(9.5, 0.0, 16.8), "stop": Vector2(0.28, 1.32), "speed": 1.80, "wait": 0.6},
+	{"from": Vector3(-11.5, 0.0, 16.4), "stop": Vector2(-0.05, 1.92), "speed": 1.65, "wait": 1.2},
 ]
 ## `ZombieActor` drops its lure 1.5 m before it, so a lure lies this far behind the stop along the walk.
 const LURE_PAST: float = 1.5
-## The door's leaf from outside, where the hands beat on it (`door_face`): this far out from the wall's inner
-## face, this high.
-const DOOR_FACE_OUT: float = 0.02
+## Outer face of the front wall / closed door leaf where hands beat from outside (`door_face`).
+const DOOR_FACE_OUT: float = 0.36
 const DOOR_FACE_HEIGHT: float = 1.25
-const GATE_OPEN_SEC: float = 1.6
+## Minimum distance out from the room's inner wall plane for banging walkers so they never clip through the door.
+const DOOR_MIN_OUT: float = 0.98
+const GATE_OPEN_SEC: float = 1.0
 const SPARK_GAP: Vector2 = Vector2(0.7, 2.6)
 const SPARK_LIGHT_SEC: float = 0.14
 const SPARK_ENERGY: float = 5.5
@@ -43,6 +44,26 @@ const BANG_FILES: PackedStringArray = ["res://assets/sounds/police/door_bang_1.o
 		"res://assets/sounds/police/door_bang_3.ogg"]
 const SPARK_SOUND: AudioStream = preload("res://assets/sounds/neon_on.wav")
 const INSIDE_FOG_BEGIN: float = 9.0
+const DARK_FOG_INSIDE_BEGIN: float = 7.0
+const DARK_FOG_OUTSIDE_BEGIN: float = 2.0
+const DARK_FOG_END: float = 19.0
+const DARK_FOG_DENSITY: float = 1.0
+const DARK_FOG_CURVE: float = 0.85
+const DARK_FOG_SKY_AFFECT: float = 0.82
+const DARK_FOG_COLOR: Color = Color(0.115, 0.14, 0.195)
+
+
+## Applies the thicker outdoor horror-night fog so figures emerge out of the mist instead of popping in.
+static func apply_dark_fog(environment: Environment, outside: bool) -> void:
+	environment.fog_enabled = true
+	environment.fog_mode = Environment.FOG_MODE_DEPTH
+	environment.fog_light_color = DARK_FOG_COLOR
+	environment.fog_light_energy = 1.0
+	environment.fog_density = DARK_FOG_DENSITY
+	environment.fog_depth_begin = DARK_FOG_OUTSIDE_BEGIN if outside else DARK_FOG_INSIDE_BEGIN
+	environment.fog_depth_end = DARK_FOG_END
+	environment.fog_depth_curve = DARK_FOG_CURVE
+	environment.fog_sky_affect = DARK_FOG_SKY_AFFECT
 
 var arena: FinaleArena = null
 ## The bodies: [0] tears at the fuse box, the rest come to the door.
@@ -86,6 +107,7 @@ var window_figure: ZombieActor = null
 ## How far it was lifted to stand in the window (m), and the step it stands on.
 var window_lift: float = 0.0
 var _window_step: StaticBody3D = null
+var _window_rim_light: OmniLight3D = null
 ## The bodies that come running later (the ones that run the policeman down).
 var horde: Array[ZombieActor] = []
 var _horde_wanted: int = 0
@@ -201,7 +223,7 @@ func ensure_evening_yard(stove_lit: bool, window_light: float, power_on: bool = 
 	for lamp_id: String in arena.lamps:
 		arena.lamps[lamp_id].light_cull_mask = (LAYER_YARD | LAYER_YARD_WORLD) if lamp_id == "porch" else LAYER_YARD
 	if _room.environment != null:
-		_room.environment.fog_depth_begin = INSIDE_FOG_BEGIN
+		apply_dark_fog(_room.environment, false)
 	_build_gate_controls()
 	sync_evening(stove_lit, window_light, power_on)
 	return true
@@ -283,7 +305,7 @@ func go_dark(stove_lit: bool) -> void:
 	if _gate_zone != null:
 		_gate_zone.collision_layer = 0
 	if _room.environment != null:
-		_room.environment.fog_depth_begin = INSIDE_FOG_BEGIN
+		apply_dark_fog(_room.environment, false)
 	var before_bake: int = Time.get_ticks_msec()
 	arena.bake_navigation()
 	dark_parts = "model and collision %d ms, navigation %d ms" % [setup_msec, Time.get_ticks_msec() - before_bake]
@@ -377,6 +399,17 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 	if actor.action != null:
 		actor.action.reach = 0.7
 		actor.action.reach_point = centre - inward * 0.30
+	if _window_rim_light == null:
+		_window_rim_light = OmniLight3D.new()
+		_window_rim_light.name = "WindowRimLight"
+		_window_rim_light.light_color = Color(0.58, 0.74, 1.0)
+		_window_rim_light.light_energy = 1.6
+		_window_rim_light.omni_range = 3.4
+		_window_rim_light.shadow_enabled = false
+		_window_rim_light.light_cull_mask = LAYER_YARD
+		add_child(_window_rim_light)
+	_window_rim_light.global_position = centre - inward * 0.85 + Vector3.UP * 0.45
+	_window_rim_light.visible = true
 	window_figure = actor
 	return actor
 
@@ -384,7 +417,7 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 ## A round (or a blow) lands on one of the dead out here: `FinaleState` owns the health, the body answers.
 ## True when it died.
 func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Vector3, direction: Vector3,
-		damage_scale: float = 1.0, bone_name: String = "") -> bool:
+		damage_scale: float = 1.0, bone_name: String = "", point_blank: bool = false, streak_level: int = 0) -> bool:
 	if actor == null or not actor.is_active() or _config == null:
 		return false
 	if state == null:
@@ -396,14 +429,14 @@ func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Ve
 	if not killed and part != FinaleState.PART_LIMB and state.holding(actor.zombie_id) != 0:
 		state.release(actor.zombie_id)
 	var head: bool = part == FinaleState.PART_HEAD
-	actor.take_hit(part, point, normal, direction, killed, bone_name)
+	actor.take_hit(part, point, normal, direction, killed, bone_name, point_blank)
 	if killed:
 		_fell_at[actor.get_instance_id()] = Time.get_ticks_msec()
 		kills += 1
 	if feedback != null:
 		var tier: FightFeedback.Tier = FightFeedback.Tier.HEAD_KILL if (killed and head) \
 				else (FightFeedback.Tier.KILL if killed else FightFeedback.Tier.HIT)
-		feedback.fire(tier, point, normal, direction, head)
+		feedback.fire(tier, point, normal, direction, head, streak_level)
 	else:
 		CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
 		if _audio != null:
@@ -432,6 +465,8 @@ func release_to(point: Vector3) -> void:
 	set_banging(false)
 	_spark_left = INF
 	window_figure = null
+	if _window_rim_light != null:
+		_window_rim_light.visible = false
 	var all: Array[ZombieActor] = living_figures()
 	all.append_array(living_horde())
 	for actor: ZombieActor in all:
@@ -440,6 +475,7 @@ func release_to(point: Vector3) -> void:
 		if actor.action != null:
 			actor.action.reach = 0.0
 		actor.lure = Vector3.INF
+		actor.speed = maxf(actor.speed, 1.55)
 		actor.hear(point)
 
 
@@ -464,6 +500,8 @@ func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
 		if running:
 			actor.runner = true
 			actor.speed = _config.runner_speed * _rng.randf_range(0.85, 1.05)
+		else:
+			actor.speed = maxf(actor.speed, 1.65)
 		actor.hear(point)
 		_horde_sent += 1
 
@@ -724,29 +762,38 @@ func _tick_walkers(delta: float) -> void:
 	for index: int in range(WALKERS.size()):
 		var walker: Dictionary = WALKERS[index]
 		var actor: ZombieActor = figures[index + 1]
+		if actor == window_figure:
+			continue
 		var stop: Vector3 = _walker_stop(walker)
 		if not _started[index]:
 			if _sent_for < float(walker["wait"]):
 				continue
 			_started[index] = true
-			var from: Vector3 = walker["from"]
+			var from: Vector3 = arena.on_navigation(_ground(walker["from"]))
 			_wake(actor, from, stop - from)
 			actor.speed = float(walker["speed"])
 			# Through the gate first, then on to the door.
 			actor.hear(_past(from, arena.point("gate_middle")))
 			continue
+		var min_z: float = _room.door_outside(DOOR_MIN_OUT).z
 		if _arrived[index]:
+			if actor.global_position.z < min_z:
+				actor.global_position.z = min_z
 			continue
-		if actor.lure == Vector3.INF:
-			var flat: Vector2 = Vector2(actor.global_position.x - stop.x, actor.global_position.z - stop.z)
-			if flat.length() < 0.6 or actor.global_position.z < stop.z + 0.3:
-				_arrived[index] = true
-				actor.place(actor.global_position, door_face() - actor.global_position)
-				if actor.action != null:
-					actor.action.reach = 1.0
-					actor.action.reach_point = door_face() + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
-			else:
-				actor.hear(_past(actor.global_position, stop))
+		var flat: Vector2 = Vector2(actor.global_position.x - stop.x, actor.global_position.z - stop.z)
+		var reached_porch: bool = flat.length() < 0.6 or (absf(actor.global_position.x - stop.x) < 1.15 and actor.global_position.z <= stop.z + 0.16)
+		if reached_porch:
+			_arrived[index] = true
+			actor.lure = Vector3.INF
+			var clamped: Vector3 = actor.global_position
+			clamped.z = maxf(clamped.z, min_z)
+			actor.place(clamped, door_face() - clamped)
+			actor._set_mode(ZombieActor.Mode.IDLE)
+			if actor.action != null:
+				actor.action.reach = 1.0
+				actor.action.reach_point = door_face() + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
+		elif actor.lure == Vector3.INF:
+			actor.hear(_past(actor.global_position, stop))
 
 
 ## Where a walker stops at the door, on the floor's level.

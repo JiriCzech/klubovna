@@ -50,7 +50,7 @@ var _kick_pos: float = 0.0
 var _kick_vel: float = 0.0
 var _roll_pos: float = 0.0
 var _roll_vel: float = 0.0
-var _casings: Array[RigidBody3D] = []
+var _casings: Array = []
 var _slide_tween: Tween = null
 var _eject: Vector3 = Vector3(0.016, 0.06, -0.03)
 var _slide_travel: float = 0.028
@@ -212,10 +212,15 @@ func _throw_casing() -> void:
 	var parent: Node = _world_parent()
 	if parent == null:
 		return
+	var live_casings: Array = []
+	for entry: Variant in _casings:
+		if is_instance_valid(entry):
+			live_casings.append(entry)
+	_casings = live_casings
 	while _casings.size() >= MAX_CASINGS:
-		var old: RigidBody3D = _casings.pop_front()
+		var old: Variant = _casings.pop_front()
 		if is_instance_valid(old):
-			old.queue_free()
+			(old as RigidBody3D).queue_free()
 	var body: RigidBody3D = RigidBody3D.new()
 	body.name = "Casing"
 	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
@@ -241,17 +246,23 @@ func _throw_casing() -> void:
 	body.angular_velocity = Vector3(randf_range(-30.0, 30.0), randf_range(-30.0, 30.0), randf_range(-30.0, 30.0))
 	_casings.append(body)
 	var landed: Array[bool] = [false]
+	var body_ref: WeakRef = weakref(body)
+	var self_ref: WeakRef = weakref(self)
 	body.body_entered.connect(func(_other: Node) -> void:
-		if not landed[0]:
-			landed[0] = true
-			if audio != null:
-				var sound: StringName = (&"casing_soft_1" if randf() < 0.5 else &"casing_soft_2") if outside else &"casing_wood"
-				audio.play_at(sound, body.global_position, -6.0, randf_range(0.9, 1.2), 1.5))
-	var timer: SceneTreeTimer = get_tree().create_timer(CASING_LIFETIME)
-	timer.timeout.connect(func() -> void:
-		if is_instance_valid(body):
-			_casings.erase(body)
-			body.queue_free())
+		if landed[0]:
+			return
+		landed[0] = true
+		var b: RigidBody3D = body_ref.get_ref() as RigidBody3D
+		var p: FinalePistol = self_ref.get_ref() as FinalePistol
+		if b != null and p != null and p.audio != null:
+			var sound: StringName = (&"casing_soft_1" if randf() < 0.5 else &"casing_soft_2") if p.outside else &"casing_wood"
+			p.audio.play_at(sound, b.global_position, -6.0, randf_range(0.9, 1.2), 1.5))
+	var life_timer: Timer = Timer.new()
+	life_timer.one_shot = true
+	life_timer.wait_time = CASING_LIFETIME
+	life_timer.autostart = true
+	life_timer.timeout.connect(body.queue_free)
+	body.add_child(life_timer)
 
 
 ## The node the 3D world is built under (the casing must not ride along with the gun).

@@ -68,12 +68,12 @@ const STEADY_AMBIENT: float = 0.15
 
 ## Materials of loose props (not lightmapped, lit like the characters): texture set and roughness.
 const DYNAMIC: Dictionary[String, Dictionary] = {
-	"M_Wood": {"set": "wood"},
-	"M_WallPlanks": {"set": "wall"},
-	"M_Fabric": {"set": "fabric", "double_sided": true},
-	"M_Paint": {"roughness": 0.82},
-	"M_Gloss": {"roughness": 0.30},
-	"M_Iron": {"roughness": 0.55},
+	"M_Wood": {"set": "wood", "normal_scale": 0.8, "specular": 0.35},
+	"M_WallPlanks": {"set": "wall", "normal_scale": 0.9, "specular": 0.32},
+	"M_Fabric": {"set": "fabric", "double_sided": true, "normal_scale": 0.40, "specular": 0.08},
+	"M_Paint": {"roughness": 0.84, "specular": 0.25},
+	"M_Gloss": {"roughness": 0.30, "specular": 0.45},
+	"M_Iron": {"roughness": 0.55, "specular": 0.42},
 	"M_Glass": {"roughness": 0.12, "alpha": 0.42, "double_sided": true},
 }
 
@@ -87,17 +87,18 @@ const SHADOW_CASTERS: PackedStringArray = ["Room_Furniture", "Room_Detail"]
 
 const EXPOSURE: float = 2.2
 const BASE_LIGHTMAP_ENERGY: float = 0.75
-const KEY_LIGHTMAP_ENERGY: float = 1.0
-const FIRE_LIGHTMAP_ENERGY: float = 1.3
+const KEY_LIGHTMAP_ENERGY: float = 1.45
+const FIRE_LIGHTMAP_ENERGY: float = 1.35
 ## The fire's brightness wanders by this fraction around its level.
 const FIRE_FLICKER: float = 0.22
 ## Flat fill for things that are not lightmapped (characters, loose props).
 const AMBIENT_COLOR: Color = Color(1.0, 0.76, 0.52)
-const AMBIENT_ENERGY: float = 0.14
-const FILL_LIGHT_SCALE: float = 0.6
+const AMBIENT_ENERGY: float = 0.095
+const FILL_LIGHT_SCALE: float = 0.36
+const PENDANT_BOUNCE_ENERGY: float = 0.20
 const BACKGROUND_COLOR: Color = Color(0.01, 0.008, 0.006)
 const GLOW_INTENSITY: float = 0.40
 const GLOW_BLOOM: float = 0.0
 const GLOW_THRESHOLD: float = 1.5
-const KEY_SHADOW_BLUR: float = 1.2
-const KEY_ANGLE_ATTENUATION: float = 0.7
+const KEY_SHADOW_BLUR: float = 3.0
+const KEY_ANGLE_ATTENUATION: float = 1.55

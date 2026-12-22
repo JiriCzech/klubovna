@@ -103,7 +103,7 @@ func add_trauma(amount: float) -> void:
 
 ## Fires one feedback tier bundle: particles, stains, sound layers, camera trauma, and head-kill hit-stop.
 func fire(tier: Tier, point: Vector3 = Vector3.ZERO, normal: Vector3 = Vector3.UP,
-		direction: Vector3 = Vector3.FORWARD, head_hit: bool = false) -> void:
+		direction: Vector3 = Vector3.FORWARD, head_hit: bool = false, streak_level: int = 0) -> void:
 	if config == null:
 		config = FinaleConfig.load_default()
 	tier_counts[tier] = int(tier_counts.get(tier, 0)) + 1
@@ -114,6 +114,7 @@ func fire(tier: Tier, point: Vector3 = Vector3.ZERO, normal: Vector3 = Vector3.U
 	else:
 		flat_dir = Vector3.FORWARD
 	var target_world: Node = _world if _world != null and is_instance_valid(_world) else get_parent()
+	var streak_pitch: float = 1.0 + clampf(float(maxi(streak_level - 1, 0)) * 0.035, 0.0, 0.24)
 
 	match tier:
 		Tier.SHOT:
@@ -127,42 +128,44 @@ func fire(tier: Tier, point: Vector3 = Vector3.ZERO, normal: Vector3 = Vector3.U
 			if _audio != null and not headless_silent:
 				var hit_snd: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if head_hit \
 						else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
-				_audio.play_at(hit_snd, point, -1.0, _rng.randf_range(0.92, 1.08), 3.0)
+				_audio.play_at(hit_snd, point, -0.5, _rng.randf_range(0.92, 1.08), 3.0)
 			if target_world != null:
-				CharacterWounds.spray(target_world, point, spray_dir, 22 if head_hit else 16, head_hit)
-				if _rng.randf() < 0.35:
-					CharacterWounds.stain(target_world, point + flat_dir * 0.55, 0.35, config.max_blood_stains)
+				CharacterWounds.spray(target_world, point, spray_dir, 26 if head_hit else 20, head_hit)
+				if _rng.randf() < 0.55:
+					CharacterWounds.stain(target_world, point + flat_dir * 0.55, 0.42, config.max_blood_stains)
 		Tier.KILL:
 			add_trauma(config.trauma_kill)
 			if _audio != null and not headless_silent:
 				var kill_snd: StringName = StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
-				_audio.play_at(kill_snd, point, 0.0, _rng.randf_range(0.88, 1.02), 3.5)
+				_audio.play_at(kill_snd, point, 0.5, _rng.randf_range(0.88, 1.02), 3.5)
 			if _thump_player != null and _thump_player.stream != null and not headless_silent:
-				_thump_player.volume_db = config.kill_thump_db
-				_thump_player.pitch_scale = _rng.randf_range(0.56, 0.62)
+				_thump_player.volume_db = config.kill_thump_db + 0.8
+				_thump_player.pitch_scale = _rng.randf_range(0.56, 0.62) * streak_pitch
 				_thump_player.play()
 			if target_world != null:
-				CharacterWounds.spray(target_world, point, spray_dir, 28, false)
-				CharacterWounds.stain(target_world, point + flat_dir * 0.45, 0.55, config.max_blood_stains)
+				CharacterWounds.spray(target_world, point, spray_dir, 36, true)
+				CharacterWounds.stain(target_world, point + flat_dir * 0.50, 0.68, config.max_blood_stains)
 		Tier.HEAD_KILL:
 			add_trauma(config.trauma_head_kill)
 			if _audio != null and not headless_silent:
 				var head_snd: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2))
-				_audio.play_at(head_snd, point, 0.5, _rng.randf_range(0.92, 1.06), 4.0)
+				_audio.play_at(head_snd, point, 1.2, _rng.randf_range(0.92, 1.06), 4.0)
 			if _thump_player != null and _thump_player.stream != null and not headless_silent:
-				_thump_player.volume_db = config.kill_thump_db + 1.0
-				_thump_player.pitch_scale = _rng.randf_range(0.52, 0.58)
+				_thump_player.volume_db = config.kill_thump_db + 1.6
+				_thump_player.pitch_scale = _rng.randf_range(0.52, 0.58) * streak_pitch
 				_thump_player.play()
 			if _crack_player != null and _crack_player.stream != null and not headless_silent:
-				_crack_player.volume_db = config.head_crack_db
-				_crack_player.pitch_scale = _rng.randf_range(0.94, 1.06)
+				_crack_player.volume_db = config.head_crack_db + 1.0
+				_crack_player.pitch_scale = _rng.randf_range(0.94, 1.06) * streak_pitch
 				_crack_player.play()
 			if _wet_player != null and _wet_player.stream != null and not headless_silent:
+				_wet_player.volume_db = -1.2
 				_wet_player.pitch_scale = _rng.randf_range(1.18, 1.32)
 				_wet_player.play()
 			if target_world != null:
 				CharacterWounds.head_burst(target_world, point, direction)
-				CharacterWounds.stain(target_world, point + flat_dir * 0.35, 0.85, config.max_blood_stains)
+				CharacterWounds.stain(target_world, point + flat_dir * 0.45, 0.95, config.max_blood_stains)
+				CharacterWounds.stain(target_world, point + flat_dir * 1.10, 0.62, config.max_blood_stains)
 			var app_node: Node = get_tree().root.get_node_or_null("App") if is_inside_tree() else null
 			if app_node != null and app_node.has_method("hit_stop"):
 				app_node.call("hit_stop", config.hit_stop_head_seconds, config.hit_stop_time_scale)

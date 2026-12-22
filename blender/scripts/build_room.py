@@ -107,7 +107,7 @@ def main() -> None:
         obj.data.calc_loop_triangles()
         report["triangles"][name] = len(obj.data.loop_triangles)
 
-    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.14, groups["Furniture"].name: 0.7},
+    bake.add_lightmap_uvs(lit, margin=2.5 / args.lightmap, density={groups["Detail"].name: 0.28, groups["Furniture"].name: 0.80},
                           strip_width=4.0 / args.lightmap)
     # The cables' strip layout was for the lightmap unwrap only: the lightmap has to stay the second UV channel.
     for obj in groups.values():
@@ -154,18 +154,18 @@ def main() -> None:
     for sign in info["neon"]:
         if sign["fill_energy"] > 0.0:
             fill_lights.append({"id": sign["id"], "position": layout.to_godot(sign["position"]), "color": list(sign["color"]),
-                                "energy": sign["fill_energy"], "range": 3.2,
-                                "direction": layout.to_godot(sign["facing"]), "spot_angle": 65.0})
+                                "energy": sign["fill_energy"], "range": 3.0,
+                                "direction": layout.to_godot(sign["facing"]), "spot_angle": 55.0})
     fill_lights.append({"id": "arcade", "position": layout.to_godot(info["arcade"]["lights"][0]["position"]), "color": list(layout.ARCADE_GLOW),
-                        "energy": 0.8, "range": 2.6})
+                        "energy": 0.55, "range": 2.4})
     # The PC's screen: the game switches this light with the PC.
     corners = info["pc"]["screen_corners"]
     screen_mid = [sum(c[i] for c in corners) / 4.0 for i in range(3)]
     pc_light = (screen_mid[0] + 0.30, screen_mid[1], screen_mid[2])         # 30 cm in front of the west-wall screen
     fill_lights.append({"id": "pc", "position": layout.to_godot(pc_light), "color": list(layout.SCREEN_BLUE), "energy": 0.5, "range": 2.2})
     lamp = layout.FLOOR_LAMP
-    fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.25, lamp["position"][1], lamp["height"] - 0.15)),
-                        "color": list(layout.WARM_BULB), "energy": 0.6, "range": 3.2})
+    fill_lights.append({"id": "floor_lamp", "position": layout.to_godot((lamp["position"][0] - 0.48, lamp["position"][1] - 0.12, lamp["height"] - 0.15)),
+                        "color": list(layout.WARM_BULB), "energy": 0.42, "range": 3.0})
     room = layout.export_dict(fill_lights, {"size": args.lightmap, **lightmaps}, loose,
                               {**layout.export_stations(info["arcade"], info["pc"]), **layout.export_devices(devices, outside, builders.plinth_top())})
     with open(os.path.join(out_dir, "room.json"), "w", encoding="utf-8", newline="\n") as handle:

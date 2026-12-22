@@ -1,10 +1,10 @@
 {
 	"messages": [
-		{"at": 4, "from": "a", "text": "Vyrážím. Za chvíli tam budu."},
-		{"at": 12, "from": "b", "text": "Já taky. Zatop, ať tam není kosa!"},
-		{"at": 20, "from": "c", "text": "Nesu křupky. Šlus je na poličce, ne?"}
+		{"at": 3, "from": "a", "text": "Vyrážím. Za chvíli tam budu."},
+		{"at": 8, "from": "b", "text": "Já taky. Zatop, ať tam není kosa!"},
+		{"at": 13, "from": "c", "text": "Nesu křupky. Šlus je na poličce, ne?"}
 	],
-	"arrival": {"first": 40, "gap": 25, "soon": 5, "soon_gap": 12},
+	"arrival": {"first": 22, "gap": 14, "soon": 3, "soon_gap": 7},
 	"greet_warm": [
 		"Ahoj! Tady je krásně teplo.",
 		"Čau! Mmm, kamna jedou.",

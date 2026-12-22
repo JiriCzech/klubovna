@@ -482,15 +482,49 @@ def _woodshed(kit: Kit, rng: random.Random) -> None:
         raise ValueError("woodshed: front rank clips back rank")
     if len(back_rank) + len(front_rank) < 70:
         raise ValueError("woodshed: expected >= 70 logs, got %d" % (len(back_rank) + len(front_rank)))
-    # Chopping block with an axe, in front of the shed.
+    # Chopping block with a sculpted wood-splitting axe embedded in its cut top, in front of the shed.
     bx, by = x - w * 0.5 - 0.9, y - 0.4
     bz = ground_height(bx, by)
-    kit.add(LIT, mk.cylinder(0.24, 0.42, 9), place((bx, by, bz + 0.21)), MAT, (0.42, 0.30, 0.20), smooth=False)
-    kit.add(LIT, mk.cylinder(0.22, 0.05, 9), place((bx, by, bz + 0.44)), MAT, SNOW, smooth=False)
-    kit.add(LIT, mk.tube([(bx + 0.05, by, bz + 0.45), (bx + 0.10, by - 0.15, bz + 1.05)], 0.02, 5), IDENTITY, MAT, (0.55, 0.40, 0.22), smooth=False)
-    kit.add(LIT, mk.box(0.16, 0.025, 0.10, 0.004), place((bx + 0.04, by + 0.02, bz + 0.47), rot_z_deg=-70.0), MAT, (0.30, 0.30, 0.32), smooth=False)
+    stump_h = 0.44
+    # Bark-covered stump + pale split heartwood top face + off-center snow drift resting on the far rim.
+    kit.add(LIT, mk.cylinder(0.25, stump_h, 11, bevel=0.012, radius_top=0.235), place((bx, by, bz + stump_h * 0.5)), MAT, (0.26, 0.19, 0.13), smooth=False)
+    kit.add(LIT, mk.cylinder(0.215, 0.010, 11), place((bx, by, bz + stump_h + 0.002)), MAT, (0.64, 0.48, 0.31), smooth=False)
+    for ox, oy, sx, sy, sz in ((0.09, 0.10, 0.12, 0.10, 0.032), (0.14, 0.01, 0.08, 0.09, 0.025)):
+        cap = _icosphere(1.0, 1)
+        bmesh.ops.scale(cap, vec=Vector((sx, sy, sz)), verts=cap.verts)
+        kit.add(LIT, cap, place((bx + ox, by + oy, bz + stump_h + 0.008)), MAT, SNOW, smooth=False)
+    # Sculpted outdoor axe: curved ash handle (+X toward head), forged wedge steel head (+Z toward cutting edge),
+    # bitten ~3 cm into the chopping block with handle rising cleanly at 34 deg toward the yard.
+    axe_len = 0.66
+    half_len = axe_len * 0.5
+    head_at = 0.275
+    edge_z = 0.132
+    bite = 0.030
+    axe_rot = Matrix.Rotation(math.radians(145.0), 4, "Z") @ Matrix.Rotation(math.radians(180.0 - 34.0), 4, "Y")
+    edge_tip = axe_rot @ Vector((head_at, 0.0, edge_z))
+    axe_origin = Vector((bx - 0.02, by - 0.02, bz + stump_h - bite)) - edge_tip
+    axe_frame = Matrix.Translation(axe_origin) @ axe_rot
+    handle_pts = [(-half_len, 0.0, -0.014), (-half_len * 0.45, 0.0, 0.004), (0.05, 0.0, 0.008), (half_len, 0.0, -0.004)]
+    kit.add(LIT, mk.tube(handle_pts, 0.018, 8), axe_frame, MAT, (0.62, 0.45, 0.27), smooth=False)
+    # Flared handle grip knob at the butt end.
+    kit.add(LIT, mk.box(0.045, 0.036, 0.048, 0.010), axe_frame @ place((-half_len + 0.018, 0.0, -0.016)), MAT, (0.56, 0.40, 0.23), smooth=False)
+    # Forged dark steel axe head (poll + cheek taper + flared bit).
+    s = 1.25
+    head_outline = [(-0.034 * s, -0.040 * s), (-0.042 * s, 0.026 * s), (-0.058 * s, 0.106 * s),
+                    (0.038 * s, 0.106 * s), (0.028 * s, 0.026 * s), (0.022 * s, -0.040 * s)]
+    head_bm = mk.prism(head_outline, 0.032, bevel=0.003)
+    bmesh.ops.rotate(head_bm, verts=head_bm.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(-90.0), 3, "Z"))
+    kit.add(LIT, head_bm, axe_frame @ place((head_at, 0.0, 0.0)), MAT, (0.27, 0.28, 0.31), smooth=False)
+    # Sharpened bright steel cutting bevel along the bit.
+    bit_outline = [(-0.055 * s, 0.084 * s), (-0.059 * s, 0.109 * s), (0.039 * s, 0.109 * s), (0.035 * s, 0.084 * s)]
+    bit_bm = mk.prism(bit_outline, 0.016, bevel=0.002)
+    bmesh.ops.rotate(bit_bm, verts=bit_bm.verts, cent=(0.0, 0.0, 0.0), matrix=Matrix.Rotation(math.radians(-90.0), 3, "Z"))
+    kit.add(LIT, bit_bm, axe_frame @ place((head_at, 0.0, 0.0)), MAT, (0.58, 0.60, 0.64), smooth=False)
+    # Two freshly split pieces resting in the snow next to the chopping block.
+    for lx, ly, yaw in ((bx - 0.34, by - 0.18, 22.0), (bx - 0.26, by + 0.24, -48.0)):
+        kit.add(LIT, mk.cylinder(0.062, 0.34, 6), place((lx, ly, ground_height(lx, ly) + 0.052), rot_y_deg=90.0, rot_z_deg=yaw), MAT, (0.64, 0.48, 0.30), smooth=False)
     _shadow_of(kit, _box_points(x, y, z, w, d, front_h))
-    _shadow_of(kit, _box_points(bx, by, bz, 0.48, 0.48, 0.44))
+    _shadow_of(kit, _box_points(bx, by, bz, 0.48, 0.48, 0.46))
 
 
 def _sled(kit: Kit) -> None:

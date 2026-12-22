@@ -19,19 +19,23 @@ const LABELS: Dictionary[Preset, String] = {
 ## there, so only HIGH turns it on. SOFT_LOW shadows show a dot pattern on faces, so only SAVER uses them.
 const PRESETS: Dictionary[Preset, Dictionary] = {
 	Preset.SAVER: {
-		"render_scale": 0.75, "msaa": Viewport.MSAA_DISABLED, "fxaa": true, "skin_sss": false, "ssao": false, "glow": true,
+		"render_scale": 0.75, "msaa": Viewport.MSAA_DISABLED, "fxaa": true, "skin_sss": false,
+		"ssao": false, "ssao_quality": RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, "glow": true,
 		"shadow_atlas": 2048, "shadow_filter": RenderingServer.SHADOW_QUALITY_SOFT_LOW,
 	},
 	Preset.LOW: {
-		"render_scale": 1.0, "msaa": Viewport.MSAA_DISABLED, "fxaa": true, "skin_sss": false, "ssao": false, "glow": true,
+		"render_scale": 1.0, "msaa": Viewport.MSAA_DISABLED, "fxaa": true, "skin_sss": false,
+		"ssao": true, "ssao_quality": RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, "glow": true,
 		"shadow_atlas": 2048, "shadow_filter": RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM,
 	},
 	Preset.MEDIUM: {
-		"render_scale": 1.0, "msaa": Viewport.MSAA_2X, "fxaa": false, "skin_sss": false, "ssao": false, "glow": true,
+		"render_scale": 1.0, "msaa": Viewport.MSAA_2X, "fxaa": false, "skin_sss": false,
+		"ssao": true, "ssao_quality": RenderingServer.ENV_SSAO_QUALITY_LOW, "glow": true,
 		"shadow_atlas": 4096, "shadow_filter": RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM,
 	},
 	Preset.HIGH: {
-		"render_scale": 1.0, "msaa": Viewport.MSAA_4X, "fxaa": false, "skin_sss": true, "ssao": true, "glow": true,
+		"render_scale": 1.0, "msaa": Viewport.MSAA_4X, "fxaa": false, "skin_sss": true,
+		"ssao": true, "ssao_quality": RenderingServer.ENV_SSAO_QUALITY_MEDIUM, "glow": true,
 		"shadow_atlas": 4096, "shadow_filter": RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM,
 	},
 }
@@ -68,6 +72,9 @@ static func apply_config(cfg: Dictionary, viewport: Viewport, environment: Envir
 			RenderingServer.SUB_SURFACE_SCATTERING_QUALITY_MEDIUM if cfg["skin_sss"] else RenderingServer.SUB_SURFACE_SCATTERING_QUALITY_DISABLED)
 	if environment != null:
 		environment.ssao_enabled = cfg["ssao"]
+		if cfg["ssao"]:
+			RenderingServer.environment_set_ssao_quality(
+					cfg.get("ssao_quality", RenderingServer.ENV_SSAO_QUALITY_LOW), true, 0.5, 2, 50.0, 300.0)
 		environment.glow_enabled = cfg["glow"]
 
 

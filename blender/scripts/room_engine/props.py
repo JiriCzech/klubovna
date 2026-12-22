@@ -256,23 +256,22 @@ def _curtain(kit: Kit) -> None:
 
 
 def _front_curtain(kit: Kit) -> None:
-    """One curtain of the front window, as `_curtain` but of that window's size and with two faces back to back
-    (3 mm apart), so it also shows from the yard."""
+    """One curtain of the front window, as `_curtain` but of that window's size. `M_Fabric` is already
+    double-sided in Godot (`RoomLook.DYNAMIC`), so a single ribbon with gentle folds avoids both Z-fighting
+    and grazing backface-flip aliasing from the yard."""
     fw = L.FRONT_WINDOW
     width = fw["curtain_open"]
     steps = 36
-    folds = [(width * i / steps, 0.028 * math.sin(i / steps * math.pi * 9.0) + 0.006 * math.sin(i / steps * 23.0)) for i in range(steps + 1)]
+    folds = [(width * i / steps, 0.010 * math.sin(i / steps * math.pi * 5.0)) for i in range(steps + 1)]
     low, high = fw["sill_z"] - 0.24, fw["top_z"] + fw["rod_rise"] - 0.012
     kit.add("Prop_CurtainFront", mk.ribbon(folds, low, high, L.FABRIC_TILE), IDENTITY, "M_Fabric", L.CURTAIN)
-    kit.add("Prop_CurtainFront", mk.ribbon([(x, fy + 0.003) for x, fy in reversed(folds)], low, high, L.FABRIC_TILE), IDENTITY, "M_Fabric",
-            L.CURTAIN)
 
 
 DOOR_TINT: Color = (0.92, 0.84, 0.78)
 DOOR_LEDGE_TINT: Color = (0.78, 0.70, 0.64)
 DOOR_LEDGES = (0.22, 0.80, 1.78)            # heights of the ledges on the room side
 DOOR_HANDLE_Z = 1.02
-DOOR_BOTTOM = 0.015                          # clear of the threshold
+DOOR_BOTTOM = 0.011                          # sits right above the 12 mm threshold; outer stop seals the seam
 
 
 def _door(kit: Kit) -> None:
@@ -307,27 +306,28 @@ def _door(kit: Kit) -> None:
 
 
 # ----------------------------------------------------------------------------------------------
-# The end of the evening: grandpa's crate with the crowbar on it, and the boards for the windows
+# The end of the evening: grandpa's crate right of the games shelf, blocked by the window boards
 # ----------------------------------------------------------------------------------------------
 
-# The crate stands by the north wall between the tea corner and the shelf (`along` = its middle, `gap` off the wall).
+# The crate stands by the north wall right next to the games shelf (`along` = its middle, `gap` off the wall).
 # `size`: width and depth of the body; `skid`: the runners under it; `walls`: height of the plank walls; the lid is
 # a skirt (`lid_skirt`) under a top of planks (`lid_top`), `lid_over` wider than the body all round.
-CRATE = {"wall": "north", "along": -2.15, "gap": 0.03, "size": (0.92, 0.48), "skid": 0.025, "walls": 0.33,
+CRATE = {"wall": "north", "along": 1.82, "gap": 0.03, "size": (0.92, 0.48), "skid": 0.025, "walls": 0.33,
          "lid_skirt": 0.055, "lid_top": 0.022, "lid_over": 0.012, "strap": 0.004}
 CRATE_GREEN: Color = (0.40, 0.46, 0.25)          # old army paint, flat: the wood's grain is too dark in that corner
 STEEL: Color = (0.55, 0.56, 0.58)
 ROPE: Color = (0.72, 0.62, 0.44)
-# Boards lean on the north wall between the games shelf and the arcade: (x along the wall, the foot's distance
-# from the wall, length, how far the board lies off the wall). Seven, in layers: four go on the front window and
-# three on the east one, and the game takes them from the top of the pile.
-BOARDS = {"wall": "north", "along": 2.10,
-          "boards": [(-0.085, 0.30, 1.92, 0.004), (0.075, 0.31, 1.98, 0.004), (-0.02, 0.345, 1.90, 0.034), (0.13, 0.35, 1.95, 0.034),
-                     (-0.07, 0.385, 1.93, 0.064), (0.06, 0.39, 1.97, 0.064), (0.0, 0.43, 1.91, 0.094)]}
+# Boards lean on the north wall directly in front of grandpa's crate, blocking access until all seven go on the
+# windows: (x along the wall, the foot's horizontal run from the wall, length, offset off the wall). Seven in four
+# clean layers clearing the crate's 0.534 m front lip by >4 cm.
+BOARDS = {"wall": "north", "along": 1.82,
+          "boards": [(-0.26, 0.76, 1.94, 0.004), (0.22, 0.76, 1.98, 0.004),
+                     (-0.10, 0.77, 1.91, 0.036), (0.32, 0.77, 1.96, 0.036),
+                     (-0.32, 0.78, 1.93, 0.068), (0.08, 0.78, 1.97, 0.068),
+                     (-0.02, 0.79, 1.92, 0.100)]}
 # One straight board for the windows (the game stretches it to the window's width) and the hammer for the hand.
 BOARD_SIZE = (2.0, 0.024, 0.15)
 RAW_BOARD: Color = (1.0, 0.90, 0.72)
-CROWBAR = {"length": 0.72, "width": 0.14, "radius": 0.011}
 
 
 def _plank(kit: Kit, group: str, rng: random.Random, size: Sequence[float], matrix: Matrix, grain_axis: int, tint: Color,
@@ -413,25 +413,9 @@ def _crate(kit: Kit) -> List[Dict[str, Any]]:
     ]
 
 
-def _crowbar(kit: Kit) -> Dict[str, Any]:
-    """The crowbar, lying flat: the bar along local x, its hook in the xy plane, origin in the middle of its bounds.
-    It lies on the crate's lid."""
-    b = CROWBAR
-    y0, x0 = -0.057, 0.03
-    path = [(-0.34, 0.0), (-0.05, 0.0), (0.22, 0.0), (0.27, 0.006), (0.305, 0.030), (0.315, 0.065), (0.300, 0.095)]
-    kit.paint("Prop_Crowbar", mk.tube([(x + x0, y + y0, 0.0) for x, y in path], b["radius"], 6), IDENTITY, (0.60, 0.09, 0.07), "M_Gloss")
-    kit.paint("Prop_Crowbar", mk.box(0.036, 0.030, 0.008, 0.002), place((0.293 + x0, 0.108 + y0, 0.0), rot_z_deg=117.0), STEEL, "M_Gloss")
-    kit.paint("Prop_Crowbar", mk.box(0.055, 0.026, 0.007, 0.002), place((-0.362 + x0, y0, 0.0)), STEEL, "M_Gloss")
-    c = CRATE
-    on_lid = wall_matrix(c["wall"], c["along"]) @ place((0.02, -(c["gap"] + c["lid_over"] + c["size"][1] * 0.5) + 0.03,
-                                                         crate_top() + b["radius"] + 0.001), rot_z_deg=-7.0)
-    return {"id": "crowbar", "kind": "crowbar", "mesh": "Room_Prop_Crowbar", "matrix": on_lid,
-            "shape": {"type": "box", "size": [b["length"], 2.0 * b["radius"] + 0.002, b["width"]]}}
-
-
 def _boards(kit: Kit) -> List[Dict[str, Any]]:
-    """Raw boards leaning on the wall, in the wall's frame: x along it, -y into the room, the wall at y = 0. Each
-    is a mesh of its own (`Prop_BoardLean<n>`); the first carries the pile's solid box."""
+    """Raw boards leaning on the wall in front of the crate, in the wall's frame: x along it, -y into the room,
+    the wall at y = 0. Each is a mesh of its own (`Prop_BoardLean<n>`); the first carries the pile's solid box."""
     rng = random.Random(311)
     thick = BOARD_SIZE[1]
     out: List[Dict[str, Any]] = []
@@ -444,18 +428,26 @@ def _boards(kit: Kit) -> List[Dict[str, Any]]:
                2, RAW_BOARD, "M_Wood")
         entry: Dict[str, Any] = {"id": "board_%d" % index, "mesh": "Room_Prop_BoardLean%d" % index, "matrix": at}
         if index == 0:
-            entry["box"] = {"size": [0.40, 1.0, 0.56], "center": L.to_godot((0.02, -0.28, 0.5))}
+            entry["box"] = {"size": [0.88, 1.0, 0.42], "center": L.to_godot((0.0, -0.75, 0.5))}
         out.append(entry)
     return out
 
 
 def _boarding_kit(kit: Kit) -> None:
-    """Meshes the game shows itself: a straight board (`Prop_Board`, along x, origin in its middle) and the hammer
-    (`Prop_Hammer`: origin at the grip's end, the handle along +x, the striking face towards -y)."""
+    """Meshes the game shows itself: a straight board (`Prop_Board`), the hammer (`Prop_Hammer`), and grandpa's
+    antique brass key hidden inside the vase (`Prop_Key`, lying flat along local x, origin at its middle)."""
     rng = random.Random(733)
     _plank(kit, "Prop_Board", rng, BOARD_SIZE, IDENTITY, 0, RAW_BOARD, "M_Wood")
     kit.paint("Prop_Hammer", mk.cylinder(0.013, 0.27, 8), place((0.135, 0.0, 0.0), rot_y_deg=90.0), (0.74, 0.56, 0.36))
     kit.paint("Prop_Hammer", mk.box(0.032, 0.11, 0.032, 0.004), place((0.262, -0.010, 0.0)), STEEL, "M_Gloss")
+    # Antique brass key: oval bow ring (-x), cylindrical stem, collar ring, and notched bit (+x).
+    key_brass: Color = (0.86, 0.67, 0.26)
+    bow_pts = [(-0.048 + 0.020 * math.cos(a), 0.016 * math.sin(a), 0.0) for a in (i * 2.0 * math.pi / 12.0 for i in range(13))]
+    kit.paint("Prop_Key", mk.tube(bow_pts, 0.0042, 6), IDENTITY, key_brass, "M_Gloss")
+    kit.paint("Prop_Key", mk.cylinder(0.0046, 0.092, 8), place((0.018, 0.0, 0.0), rot_y_deg=90.0), key_brass, "M_Gloss")
+    kit.paint("Prop_Key", mk.cylinder(0.0072, 0.009, 8), place((-0.022, 0.0, 0.0), rot_y_deg=90.0), key_brass, "M_Gloss")
+    kit.paint("Prop_Key", mk.box(0.026, 0.022, 0.006, 0.001), place((0.047, -0.013, 0.0)), key_brass, "M_Gloss")
+    kit.paint("Prop_Key", mk.box(0.008, 0.010, 0.007, 0.001), place((0.047, -0.022, 0.0)), key_brass, "M_Gloss")
 
 
 def build_props(kit: Kit) -> Dict[str, Any]:
@@ -504,7 +496,6 @@ def build_props(kit: Kit) -> Dict[str, Any]:
     fixtures = _crate(kit)
     fixtures.extend(_boards(kit))
     _boarding_kit(kit)
-    props.append(_crowbar(kit))
     return {"props": props, "fixtures": fixtures, "curtains": curtains, "front_curtains": front_curtains,
             "door": {"mesh": "Room_Prop_Door", "matrix": hinge}}
 

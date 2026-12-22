@@ -13,8 +13,10 @@ const BODY_RADIUS: float = 0.26
 const BODY_HEIGHT: float = 1.62
 const TURN_RATE: float = 4.0
 const GRAVITY: float = 9.8
-## How far in front of the one it holds the zombie stands.
-const HOLD_DISTANCE: float = 0.5
+## How far in front of the one it holds the zombie stands (clear of combined capsule diameter 0.52 m + arms).
+const HOLD_DISTANCE: float = 0.68
+const SEPARATION_RADIUS: float = 0.78
+const SEPARATION_STRENGTH: float = 2.6
 const FALL_SECONDS: float = 0.75
 const RISE_SECONDS: float = 2.6
 const REPATH_SECONDS: float = 0.35
@@ -77,6 +79,8 @@ var lunges_broken: int = 0
 var allow_lunge: bool = true
 var stop_distance: float = 0.0
 
+static var _active_zombies: Array = []
+
 var _agent: NavigationAgent3D = null
 var _hitboxes: Array[Area3D] = []
 var _mode_left: float = 0.0
@@ -106,7 +110,17 @@ var _stuck_timer: float = 0.0
 var _stuck_origin: Vector3 = Vector3.ZERO
 var _sidestep_left: float = 0.0
 var _sidestep_dir: Vector3 = Vector3.ZERO
+var _crippled: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+func _enter_tree() -> void:
+	if is_active() and not _active_zombies.has(self):
+		_active_zombies.append(self)
+
+
+func _exit_tree() -> void:
+	_active_zombies.erase(self)
 
 
 func _ready() -> void:
@@ -114,7 +128,7 @@ func _ready() -> void:
 	# From the seed itself, not from `_rng`: the body's other random choices stay what they were.
 	_voice_pitch = lerpf(VOICE_PITCH_MIN, VOICE_PITCH_MAX, float(posmod(look_seed * 7919, 1000)) / 999.0)
 	collision_layer = FinaleArena.PHYSICS_ZOMBIE
-	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_ZOMBIE
 	floor_snap_length = 0.3
 	floor_max_angle = deg_to_rad(50.0)
 	var capsule: CapsuleShape3D = CapsuleShape3D.new()
@@ -205,9 +219,9 @@ func is_holding() -> bool:
 	return mode == Mode.HOLD
 
 
-## Goes after a survivor (a `PlayerController`).
+## Goes after a survivor (a `PlayerController`). Records the target even while rising so it chases as soon as it stands.
 func hunt(target_node: Node3D, survivor_id: int) -> void:
-	if not is_active() or mode == Mode.HOLD or mode == Mode.FEED:
+	if mode == Mode.DOWN or mode == Mode.HOLD or mode == Mode.FEED:
 		return
 	target = target_node
 	target_id = survivor_id
@@ -257,7 +271,7 @@ func stop_voice() -> void:
 
 
 ## A hit that `FinaleState` or `NightYard` has already counted: the body's answer. `direction` is the way the bullet travelled.
-func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool, bone_name: String = "") -> void:
+func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool, bone_name: String = "", point_blank: bool = false) -> void:
 	if not is_active():
 		return
 	var cfg: FinaleConfig = config if config != null else FinaleConfig.new()
@@ -270,7 +284,7 @@ func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vect
 	if rig != null and not (killed and head):
 		CharacterWounds.add(rig, point, normal, CharacterWounds.Kind.CUT if part == FinaleState.PART_HATCHET else CharacterWounds.Kind.BULLET)
 	if action != null:
-		action.react_part(zone, direction, side_sign)
+		action.react_part(zone, direction, side_sign, 1.25 if point_blank else 1.0)
 	if killed:
 		stop_voice()
 		if head and rig != null:
@@ -287,7 +301,7 @@ func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vect
 	if flat_dir.length() < 0.001:
 		flat_dir = -global_basis.z
 	flat_dir = flat_dir.normalized()
-	var dist: float = float(entry["distance_m"])
+	var dist: float = float(entry["distance_m"]) * (1.22 if point_blank else 1.0)
 	var duration: float = maxf(float(entry["duration_s"]), 0.08)
 	_push = flat_dir * (2.0 * dist / duration)
 	_push_decel = 2.0 * dist / (duration * duration)
@@ -295,6 +309,10 @@ func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vect
 		var yaw_rad: float = deg_to_rad(float(entry["yaw_deg"])) * side_sign
 		_yaw_kick_left = 0.22
 		_yaw_kick_rate = yaw_rad / 0.22
+	elif zone == &"leg" and not _crippled:
+		_crippled = true
+		runner = false
+		speed = maxf(speed * 0.60, 0.55)
 	if part == FinaleState.PART_LIMB:
 		# A limb hit does NOT interrupt a lunge warning, active lunge, or hold (plan_finale_arkada, F2).
 		if mode == Mode.HOLD or mode == Mode.WARN or mode == Mode.LUNGE:
@@ -339,11 +357,44 @@ func let_go(shoved: bool) -> void:
 	if mode != Mode.HOLD and mode != Mode.FEED:
 		return
 	if shoved:
-		_push = _hold_offset.normalized() * 1.6
-		_push_decel = 3.5
-		_set_mode(Mode.STAGGER, 0.8)
+		_push = _hold_offset.normalized() * 2.2
+		_push_decel = 3.6
+		_set_mode(Mode.STAGGER, 0.85)
 	else:
 		_set_mode(Mode.RECOVER, 0.5)
+
+
+## Brief physical jolt back while holding a struggling victim so every mash feels tactile.
+func shove_jolt() -> void:
+	if mode != Mode.HOLD or _victim == null or not is_instance_valid(_victim):
+		return
+	var away: Vector3 = _hold_offset.normalized() if _hold_offset.length() > 0.05 else -global_basis.z
+	var old_mask: int = collision_mask
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	move_and_collide(away * 0.07)
+	collision_mask = old_mask
+	if action != null:
+		action.impulse(away, 0.85, false)
+
+
+## Heavy shove / pistol-whip impact from `from_pos`: interrupts lunges/holds and blasts the zombie backward.
+func knockback_shove(from_pos: Vector3, push_distance: float = 1.55, stagger_seconds: float = 0.90) -> bool:
+	if not is_active():
+		return false
+	var broke_lunge: bool = mode == Mode.WARN or mode == Mode.LUNGE
+	if broke_lunge:
+		lunges_broken += 1
+	_victim = null
+	var away: Vector3 = Vector3(global_position.x - from_pos.x, 0.0, global_position.z - from_pos.z)
+	away = away.normalized() if away.length() > 0.01 else -global_basis.z
+	var duration: float = maxf(stagger_seconds, 0.2)
+	_push = away * (2.0 * push_distance / duration)
+	_push_decel = 2.0 * push_distance / (duration * duration)
+	if action != null:
+		action.react_part(&"chest", away, 0.0, 1.35)
+	_voice(VOICE_HIT, 0.5)
+	_set_mode(Mode.STAGGER, duration)
+	return broke_lunge
 
 
 ## The one it held died: it stays over them a while, then goes for someone else.
@@ -353,7 +404,7 @@ func feed() -> void:
 
 
 ## Falls dead towards `direction` (world). `head_kill` picks the fast drop and short throw.
-func die(direction: Vector3, head_kill: bool = false) -> void:
+func die(direction: Vector3, head_kill: bool = false, spawn_stain: bool = true) -> void:
 	if mode == Mode.DOWN:
 		return
 	stop_voice()
@@ -386,6 +437,7 @@ func die(direction: Vector3, head_kill: bool = false) -> void:
 	_push = flat_dir * (2.0 * throw_m / _fall_duration)
 	_push_decel = 2.0 * throw_m / (_fall_duration * _fall_duration)
 	_set_mode(Mode.DOWN)
+	_active_zombies.erase(self)
 	collision_layer = 0
 	collision_mask = ClubhouseRoom.PHYSICS_WORLD
 	for area: Area3D in _hitboxes:
@@ -401,8 +453,24 @@ func die(direction: Vector3, head_kill: bool = false) -> void:
 		audio.play_at(&"body_fall", global_position, -4.0, _rng.randf_range(0.9, 1.1))
 	rig.set_animation_speed(1.0)
 	rig.play_anim(CharacterRig.ANIM_IDLE_STAND, 0.25)
-	CharacterWounds.stain(get_parent(), global_position + flat_dir * (throw_m * 0.75 + 0.25), _rng.randf_range(0.75, 1.15), cfg.max_blood_stains)
+	if spawn_stain:
+		CharacterWounds.stain(get_parent(), global_position + flat_dir * (throw_m * 0.75 + 0.25), _rng.randf_range(0.75, 1.15), cfg.max_blood_stains)
 	fell.emit(self)
+
+
+## Sends a zombie flying off the bumper of a speeding car (used in the escape cutscene).
+func launch_by_car(direction: Vector3, launch_speed: float = 13.5) -> void:
+	if mode == Mode.DOWN:
+		return
+	var flat_dir: Vector3 = Vector3(direction.x, 0.0, direction.z)
+	flat_dir = flat_dir.normalized() if flat_dir.length() > 0.01 else Vector3.RIGHT
+	die(flat_dir, false)
+	_fall_duration = 0.28
+	_push = flat_dir * launch_speed
+	_push_decel = launch_speed * 1.45
+	velocity.y = 3.8
+	_yaw_kick_left = 0.45
+	_yaw_kick_rate = 9.0 if (_rng.randf() < 0.5) else -9.0
 
 
 ## Starts lying where a friend fell and gets up as one of the dead, turning over `RISE_SECONDS`.
@@ -446,7 +514,10 @@ func recycle() -> void:
 	_repath_left = float(zombie_id % 7) * 0.06
 	_stuck_timer = 0.0
 	_sidestep_left = 0.0
+	_crippled = false
 	_has_safe = false
+	if is_inside_tree() and not _active_zombies.has(self):
+		_active_zombies.append(self)
 	kind = &"common"
 	runner = false
 	allow_lunge = true
@@ -458,7 +529,7 @@ func recycle() -> void:
 		rig.set_animation_speed(1.0)
 	_apply_fall()
 	collision_layer = FinaleArena.PHYSICS_ZOMBIE
-	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_DOORWAY | ClubhouseRoom.PHYSICS_PLAYER | FinaleArena.PHYSICS_ZOMBIE
 	for area: Area3D in _hitboxes:
 		area.collision_layer = FinaleArena.PHYSICS_HITBOX
 	_agent.avoidance_enabled = true
@@ -543,8 +614,21 @@ func _physics_process(delta: float) -> void:
 				action.slack = 1.0 - smoothstep(0.3, 0.8, progress)
 				action.shamble = smoothstep(0.6, 1.0, progress) * 0.85
 			if _mode_left <= 0.0:
+				var saved_target: Node3D = target
+				var saved_target_id: int = target_id
+				var saved_lunge: bool = allow_lunge
+				var saved_stop: float = stop_distance
+				var saved_kind: StringName = kind
+				var saved_speed: float = speed
 				decay = 1.0
 				recycle()
+				apply_kind(saved_kind)
+				if saved_speed > 0.1:
+					speed = saved_speed
+				allow_lunge = saved_lunge
+				stop_distance = saved_stop
+				target = saved_target
+				target_id = saved_target_id
 				_set_mode(Mode.CHASE)
 	_move(wish, delta)
 	_groan(delta)
@@ -659,7 +743,21 @@ func _holding(_delta: float) -> void:
 	if _victim == null or not is_instance_valid(_victim):
 		_set_mode(Mode.RECOVER, 0.5)
 		return
-	global_position = global_position.lerp(_victim.global_position + _hold_offset, 0.25)
+	var desired: Vector3 = _victim.global_position + _hold_offset
+	var step: Vector3 = (desired - global_position) * 0.25
+	step.y = desired.y - global_position.y
+	var old_mask: int = collision_mask
+	collision_mask = ClubhouseRoom.PHYSICS_WORLD
+	move_and_collide(step)
+	collision_mask = old_mask
+	# Enforce minimum horizontal standoff so the grabbing body never clips into the victim's torso or camera.
+	var rel: Vector3 = Vector3(global_position.x - _victim.global_position.x, 0.0, global_position.z - _victim.global_position.z)
+	var min_dist: float = maxf(_hold_offset.length() - 0.05, 0.62)
+	if rel.length() < min_dist:
+		var push_dir: Vector3 = rel.normalized() if rel.length() > 0.01 else (_hold_offset.normalized() if _hold_offset.length() > 0.01 else Vector3.BACK)
+		collision_mask = ClubhouseRoom.PHYSICS_WORLD
+		move_and_collide(push_dir * (min_dist - rel.length()))
+		collision_mask = old_mask
 	var look: Vector3 = _victim.global_position - global_position
 	_yaw = lerp_angle(_yaw, atan2(look.x, look.z), 0.3)
 	rotation = Vector3(0.0, _yaw, 0.0)
@@ -678,9 +776,12 @@ func bite_now() -> void:
 	action.bite = 1.0
 	var tween: Tween = create_tween()
 	tween.tween_interval(0.35)
-	tween.tween_callback(func() -> void:
-		if action != null and mode == Mode.HOLD:
-			action.bite = 0.25)
+	tween.tween_callback(_relax_bite)
+
+
+func _relax_bite() -> void:
+	if action != null and mode == Mode.HOLD:
+		action.bite = 0.25
 
 
 func _move(wish: Vector3, delta: float) -> void:
@@ -694,6 +795,10 @@ func _move(wish: Vector3, delta: float) -> void:
 		_agent.velocity = wish
 		if _has_safe:
 			horizontal = _safe_velocity
+	if mode == Mode.CHASE or mode == Mode.WARN or mode == Mode.LUNGE or mode == Mode.RECOVER:
+		var sep: Vector3 = _crowd_separation()
+		if sep.length_squared() > 0.0001:
+			horizontal += sep * (0.5 if mode == Mode.LUNGE else 1.0)
 	var vertical: float = 0.0 if is_on_floor() else velocity.y - GRAVITY * delta
 	velocity = Vector3(horizontal.x, vertical, horizontal.z)
 	move_and_slide()
@@ -718,6 +823,39 @@ func _move(wish: Vector3, delta: float) -> void:
 func _on_velocity_computed(safe: Vector3) -> void:
 	_safe_velocity = safe
 	_has_safe = true
+
+
+## Soft personal-space push away from other active zombies so crowds fan out instead of stacking into one silhouette.
+func _crowd_separation() -> Vector3:
+	var push: Vector3 = Vector3.ZERO
+	var me: Vector3 = global_position
+	var r2: float = SEPARATION_RADIUS * SEPARATION_RADIUS
+	for i: int in range(_active_zombies.size() - 1, -1, -1):
+		var entry: Variant = _active_zombies[i]
+		if not is_instance_valid(entry):
+			_active_zombies.remove_at(i)
+			continue
+		var other: ZombieActor = entry as ZombieActor
+		if other == null or not other.is_inside_tree():
+			_active_zombies.remove_at(i)
+			continue
+		if other == self or not other.visible or not other.is_active():
+			continue
+		var dx: float = me.x - other.global_position.x
+		var dz: float = me.z - other.global_position.z
+		var d2: float = dx * dx + dz * dz
+		if d2 >= r2:
+			continue
+		var dist: float = sqrt(d2)
+		var weight: float = 1.0 - dist / SEPARATION_RADIUS
+		if dist > 0.01:
+			push.x += (dx / dist) * weight
+			push.z += (dz / dist) * weight
+		else:
+			var angle: float = float(posmod(zombie_id * 137, 360)) * PI / 180.0
+			push.x += cos(angle)
+			push.z += sin(angle)
+	return push.limit_length(1.0) * SEPARATION_STRENGTH
 
 
 func _groan(delta: float) -> void:

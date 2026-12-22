@@ -11,7 +11,7 @@ signal finished
 ## Somebody outside says something (the policeman): the name for the subtitle and the line.
 signal said(speaker: String, text: String)
 
-enum Phase { IDLE, DRIVE, ARRIVED, SHOOT, RADIO, HORDE, DOWN, SILENCE, DONE }
+enum Phase { IDLE, APPROACH, DRIVE, ARRIVED, SHOOT, RADIO, HORDE, DOWN, SILENCE, DONE }
 
 const CAR_SCENE: String = "res://assets/arena/police_car.glb"
 const CAR_JSON: String = "res://assets/arena/police_car.json"
@@ -20,47 +20,52 @@ const SPEAKER: String = "Policista"
 const LINE_HALT: String = "Policie! Zůstaňte stát!"
 const LINE_RADIO: String = "Centrálo, je jich tu víc! Pošlete…"
 const LINE_HELP: String = "Pomozte mi…"
-## The lane: where the car comes out of the dark and where it stops, across from the gate.
+## The lane: distant approach start, close drive-in start, and stop point across from the gate.
+const CAR_FAR: Vector3 = Vector3(-118.0, 0.0, 16.6)
 const CAR_FROM: Vector3 = Vector3(-44.0, 0.0, 16.6)
 const CAR_STOP: Vector3 = Vector3(-4.9, 0.0, 15.7)
 ## Its nose turns a little towards the house as it stops.
 const STOP_TURN_DEG: float = 16.0
-const DRIVE_SEC: float = 8.5
-const NOTICED_AT: float = 7.4
-const DOOR_AT: float = 0.6
-const DOOR_SEC: float = 0.45
-const OUT_AT: float = 1.1
-const SIREN_OFF_AT: float = 1.4
-const HALT_AT: float = 1.6
-const SHOOT_AT: float = 2.4
+const APPROACH_SEC: float = 7.0
+const APPROACH_SIREN_DB_START: float = -18.0
+const DRIVE_SEC: float = 4.2
+const NOTICED_AT: float = 2.0
+const DOOR_AT: float = 0.18
+const DOOR_SEC: float = 0.30
+const OUT_AT: float = 0.58
+const SIREN_OFF_AT: float = 0.82
+const HALT_AT: float = 0.88
+const SHOOT_AT: float = 1.38
+## Local standing point outside the open driver door, cleanly behind the 62-deg open door blade (hinge at z=-1.175).
+const DRIVER_STAND_LOCAL: Vector3 = Vector3(-1.58, 0.0, 0.10)
 ## More of them come up the lane while he shoots: walkers, from both ends.
-const WAVE_FROM: Array[Vector3] = [Vector3(9.5, 0.0, 17.2), Vector3(-17.5, 0.0, 17.4), Vector3(11.5, 0.0, 15.4)]
-const WAVE_AT: float = 2.0
-const SHOOT_MOST_SEC: float = 34.0
-const SHOT_GAP: Vector2 = Vector2(0.42, 0.78)
-const MISS_SHARE: float = 0.22
+const WAVE_FROM: Array[Vector3] = [Vector3(-15.5, 0.0, 16.8), Vector3(8.5, 0.0, 17.0)]
+const WAVE_AT: float = 0.35
+const SHOOT_MOST_SEC: float = 6.5
+const SHOT_GAP: Vector2 = Vector2(0.18, 0.32)
+const MISS_SHARE: float = 0.08
 ## He fires only at what has come out into the yard (south of the porch's front, `_yard_z`) or stands close.
 const YARD_PAST_PORCH: float = 0.04
 const NEAR_M: float = 12.0
 const MAGAZINE: int = 9
-const RELOAD_SEC: float = 1.9
-const RADIO_SAY_AT: float = 0.9
-const HORDE_AT: float = 3.4
+const RELOAD_SEC: float = 0.85
+const RADIO_SAY_AT: float = 0.30
+const HORDE_AT: float = 1.65
 ## The runners come along the lane out of the dark, from both ends. The arena can be walked only between about
 ## x -20 and 12 on the lane: further out a body lands on a tree or a lamp and stays there.
-const HORDE_FROM: Array[Vector3] = [Vector3(-18.6, 0.0, 17.3), Vector3(11.8, 0.0, 17.0), Vector3(-17.0, 0.0, 16.0), Vector3(10.4, 0.0, 15.6)]
+const HORDE_FROM: Array[Vector3] = [Vector3(-13.5, 0.0, 17.0), Vector3(7.2, 0.0, 16.8), Vector3(-12.2, 0.0, 15.8), Vector3(6.4, 0.0, 15.8)]
 ## A lure is dropped 1.5 m short of its point, so the grab reaches a little further.
 const GRAB_M: float = 1.75
 ## How many of the runners he still drops; after that his rounds go wide.
 const HORDE_KILLS: int = 1
-const HORDE_MOST_SEC: float = 14.0
-const FALL_AT: float = 1.3
-const FALL_SEC: float = 0.75
-const SILENCE_AT: float = 2.6
-const LEAVE_AT: float = 4.5
-const DONE_AT: float = 8.0
+const HORDE_MOST_SEC: float = 4.5
+const FALL_AT: float = 0.70
+const FALL_SEC: float = 0.55
+const SILENCE_AT: float = 1.45
+const LEAVE_AT: float = 1.25
+const DONE_AT: float = 2.6
 const LEAVE_TO: Vector3 = Vector3(-18.5, 0.0, 17.2)
-const TURN_RATE: float = 5.0
+const TURN_RATE: float = 8.0
 const BEACON_PERIOD: float = 0.84
 const BEACON_ON: Color = Color(0.35, 0.55, 3.2)
 const BEACON_OFF: Color = Color(0.02, 0.04, 0.16)
@@ -89,7 +94,15 @@ var _yard: NightYard = null
 var arena_override: FinaleArena = null
 var _info: Dictionary = {}
 var _car: Node3D = null
+var _car_body: StaticBody3D = null
 var _door: Node3D = null
+var _hood_hinge: Node3D = null
+var _hood_bay: MeshInstance3D = null
+var _hood_light: OmniLight3D = null
+var _hood_sparks: GPUParticles3D = null
+var _hood_open: bool = false
+var _hood_working: bool = false
+var _headlights: SpotLight3D = null
 var _lens: Array[StandardMaterial3D] = []
 var _beacon: OmniLight3D = null
 var _pool: MeshInstance3D = null
@@ -152,8 +165,31 @@ func is_running() -> bool:
 	return phase != Phase.IDLE and phase != Phase.DONE
 
 
-## The car sets off up the lane.
+## Starts the distant approach down the lane: muffled far-away siren swelling closer before the patrol car rolls in.
+func start_distant_approach() -> void:
+	if phase != Phase.IDLE:
+		return
+	prepare()
+	if not _prepared:
+		phase = Phase.DONE
+		finished.emit()
+		return
+	_set_phase(Phase.APPROACH)
+	_car.visible = true
+	set_car_solid(false)
+	_place_car_approach(0.0)
+	_play_loop(_siren, &"siren")
+	if _siren != null:
+		_siren.volume_db = APPROACH_SIREN_DB_START
+	_yard.prepare_horde(WAVE_FROM.size() + HORDE_FROM.size())
+
+
+## The car sets off up the lane (or gently finishes a distant approach already underway).
 func start() -> void:
+	if phase == Phase.APPROACH:
+		# Already approaching from afar: let it smoothly finish the last stretch without jumping.
+		_time = maxf(_time, APPROACH_SEC - 1.6)
+		return
 	if phase != Phase.IDLE:
 		return
 	prepare()
@@ -163,9 +199,121 @@ func start() -> void:
 		return
 	_set_phase(Phase.DRIVE)
 	_car.visible = true
+	set_car_solid(false)
 	_place_car(0.0)
 	_play_loop(_siren, &"siren")
+	if _siren != null:
+		_siren.volume_db = SIREN_DB
 	_yard.prepare_horde(WAVE_FROM.size() + HORDE_FROM.size())
+
+
+## Enables or disables solid physics collision on the patrol car body.
+func set_car_solid(solid: bool) -> void:
+	if _car_body != null:
+		_car_body.collision_layer = ClubhouseRoom.PHYSICS_WORLD if solid else 0
+
+
+func is_car_solid() -> bool:
+	return _car_body != null and _car_body.collision_layer != 0
+
+
+func car_node() -> Node3D:
+	return _car
+
+
+## Standing position in front of the patrol car's hood.
+func hood_point() -> Vector3:
+	var half_len: float = float(_info.get("length", 4.55)) * 0.5
+	if _car != null:
+		return _ground(_car.global_transform * Vector3(0.0, 0.0, -half_len - 0.58))
+	return car_stop() + Vector3(0.0, 0.0, -half_len - 0.58)
+
+
+## World center for the hood interact zone (bonnet front edge).
+func hood_interact_point() -> Vector3:
+	var half_len: float = float(_info.get("length", 4.55)) * 0.5
+	if _car != null:
+		return _car.global_transform * Vector3(0.0, 0.88, -half_len + 0.35)
+	return car_stop() + Vector3(0.0, 0.88, -half_len + 0.35)
+
+
+## Swings the patrol car's front hood open with a latch clunk and reveals the smoking engine bay.
+func open_hood() -> void:
+	if _hood_open or _hood_hinge == null:
+		return
+	_hood_open = true
+	_hood_hinge.visible = true
+	if _hood_bay != null:
+		_hood_bay.visible = true
+	if _hood_light != null:
+		_hood_light.light_energy = 1.6
+	_say_sound("car_door", 1.5, hood_interact_point())
+	var tween: Tween = create_tween()
+	tween.tween_property(_hood_hinge, "rotation:x", deg_to_rad(52.0), 0.38).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func set_hood_working(working: bool) -> void:
+	_hood_working = working and _hood_open
+	if _hood_sparks != null:
+		_hood_sparks.emitting = _hood_working
+	if _hood_light != null and _hood_open:
+		_hood_light.light_energy = 3.8 if _hood_working else 1.6
+
+
+## Slams the hood shut, flares headlights, and fires up the engine.
+func close_hood_and_start_engine() -> void:
+	_hood_working = false
+	if _hood_sparks != null:
+		_hood_sparks.emitting = false
+	if _hood_light != null:
+		_hood_light.light_energy = 0.0
+	if _hood_hinge != null and _hood_open:
+		_hood_open = false
+		var tween: Tween = create_tween()
+		tween.tween_property(_hood_hinge, "rotation:x", 0.0, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tween.tween_callback(_hide_hood_parts)
+	if _headlights != null:
+		_headlights.light_energy = 8.0
+		_headlights.spot_range = 36.0
+	_say_sound("car_door", 2.0, hood_interact_point())
+	if _engine != null and _engine.stream != null:
+		_engine.pitch_scale = 1.08
+		_engine.volume_db = 4.5
+		_engine.play()
+
+
+func _hide_hood_parts() -> void:
+	if _hood_hinge != null and not _hood_open:
+		_hood_hinge.visible = false
+	if _hood_bay != null and not _hood_open:
+		_hood_bay.visible = false
+
+
+## Swings the open driver door shut as the party piles inside.
+func close_driver_door() -> void:
+	if _door != null:
+		var tween: Tween = create_tween()
+		tween.tween_property(_door, "rotation:y", 0.0, 0.28).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if _car != null:
+		_say_sound("car_door", 3.0, _car.global_position)
+
+
+## Fires the siren and engine rev for the getaway drive.
+func start_escape_siren() -> void:
+	if _siren != null and _siren.stream != null:
+		_siren.volume_db = SIREN_DB + 1.5
+		_siren.play()
+	if _engine != null and _engine.stream != null:
+		_engine.pitch_scale = 1.24
+		_engine.volume_db = 6.0
+		_engine.play()
+
+
+## Moves the patrol car freely during the escape cutscene.
+func set_car_pose(pos: Vector3, yaw: float, pitch_dip: float = 0.0) -> void:
+	if _car == null:
+		return
+	_car.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch_dip), _ground(pos))
 
 
 ## The call from outside, when it has gone quiet.
@@ -181,11 +329,11 @@ func car_stop() -> Vector3:
 	return _ground(CAR_STOP)
 
 
-## World point at the patrol car's driver door (used by the evening fight).
+## World point at the patrol car's open driver doorway (clear behind the open door blade).
 func driver_door_point() -> Vector3:
 	if _car != null:
-		return _ground(_car.global_transform * ClubhouseRoom._vec(_info.get("driver_out", [-1.45, 0.0, -0.475])))
-	return car_stop() + Vector3(-1.45, 0.0, -0.48)
+		return _ground(_car.global_transform * DRIVER_STAND_LOCAL)
+	return car_stop() + DRIVER_STAND_LOCAL
 
 
 ## Places the patrol car stopped with its door open, siren silent, and beacon flashing (`for_menu` omits the policeman).
@@ -195,6 +343,7 @@ func place_aftermath_ready(for_menu: bool = false) -> void:
 		return
 	_car.visible = true
 	_place_car(1.0)
+	set_car_solid(true)
 	if _door != null:
 		_door.rotation.y = deg_to_rad(-float(_info.get("door_open_deg", 62.0)))
 	if _siren != null:
@@ -260,7 +409,18 @@ func _process(delta: float) -> void:
 	_time += delta
 	_clock += delta
 	_tick_beacon()
+	if _hood_light != null and _hood_working:
+		_hood_light.light_energy = 2.4 + 2.6 * absf(sin(_clock * 28.0))
 	match phase:
+		Phase.APPROACH:
+			var share: float = clampf(_time / APPROACH_SEC, 0.0, 1.0)
+			_place_car_approach(share)
+			if _siren != null:
+				_siren.volume_db = lerpf(APPROACH_SIREN_DB_START, SIREN_DB, smoothstep(0.0, 1.0, share))
+			if _time >= APPROACH_SEC:
+				if _siren != null:
+					_siren.volume_db = SIREN_DB
+				_set_phase(Phase.DRIVE)
 		Phase.DRIVE:
 			_place_car(clampf(_time / DRIVE_SEC, 0.0, 1.0))
 			if _once("engine", maxf(DRIVE_SEC - _stream_length(_engine), 0.0)):
@@ -269,6 +429,7 @@ func _process(delta: float) -> void:
 			if _once("noticed", NOTICED_AT):
 				_yard.release_to(car_stop())
 			if _time >= DRIVE_SEC:
+				set_car_solid(true)
 				_set_phase(Phase.ARRIVED)
 		Phase.ARRIVED:
 			if _once("door", DOOR_AT):
@@ -319,7 +480,7 @@ func _process(delta: float) -> void:
 		Phase.DOWN:
 			# Two wild shots into the air, then he goes down under them.
 			for index: int in range(2):
-				if _once("wild_%d" % index, 0.25 + 0.4 * float(index)):
+				if _once("wild_%d" % index, 0.20 + 0.35 * float(index)):
 					_aim = (-policeman.global_basis.z + Vector3.UP * (0.5 + 0.5 * float(index))).normalized()
 					_aiming = true
 					_fire(null, false)
@@ -399,6 +560,93 @@ func _build_car() -> void:
 	_beacon.light_cull_mask = NightYard.LAYER_YARD
 	_car.add_child(_beacon)
 	_beacon.position = (ClubhouseRoom._vec(beacons[0]) + ClubhouseRoom._vec(beacons[1])) * 0.5 + Vector3.UP * 0.25
+	# Solid collision hull so players and zombies cannot walk through the patrol car.
+	var car_w: float = float(_info.get("width", 1.8))
+	var car_l: float = float(_info.get("length", 4.55))
+	_car_body = StaticBody3D.new()
+	_car_body.name = "CarCollision"
+	_car_body.collision_layer = 0
+	_car_body.collision_mask = 0
+	var hull_box: BoxShape3D = BoxShape3D.new()
+	hull_box.size = Vector3(car_w + 0.06, 1.58, car_l - 0.05)
+	var hull_shape: CollisionShape3D = CollisionShape3D.new()
+	hull_shape.name = "Hull"
+	hull_shape.shape = hull_box
+	hull_shape.position = Vector3(0.0, 0.79, 0.0)
+	_car_body.add_child(hull_shape)
+	_car.add_child(_car_body)
+
+	# Openable visual hood flap, engine bay block, work light, and electrical spark burst.
+	_hood_hinge = Node3D.new()
+	_hood_hinge.name = "HoodHinge"
+	_hood_hinge.position = Vector3(0.0, 0.94, -0.92)
+	_hood_hinge.visible = false
+	_car.add_child(_hood_hinge)
+	var hood_panel: MeshInstance3D = MeshInstance3D.new()
+	var hood_box: BoxMesh = BoxMesh.new()
+	hood_box.size = Vector3(car_w - 0.24, 0.055, 1.28)
+	hood_panel.mesh = hood_box
+	var hood_mat: StandardMaterial3D = StandardMaterial3D.new()
+	hood_mat.albedo_color = Color(0.11, 0.14, 0.22)
+	hood_mat.roughness = 0.52
+	hood_panel.material_override = hood_mat
+	hood_panel.position = Vector3(0.0, 0.02, -0.64)
+	hood_panel.layers = ClubhouseRoom.LAYER_STATIC | NightYard.LAYER_YARD
+	hood_panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hood_hinge.add_child(hood_panel)
+
+	_hood_bay = MeshInstance3D.new()
+	_hood_bay.name = "EngineBay"
+	var bay_mesh: BoxMesh = BoxMesh.new()
+	bay_mesh.size = Vector3(1.18, 0.34, 0.96)
+	_hood_bay.mesh = bay_mesh
+	var bay_mat: StandardMaterial3D = StandardMaterial3D.new()
+	bay_mat.albedo_color = Color(0.08, 0.08, 0.09)
+	bay_mat.roughness = 0.85
+	_hood_bay.material_override = bay_mat
+	_hood_bay.position = Vector3(0.0, 0.78, -1.62)
+	_hood_bay.layers = ClubhouseRoom.LAYER_STATIC | NightYard.LAYER_YARD
+	_hood_bay.visible = false
+	_car.add_child(_hood_bay)
+
+	_hood_light = OmniLight3D.new()
+	_hood_light.name = "HoodLight"
+	_hood_light.light_color = Color(0.82, 0.90, 1.0)
+	_hood_light.light_energy = 0.0
+	_hood_light.omni_range = 4.2
+	_hood_light.shadow_enabled = false
+	_hood_light.light_cull_mask = ClubhouseRoom.LAYER_STATIC | ClubhouseRoom.LAYER_DYNAMIC | NightYard.LAYER_YARD
+	_hood_light.position = Vector3(0.0, 1.06, -1.78)
+	_car.add_child(_hood_light)
+
+	_hood_sparks = GPUParticles3D.new()
+	_hood_sparks.name = "HoodSparks"
+	_hood_sparks.amount = 24
+	_hood_sparks.lifetime = 0.42
+	_hood_sparks.explosiveness = 0.35
+	_hood_sparks.emitting = false
+	var spark_proc: ParticleProcessMaterial = ParticleProcessMaterial.new()
+	spark_proc.direction = Vector3(0.0, 1.0, -0.35).normalized()
+	spark_proc.spread = 65.0
+	spark_proc.initial_velocity_min = 1.4
+	spark_proc.initial_velocity_max = 3.4
+	spark_proc.gravity = Vector3(0.0, -8.5, 0.0)
+	spark_proc.scale_min = 0.5
+	spark_proc.scale_max = 1.15
+	_hood_sparks.process_material = spark_proc
+	var spark_quad: QuadMesh = QuadMesh.new()
+	spark_quad.size = Vector2(0.032, 0.032)
+	var spark_mat: StandardMaterial3D = StandardMaterial3D.new()
+	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	spark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	spark_mat.albedo_color = Color(1.5, 1.85, 2.6)
+	spark_quad.material = spark_mat
+	_hood_sparks.draw_pass_1 = spark_quad
+	_hood_sparks.layers = ClubhouseRoom.LAYER_DYNAMIC | NightYard.LAYER_YARD
+	_hood_sparks.position = Vector3(0.0, 0.96, -1.74)
+	_car.add_child(_hood_sparks)
+
 	# The headlights: a beam for the bodies in front of the car and a pool of light on the snow.
 	var beam: SpotLight3D = SpotLight3D.new()
 	beam.name = "Headlights"
@@ -411,6 +659,7 @@ func _build_car() -> void:
 	beam.light_cull_mask = NightYard.LAYER_YARD
 	_car.add_child(beam)
 	beam.position = Vector3(0.0, 0.72, -float(_info.get("length", 4.55)) * 0.5)
+	_headlights = beam
 	_car.add_child(_light_pool(Vector2(4.6, 9.0), Vector3(0.0, 0.05, -float(_info.get("length", 4.55)) * 0.5 - 4.6),
 			Color(HEAD_LIGHT.r, HEAD_LIGHT.g, HEAD_LIGHT.b, 0.30), false))
 	_pool = _light_pool(Vector2(15.0, 15.0), Vector3(0.0, 0.06, 0.0), Color(BEACON_LIGHT.r, BEACON_LIGHT.g, BEACON_LIGHT.b, 0.0), true)
@@ -476,6 +725,14 @@ func _light_pool(size: Vector2, at: Vector3, color: Color, round_pool: bool) -> 
 	pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pool.position = at
 	return pool
+
+
+## The car far down the lane before the close drive-in (`share` 0 = far away, 1 = CAR_FROM).
+func _place_car_approach(share: float) -> void:
+	var at: Vector3 = _ground(CAR_FAR.lerp(CAR_FROM, share))
+	var way: Vector3 = CAR_STOP - CAR_FAR
+	var yaw: float = atan2(-way.x, -way.z)
+	_car.global_transform = Transform3D(Basis(Vector3.UP, yaw), at)
 
 
 ## The car on its way: `share` 0 far up the lane, 1 stopped.
@@ -601,7 +858,8 @@ func _add_lettering() -> void:
 func _step_out() -> void:
 	policeman.process_mode = Node.PROCESS_MODE_INHERIT
 	policeman.visible = true
-	var out: Vector3 = _car.global_transform * ClubhouseRoom._vec(_info.get("driver_out", [-1.45, 0.0, -0.475]))
+	# Step out cleanly behind the open driver door blade so the policeman never clips through the door leaf.
+	var out: Vector3 = _car.global_transform * DRIVER_STAND_LOCAL
 	var gate: Vector3 = _arena_ref().point("gate_middle")
 	policeman.place_at(_ground(out), Vector3(gate.x - out.x, 0.0, gate.z - out.z))
 	_voice.global_position = policeman.global_position + Vector3.UP * 1.5
@@ -792,7 +1050,17 @@ func _say_sound(sound: String, volume_db: float, at: Vector3 = Vector3.INF) -> v
 
 func _ground(p: Vector3) -> Vector3:
 	var a: FinaleArena = _arena_ref()
-	return Vector3(p.x, a.ground_height(p.x, p.z, p.y) + 0.02, p.z) if a != null else p
+	if a == null:
+		return p
+	if _car_body != null and _car_body.is_inside_tree():
+		var space: PhysicsDirectSpaceState3D = a.get_world_3d().direct_space_state
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(Vector3(p.x, 30.0, p.z), Vector3(p.x, -10.0, p.z))
+		query.collision_mask = ClubhouseRoom.PHYSICS_WORLD
+		query.exclude = [_car_body.get_rid()]
+		var hit: Dictionary = space.intersect_ray(query)
+		if not hit.is_empty():
+			return Vector3(p.x, (hit["position"] as Vector3).y + 0.02, p.z)
+	return Vector3(p.x, a.ground_height(p.x, p.z, p.y) + 0.02, p.z)
 
 
 static func _flat_distance(a: Vector3, b: Vector3) -> float:
