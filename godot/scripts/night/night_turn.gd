@@ -19,6 +19,9 @@ extends RefCounted
 ##        -> CALL    ("Pomozte mi…"; "Odemkni a jdi ven")
 ##        -> OPEN    (the door is unlocked)
 ## A player who never looks out is nudged by a friend, then the figures come anyway and DARK goes straight to BANGING.
+##
+## In a network game the host's turn runs and the others' are mirrors: they get the stage and the hints from it, and
+## what their players do (read, look out, lock, unlock, take the pistol) goes to it as wishes.
 
 enum Stage { IDLE, MESSAGE, DARK, SEEN, BANGING, BOARD_FRONT, BREAK, BOARD_EAST, SEALED, CRATE, GUNS, ARMED, POLICE, CALL, OPEN }
 
@@ -33,6 +36,10 @@ signal figures_sent
 signal window_broke
 ## Something hits the east window's glass from outside before it breaks (`count`: 1, 2).
 signal window_blow(count: int)
+## Something the other computers must know; on a mirror: a wish for the host (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
+## Somebody on another computer turned the key in the front door (`locked`) or opened it: the lock is heard.
+signal door_turned(locked: bool)
 
 const MESSAGE_TEXT: String = "Jste v pořádku? Nejezděte domů. Lidi venku se napadají. Zamkněte se."
 ## The light dies this long after the message is read, or this long after it came when nobody reads it.
@@ -75,12 +82,25 @@ const LINE_GUNS: String = "Děda měl pistole?!"
 const LINE_SIREN: String = "Slyšíte? Policajti!"
 const LINE_SIREN_FAR: String = "Počkat… slyšíte z dálky sirénu?"
 const HINT_GUN: String = "[LTM] Střílet   [PTM] Mířit   [R] Nabít   [F/Q] Odstrčit"
+## With nobody to say it: where the crate's key is, told when the crate's turn comes and again when it stays hidden.
+const HINT_KEY_HIDDEN: String = "Klíč od bedny bývá ve staré váze"
+const HINT_KEY_LIES: String = "Klíč od bedny leží ve střepech z vázy"
+const KEY_AGAIN_SEC: float = 40.0
+enum Key { HIDDEN, LIES, TAKEN }
 
 var stage: Stage = Stage.IDLE
 ## Seconds in the current stage.
 var time: float = 0.0
 ## The figures are on their way (or there).
 var figures_out: bool = false
+## True on a joined player's computer: the stages come from the host.
+var mirror: bool = false
+## Real players only: nobody speaks the friends' lines, what is needed comes as a `hint`.
+var no_friends: bool = false
+## How many players there are besides the host's own (the light dies soon after everybody has read their message).
+var others: int = 0
+## Where the crate's key is now: a function that gives a `Key`. Without one it counts as hidden.
+var key_state: Callable = Callable()
 var _blows: int = 0                  # blows on the east window's glass in the BREAK stage
 
 var _read_for: float = -1.0          # seconds since the message was read (-1 = not yet)
@@ -88,11 +108,18 @@ var _said: Dictionary[String, bool] = {}
 var _walk_time: float = 0.0
 var _police_finished: bool = false
 var _siren_said: bool = false
+var _readers: Dictionary[int, bool] = {}          # host: who of the others has read their message
+var _lookers: Dictionary[int, bool] = {}          # host: who of the others looks out of the front window
+var _told_read: bool = false                      # mirror: what the host already knows
+var _told_look: bool = false
+var _asked: bool = false
+var _gun_elsewhere: bool = false
+var _key_left: float = 0.0
 
 
 ## Starts the turn (Mum's message goes out). False when it already runs.
 func start() -> bool:
-	if stage != Stage.IDLE:
+	if mirror or stage != Stage.IDLE:
 		return false
 	_police_finished = false
 	_siren_said = false
@@ -133,7 +160,10 @@ func objective() -> String:
 func lock_door() -> bool:
 	if stage != Stage.BANGING:
 		return false
+	if mirror:
+		return _ask(&"lock_door")
 	_set_stage(Stage.BOARD_FRONT)
+	net_out.emit(&"door", [true], 0)
 	return true
 
 
@@ -147,20 +177,29 @@ func notify_distant_siren() -> void:
 	if _siren_said:
 		return
 	_siren_said = true
-	line.emit(1, LINE_SIREN_FAR)
+	_say(1, LINE_SIREN_FAR)
 
 
 ## The crate's lid gave.
 func crate_opened() -> void:
-	if stage == Stage.CRATE:
+	if stage == Stage.CRATE and not mirror:
 		_set_stage(Stage.GUNS)
-		line.emit(2, LINE_GUNS)
+		_say(2, LINE_GUNS)
 
 
 ## The player took a pistol out of the crate.
 func gun_taken() -> void:
-	if stage == Stage.GUNS:
+	if mirror:
 		hint.emit(HINT_GUN)
+		net_out.emit(&"gun", [], 0)
+		return
+	if stage == Stage.GUNS or _gun_elsewhere:
+		hint.emit(HINT_GUN)
+	_first_gun()
+
+
+func _first_gun() -> void:
+	if stage == Stage.GUNS:
 		if _police_finished:
 			_set_stage(Stage.CALL)
 		else:
@@ -169,6 +208,8 @@ func gun_taken() -> void:
 
 ## It has gone quiet outside after the shooting.
 func police_done() -> void:
+	if mirror:
+		return
 	_police_finished = true
 	if stage == Stage.POLICE or stage == Stage.ARMED:
 		_set_stage(Stage.CALL)
@@ -178,12 +219,17 @@ func police_done() -> void:
 func unlock_door() -> bool:
 	if stage != Stage.CALL:
 		return false
+	if mirror:
+		return _ask(&"unlock_door")
 	_set_stage(Stage.OPEN)
+	net_out.emit(&"door", [false], 0)
 	return true
 
 
 ## Every board of a window holds: the front one (`front`) or the east one.
 func window_boarded(front: bool) -> void:
+	if mirror:
+		return
 	if front and stage == Stage.BOARD_FRONT:
 		_set_stage(Stage.BREAK)
 	elif not front and stage == Stage.BOARD_EAST:
@@ -196,6 +242,11 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 	if stage == Stage.IDLE:
 		return
 	time += delta
+	if mirror:
+		_tell_host(message_read, looking_out)
+		return
+	message_read = message_read and _readers.size() >= others
+	looking_out = looking_out or _lookers.values().has(true)
 	if figures_out:
 		_walk_time += delta
 	match stage:
@@ -209,7 +260,7 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 		Stage.DARK:
 			_say_once("shrug", SHRUG_AT, 0, LINE_SHRUG)
 			if _say_once("torch", TORCH_AT, 1, LINE_TORCH):
-				hint.emit(HINT_TORCH)
+				_hint_all(HINT_TORCH)
 			if looking_out and time > 0.4:
 				_send_figures()
 				_set_stage(Stage.SEEN)
@@ -231,22 +282,26 @@ func tick(delta: float, message_read: bool, looking_out: bool, at_door: bool) ->
 			if time >= BREAK_AFTER_SEC:
 				_set_stage(Stage.BOARD_EAST)
 				window_broke.emit()
-				line.emit(1, LINE_BOARD)
+				_say(1, LINE_BOARD)
 		Stage.SEALED:
 			if time >= SEALED_QUIET_SEC:
 				_set_stage(Stage.CRATE)
-				line.emit(0, LINE_CRATE)
+				_say(0, LINE_CRATE)
+				_key_left = 0.0
+		Stage.CRATE:
+			if no_friends:
+				_tell_about_key(delta)
 		Stage.GUNS:
 			if not _siren_said and time >= SIREN_HEARD_AT:
 				_siren_said = true
-				line.emit(1, LINE_SIREN)
+				_say(1, LINE_SIREN)
 		Stage.ARMED:
 			if time >= ARMED_QUIET_SEC:
 				_set_stage(Stage.POLICE)
 		Stage.POLICE:
 			if not _siren_said and time >= SIREN_HEARD_AT:
 				_siren_said = true
-				line.emit(1, LINE_SIREN)
+				_say(1, LINE_SIREN)
 
 
 func _send_figures() -> void:
@@ -261,8 +316,96 @@ func _say_once(key: String, at: float, friend: int, text: String) -> bool:
 	if time < at or _said.has(key):
 		return false
 	_said[key] = true
-	line.emit(friend, text)
+	_say(friend, text)
 	return true
+
+
+func _say(friend: int, text: String) -> void:
+	if not no_friends:
+		line.emit(friend, text)
+
+
+## A hint for every player.
+func _hint_all(text: String) -> void:
+	hint.emit(text)
+	net_out.emit(&"hint", [text], 0)
+
+
+## Where the key is, as the crate's turn comes; again after a while when nobody has found it.
+func _tell_about_key(delta: float) -> void:
+	_key_left -= delta
+	if _key_left > 0.0:
+		return
+	_key_left = KEY_AGAIN_SEC
+	var where: int = int(key_state.call()) if key_state.is_valid() else int(Key.HIDDEN)
+	if where == Key.HIDDEN:
+		_hint_all(HINT_KEY_HIDDEN)
+	elif where == Key.LIES:
+		_hint_all(HINT_KEY_LIES)
+
+
+# --------------------------------------------------------------------------------------------
+# The same turn on every computer
+# --------------------------------------------------------------------------------------------
+
+## What came from the other side (multiplayer contract).
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if mirror:
+		match what:
+			&"stage":
+				figures_out = bool(args[1])
+				_set_stage(int(args[0]) as Stage)
+			&"hint":
+				hint.emit(String(args[0]))
+			&"door":
+				door_turned.emit(bool(args[0]))
+		return
+	match what:
+		&"read":
+			_readers[from] = true
+		&"looking":
+			_lookers[from] = bool(args[0])
+		&"lock_door":
+			if stage == Stage.BANGING:
+				_set_stage(Stage.BOARD_FRONT)
+				_door_from(true, from)
+		&"unlock_door":
+			if stage == Stage.CALL:
+				_set_stage(Stage.OPEN)
+				_door_from(false, from)
+		&"gun":
+			_gun_elsewhere = true
+			_first_gun()
+
+
+## A player is gone from the game: nobody waits for them.
+func forget_player(participant: int) -> void:
+	_readers.erase(participant)
+	_lookers.erase(participant)
+	others = maxi(others - 1, 0)
+
+
+func _door_from(locked: bool, from: int) -> void:
+	net_out.emit(&"door", [locked], from)
+	door_turned.emit(locked)
+
+
+## A mirror's wish, once until the stage moves on.
+func _ask(what: StringName) -> bool:
+	if _asked:
+		return false
+	_asked = true
+	net_out.emit(what, [], 0)
+	return true
+
+
+func _tell_host(message_read: bool, looking_out: bool) -> void:
+	if message_read and not _told_read and stage >= Stage.MESSAGE:
+		_told_read = true
+		net_out.emit(&"read", [], 0)
+	if looking_out != _told_look and stage == Stage.DARK:
+		_told_look = looking_out
+		net_out.emit(&"looking", [looking_out], 0)
 
 
 func _set_stage(new_stage: Stage) -> void:
@@ -270,4 +413,7 @@ func _set_stage(new_stage: Stage) -> void:
 	time = 0.0
 	_blows = 0
 	_said.clear()
+	_asked = false
+	if not mirror:
+		net_out.emit(&"stage", [int(stage), figures_out], 0)
 	stage_changed.emit(stage)

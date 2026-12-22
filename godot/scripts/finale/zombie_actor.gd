@@ -4,6 +4,9 @@ extends CharacterBody3D
 ## a navigation agent and the moves of `CharacterAction`. It stands, shambles after the living, lunges, holds and bites,
 ## staggers when hit and falls dead. The rules (health, grabs, bites) are `FinaleState`'s; this is the body.
 ## `ZombieFinale` picks its target and tells it what the state decided.
+##
+## In a network game a joined player's computer has the same bodies as mirrors (`mirror`): the host packs what each one
+## does (`pack_into`), the mirror glides after it and plays the same moves (`show_packed`).
 
 signal fell(actor: ZombieActor)
 
@@ -54,6 +57,22 @@ const HIT_BOXES: Dictionary[String, Array] = {
 	"RightLowerLeg": [FinaleState.PART_LIMB, 0.07, 1.0, &"leg", -1.0],
 }
 
+## A body packed for the others (`pack_into`): bytes, the step of a place and of a reach (m), and from what height above
+## the feet the reach is counted.
+const PACKED_SIZE: int = 24
+const PLACE_STEP: float = 0.005
+const REACH_STEP: float = 0.02
+const REACH_FROM: float = 1.2
+const KINDS: Array[StringName] = [&"common", &"runner", &"tough"]
+## A mirror body takes this many packets' time to come to a new place, so the next packet finds it still on its way;
+## farther than `JUMP_DISTANCE` it is put there at once.
+const GLIDE_PACKETS: float = 1.6
+const JUMP_DISTANCE: float = 2.5
+## A body felled by this computer's own shot stands up again when the host still has it standing after this long.
+const DOUBT_SECONDS: float = 0.6
+## After a jump the body is not solid for a moment, so it cannot throw a player it lands on.
+const JUMP_SOFT_SECONDS: float = 0.3
+
 ## The id of this zombie in `FinaleState`.
 var zombie_id: int = 0
 var kind: StringName = &"common"
@@ -78,6 +97,16 @@ var lunges_broken: int = 0
 ## When false (e.g. gun-tuning no-grab mode), chases up to `stop_distance` without lunging.
 var allow_lunge: bool = true
 var stop_distance: float = 0.0
+## True on a joined player's computer: no way of its own, no target, no decision; it shows what the host packed.
+var mirror: bool = false:
+	set(value):
+		mirror = value
+		if value and _agent != null:
+			_make_mirror_body()
+## Which of the dead this body is by now (it is used again and again): `NightYard` counts it up.
+var life: int = 0
+## On a mirror: the health the host last told, less this computer's own hits since.
+var shown_health: int = 1
 
 static var _active_zombies: Array = []
 
@@ -112,10 +141,22 @@ var _sidestep_left: float = 0.0
 var _sidestep_dir: Vector3 = Vector3.ZERO
 var _crippled: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+# The mirror's part: where the body glides to and what it was last told.
+var _glide_to: Vector3 = Vector3.ZERO
+var _glide_yaw: float = 0.0
+var _glide_left: float = 0.0
+var _packet_gap: float = 0.05
+var _since_packet: float = 0.0
+var _reach_to: Vector3 = Vector3.ZERO
+var _shown_speed: float = 0.0
+var _doubt_left: float = 0.0
+var _flinch_left: float = 0.0
+var _soft_left: float = 0.0
+var _fall_blend: float = 0.0
 
 
 func _enter_tree() -> void:
-	if is_active() and not _active_zombies.has(self):
+	if not mirror and is_active() and not _active_zombies.has(self):
 		_active_zombies.append(self)
 
 
@@ -171,6 +212,8 @@ func _ready() -> void:
 	_agent.velocity_computed.connect(_on_velocity_computed)
 	add_child(_agent)
 	_groan_left = _rng.randf_range(1.0, 6.0)
+	if mirror:
+		_make_mirror_body()
 
 
 ## Puts the zombie on a floor point, looking along `facing`.
@@ -221,7 +264,7 @@ func is_holding() -> bool:
 
 ## Goes after a survivor (a `PlayerController`). Records the target even while rising so it chases as soon as it stands.
 func hunt(target_node: Node3D, survivor_id: int) -> void:
-	if mode == Mode.DOWN or mode == Mode.HOLD or mode == Mode.FEED:
+	if mirror or mode == Mode.DOWN or mode == Mode.HOLD or mode == Mode.FEED:
 		return
 	target = target_node
 	target_id = survivor_id
@@ -231,7 +274,7 @@ func hunt(target_node: Node3D, survivor_id: int) -> void:
 
 ## Goes where it heard something, when it has nobody.
 func hear(point: Vector3) -> void:
-	if is_active() and target == null:
+	if not mirror and is_active() and target == null:
 		lure = point
 		if mode == Mode.IDLE:
 			_set_mode(Mode.CHASE)
@@ -273,6 +316,9 @@ func stop_voice() -> void:
 ## A hit that `FinaleState` or `NightYard` has already counted: the body's answer. `direction` is the way the bullet travelled.
 func take_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool, bone_name: String = "", point_blank: bool = false) -> void:
 	if not is_active():
+		return
+	if mirror:
+		_mirror_hit(part, point, normal, direction, killed, bone_name, point_blank)
 		return
 	var cfg: FinaleConfig = config if config != null else FinaleConfig.new()
 	var head: bool = part == FinaleState.PART_HEAD
@@ -344,6 +390,8 @@ func _resolve_zone(part: StringName, bone_name: String, world_point: Vector3) ->
 
 ## Takes hold of `victim` (the state said yes): stands in front of them, `distance` away, and bites.
 func hold(victim: Node3D, distance: float = HOLD_DISTANCE) -> void:
+	if mirror:
+		return
 	_victim = victim
 	var away: Vector3 = global_position - victim.global_position
 	away.y = 0.0
@@ -354,7 +402,7 @@ func hold(victim: Node3D, distance: float = HOLD_DISTANCE) -> void:
 ## The one it held is free (shoved off, or the zombie was hit): it stumbles back.
 func let_go(shoved: bool) -> void:
 	_victim = null
-	if mode != Mode.HOLD and mode != Mode.FEED:
+	if mirror or (mode != Mode.HOLD and mode != Mode.FEED):
 		return
 	if shoved:
 		_push = _hold_offset.normalized() * 2.2
@@ -366,6 +414,10 @@ func let_go(shoved: bool) -> void:
 
 ## Brief physical jolt back while holding a struggling victim so every mash feels tactile.
 func shove_jolt() -> void:
+	if mirror:
+		if mode == Mode.HOLD and action != null:
+			action.impulse(-global_basis.z, 0.85, false)
+		return
 	if mode != Mode.HOLD or _victim == null or not is_instance_valid(_victim):
 		return
 	var away: Vector3 = _hold_offset.normalized() if _hold_offset.length() > 0.05 else -global_basis.z
@@ -382,6 +434,12 @@ func knockback_shove(from_pos: Vector3, push_distance: float = 1.55, stagger_sec
 	if not is_active():
 		return false
 	var broke_lunge: bool = mode == Mode.WARN or mode == Mode.LUNGE
+	if mirror:
+		# The look of it at once; how far it flies is the host's to say.
+		var from_me: Vector3 = Vector3(global_position.x - from_pos.x, 0.0, global_position.z - from_pos.z)
+		_flinch(&"chest", from_me.normalized() if from_me.length() > 0.01 else -global_basis.z, 0.0, 1.35)
+		_voice(VOICE_HIT, 0.5)
+		return broke_lunge
 	if broke_lunge:
 		lunges_broken += 1
 	_victim = null
@@ -399,7 +457,7 @@ func knockback_shove(from_pos: Vector3, push_distance: float = 1.55, stagger_sec
 
 ## The one it held died: it stays over them a while, then goes for someone else.
 func feed() -> void:
-	if mode == Mode.HOLD:
+	if not mirror and mode == Mode.HOLD:
 		_set_mode(Mode.FEED, _rng.randf_range(3.0, 6.0))
 
 
@@ -437,6 +495,7 @@ func die(direction: Vector3, head_kill: bool = false, spawn_stain: bool = true) 
 	_push = flat_dir * (2.0 * throw_m / _fall_duration)
 	_push_decel = 2.0 * throw_m / (_fall_duration * _fall_duration)
 	_set_mode(Mode.DOWN)
+	_doubt_left = DOUBT_SECONDS
 	_active_zombies.erase(self)
 	collision_layer = 0
 	collision_mask = ClubhouseRoom.PHYSICS_WORLD
@@ -460,7 +519,7 @@ func die(direction: Vector3, head_kill: bool = false, spawn_stain: bool = true) 
 
 ## Sends a zombie flying off the bumper of a speeding car (used in the escape cutscene).
 func launch_by_car(direction: Vector3, launch_speed: float = 13.5) -> void:
-	if mode == Mode.DOWN:
+	if mirror or mode == Mode.DOWN:
 		return
 	var flat_dir: Vector3 = Vector3(direction.x, 0.0, direction.z)
 	flat_dir = flat_dir.normalized() if flat_dir.length() > 0.01 else Vector3.RIGHT
@@ -516,7 +575,7 @@ func recycle() -> void:
 	_sidestep_left = 0.0
 	_crippled = false
 	_has_safe = false
-	if is_inside_tree() and not _active_zombies.has(self):
+	if not mirror and is_inside_tree() and not _active_zombies.has(self):
 		_active_zombies.append(self)
 	kind = &"common"
 	runner = false
@@ -542,6 +601,8 @@ func recycle() -> void:
 		action.bite = 0.0
 		action.shamble = 0.65
 		action.snap()
+	if mirror:
+		_make_mirror_body()
 
 
 func _set_mode(new_mode: Mode, seconds: float = 0.0) -> void:
@@ -557,6 +618,9 @@ func _set_mode(new_mode: Mode, seconds: float = 0.0) -> void:
 
 func _physics_process(delta: float) -> void:
 	_mode_left -= delta
+	if mirror:
+		_mirror_step(delta)
+		return
 	var wish: Vector3 = Vector3.ZERO
 	if _yaw_kick_left > 0.0:
 		var step: float = minf(delta, _yaw_kick_left)
@@ -606,13 +670,7 @@ func _physics_process(delta: float) -> void:
 					set_physics_process(false)
 					return
 		Mode.RISE:
-			var progress: float = clampf(1.0 - _mode_left / RISE_SECONDS, 0.0, 1.0)
-			_fall = 1.0 - smoothstep(0.35, 1.0, progress)
-			_apply_fall()
-			CharacterZombie.apply(rig, smoothstep(0.0, 0.7, progress), look_seed)
-			if action != null:
-				action.slack = 1.0 - smoothstep(0.3, 0.8, progress)
-				action.shamble = smoothstep(0.6, 1.0, progress) * 0.85
+			_rise_look()
 			if _mode_left <= 0.0:
 				var saved_target: Node3D = target
 				var saved_target_id: int = target_id
@@ -632,6 +690,17 @@ func _physics_process(delta: float) -> void:
 				_set_mode(Mode.CHASE)
 	_move(wish, delta)
 	_groan(delta)
+
+
+## How far the body has risen and turned by now.
+func _rise_look() -> void:
+	var progress: float = clampf(1.0 - _mode_left / RISE_SECONDS, 0.0, 1.0)
+	_fall = 1.0 - smoothstep(0.35, 1.0, progress)
+	_apply_fall()
+	CharacterZombie.apply(rig, smoothstep(0.0, 0.7, progress), look_seed)
+	if action != null:
+		action.slack = 1.0 - smoothstep(0.3, 0.8, progress)
+		action.shamble = smoothstep(0.6, 1.0, progress) * 0.85
 
 
 func _chase(delta: float) -> Vector3:
@@ -811,6 +880,11 @@ func _move(wish: Vector3, delta: float) -> void:
 	if facing.length() > 0.05:
 		_yaw = lerp_angle(_yaw, atan2(facing.x, facing.z), 1.0 - exp(-TURN_RATE * delta))
 		rotation = Vector3(0.0, _yaw, 0.0)
+	_walk_look(flat_speed)
+
+
+## The walk or the standing clip for the speed over the ground.
+func _walk_look(flat_speed: float) -> void:
 	if flat_speed > 0.2:
 		if rig.get_current_anim() != CharacterRig.ANIM_WALK_LOOP:
 			rig.play_anim(CharacterRig.ANIM_WALK_LOOP, 0.25)
@@ -884,7 +958,277 @@ func _apply_fall() -> void:
 	if rig == null:
 		return
 	var local_direction: Vector3 = global_basis.inverse() * _fall_direction
-	rig.transform = CharacterAction.fall_transform(Transform3D.IDENTITY, local_direction, _fall, _fall_style)
+	var lying: Transform3D = CharacterAction.fall_transform(Transform3D.IDENTITY, local_direction, _fall, _fall_style)
+	rig.transform = lying if _fall_blend <= 0.0 else rig.transform.interpolate_with(lying, 1.0 - _fall_blend)
+
+
+# --------------------------------------------------------------------------------------------
+# The same body on another player's computer
+# --------------------------------------------------------------------------------------------
+
+## The body as `PACKED_SIZE` bytes at `at`. `code` names it (`NightYard`), `health` is what the state gives it.
+func pack_into(data: PackedByteArray, at: int, code: int, health: int) -> void:
+	var fall_angle: float = atan2(_fall_direction.x, _fall_direction.z)
+	var progress: float = clampf(1.0 - _mode_left / RISE_SECONDS, 0.0, 1.0) if mode == Mode.RISE else _fall
+	data.encode_u16(at, code)
+	data.encode_u16(at + 2, zombie_id & 0xffff)
+	data.encode_u8(at + 4, life & 0xff)
+	data.encode_u8(at + 5, int(mode) | (maxi(KINDS.find(kind), 0) << 4) | (0x40 if rig != null and rig.is_head_gone() else 0))
+	data.encode_s16(at + 6, _packed(global_position.x / PLACE_STEP, 32767))
+	data.encode_s16(at + 8, _packed(global_position.y / PLACE_STEP, 32767))
+	data.encode_s16(at + 10, _packed(global_position.z / PLACE_STEP, 32767))
+	data.encode_u16(at + 12, roundi(fposmod(_yaw, TAU) / TAU * 65536.0) & 0xffff)
+	data.encode_u8(at + 14, roundi(fposmod(fall_angle, TAU) / TAU * 256.0) & 0xff)
+	data.encode_u8(at + 15, roundi(progress * 255.0))
+	data.encode_u8(at + 16, _fall_style)
+	data.encode_u8(at + 22, clampi(health, 0, 255))
+	if action == null:
+		return
+	data.encode_u8(at + 17, roundi(clampf(action.reach, 0.0, 1.0) * 255.0))
+	data.encode_u8(at + 18, roundi(clampf(action.warn, 0.0, 1.0) * 15.0) | (roundi(clampf(action.bite, 0.0, 1.0) * 15.0) << 4))
+	data.encode_u8(at + 23, roundi(clampf(action.shamble, 0.0, 1.0) * 255.0))
+	var reached: Vector3 = (action.reach_point - global_position - Vector3.UP * REACH_FROM) / REACH_STEP
+	var longest: float = maxf(absf(reached.x), maxf(absf(reached.y), absf(reached.z)))
+	if longest > 127.0:
+		reached *= 127.0 / longest          # out of an arm's reach anyway: the way to it is what counts
+	data.encode_s8(at + 19, _packed(reached.x, 127))
+	data.encode_s8(at + 20, _packed(reached.y, 127))
+	data.encode_s8(at + 21, _packed(reached.z, 127))
+
+
+static func _packed(value: float, limit: int) -> int:
+	return clampi(roundi(value), -limit, limit)
+
+
+## On a mirror: what the host packed at `at`. `fresh`: the body was not in sight until now.
+func show_packed(data: PackedByteArray, at: int, fresh: bool) -> void:
+	var bits: int = data.decode_u8(at + 5)
+	var told: Mode = (bits & 0x0f) as Mode
+	var told_kind: StringName = KINDS[mini((bits >> 4) & 3, KINDS.size() - 1)]
+	var headless: bool = (bits & 0x40) != 0
+	var told_life: int = data.decode_u8(at + 4)
+	var place_at: Vector3 = Vector3(float(data.decode_s16(at + 6)), float(data.decode_s16(at + 8)), float(data.decode_s16(at + 10))) * PLACE_STEP
+	var facing: float = float(data.decode_u16(at + 12)) / 65536.0 * TAU
+	var fall_angle: float = float(data.decode_u8(at + 14)) / 256.0 * TAU
+	var falls_to: Vector3 = Vector3(sin(fall_angle), 0.0, cos(fall_angle))
+	var progress: float = float(data.decode_u8(at + 15)) / 255.0
+	zombie_id = data.decode_u16(at + 2)
+	_packet_gap = lerpf(_packet_gap, clampf(_since_packet, 0.02, 0.25), 0.2)
+	_since_packet = 0.0
+	var as_new: bool = fresh or told_life != (life & 0xff)
+	if as_new:
+		if told_life != (life & 0xff):
+			CharacterWounds.clear(rig)          # it comes again as somebody new
+		life = told_life
+		recycle()
+		apply_kind(told_kind)
+		_jump(place_at, facing)
+	elif mode == Mode.DOWN and told != Mode.DOWN:
+		if _doubt_left > 0.0:
+			return          # felled by a shot of this computer the host has not heard of yet
+		recycle()
+		apply_kind(told_kind)
+	elif told_kind != kind:
+		apply_kind(told_kind)
+	shown_health = data.decode_u8(at + 22)
+	if told == Mode.DOWN:
+		_show_down(falls_to, data.decode_u8(at + 16), progress, headless, as_new)
+	else:
+		_show_standing(told, falls_to, progress)
+		_show_weights(data, at, place_at)
+	if as_new:
+		return
+	var gap: float = global_position.distance_to(place_at)
+	if gap > JUMP_DISTANCE:
+		_jump(place_at, facing)
+	elif is_physics_processing() or gap > 0.02:
+		set_physics_process(true)
+		_glide_to = place_at
+		_glide_yaw = facing
+		_glide_left = _packet_gap * GLIDE_PACKETS
+
+
+## A world point and direction given on a bone, so they fit this body wherever another computer has it.
+func to_bone(part: StringName, bone_name: String, point: Vector3, normal: Vector3) -> Array[Vector3]:
+	var back: Transform3D = _bone_transform(part, bone_name).affine_inverse()
+	return [back * point, back.basis * normal]
+
+
+func from_bone(part: StringName, bone_name: String, point: Vector3, normal: Vector3) -> Array[Vector3]:
+	var bone: Transform3D = _bone_transform(part, bone_name)
+	return [bone * point, (bone.basis * normal).normalized()]
+
+
+func _bone_transform(part: StringName, bone_name: String) -> Transform3D:
+	var skel: Skeleton3D = rig.get_skeleton() if rig != null else null
+	var wanted: String = bone_name if not bone_name.is_empty() else ("Head" if part == FinaleState.PART_HEAD else "Chest")
+	var bone: int = skel.find_bone(wanted) if skel != null else -1
+	return (skel.global_transform * skel.get_bone_global_pose(bone)).orthonormalized() if bone >= 0 else global_transform
+
+
+## What a mirror's body lacks: a way of its own and anything to bump into but a player.
+func _make_mirror_body() -> void:
+	_active_zombies.erase(self)
+	_agent.avoidance_enabled = false
+	collision_mask = ClubhouseRoom.PHYSICS_PLAYER
+	_doubt_left = 0.0
+	_fall_blend = 0.0
+
+
+func _jump(point: Vector3, facing: float) -> void:
+	place(point, Vector3(sin(facing), 0.0, cos(facing)))
+	_glide_to = point
+	_glide_yaw = facing
+	_glide_left = 0.0
+	_shown_speed = 0.0
+	if mode != Mode.DOWN:
+		_soft_left = JUMP_SOFT_SECONDS
+		collision_layer = 0
+
+
+func _show_down(direction: Vector3, style: int, progress: float, headless: bool, as_new: bool) -> void:
+	if mode != Mode.DOWN:
+		if headless:
+			stop_voice()
+		elif not as_new and _rng.randf() < DEATH_CRY_CHANCE:
+			_voice(VOICE_DEATH, -2.0)
+		var sound: FinaleAudio = audio
+		if as_new:
+			audio = null          # it fell long ago: no thud, no new stain
+		die(direction, style == CharacterAction.FallStyle.DROP, not as_new)
+		audio = sound
+	elif style != _fall_style and _fall > 0.02:
+		_fall_blend = 1.0          # it fell another way than this computer thought: turn over to it
+	if headless and rig != null:
+		rig.set_head_gone(true)
+	_doubt_left = 0.0
+	_fall_style = style
+	_fall_direction = direction
+	_fall = maxf(_fall, progress)
+	_apply_fall()
+
+
+func _show_standing(told: Mode, falls_to: Vector3, progress: float) -> void:
+	if told == Mode.RISE:
+		if mode != Mode.RISE:
+			rise(falls_to)
+		var left: float = RISE_SECONDS * (1.0 - progress)
+		if absf(left - _mode_left) > 0.2:
+			_mode_left = left
+		return
+	if mode == Mode.RISE:
+		var was: StringName = kind
+		decay = 1.0
+		CharacterZombie.apply(rig, 1.0, look_seed)
+		recycle()
+		apply_kind(was)
+	if told == mode:
+		return
+	if told == Mode.WARN:
+		_voice(VOICE_SNARL, 1.0)
+		_groan_left = maxf(_groan_left, 1.6)
+	elif told == Mode.LUNGE:
+		_voice(VOICE_ATTACK, 0.5)
+		_groan_left = maxf(_groan_left, 1.5)
+	elif told == Mode.STAGGER and _flinch_left <= 0.0:
+		_flinch(&"chest", -global_basis.z, 0.0, 1.2)          # shoved by somebody else
+	_set_mode(told)
+
+
+func _show_weights(data: PackedByteArray, at: int, place_at: Vector3) -> void:
+	if action == null or mode == Mode.RISE:
+		return
+	var reached: Vector3 = Vector3(float(data.decode_s8(at + 19)), float(data.decode_s8(at + 20)), float(data.decode_s8(at + 21))) * REACH_STEP
+	_reach_to = place_at + Vector3.UP * REACH_FROM + reached
+	if action.reach <= 0.01 and action.warn <= 0.01:
+		action.reach_point = _reach_to
+	action.reach = float(data.decode_u8(at + 17)) / 255.0
+	action.warn = float(data.decode_u8(at + 18) & 0x0f) / 15.0
+	action.bite = float(data.decode_u8(at + 18) >> 4) / 15.0
+	action.shamble = float(data.decode_u8(at + 23)) / 255.0
+
+
+## A hit on a mirror, this computer's own or one the host passed on: everything one sees of it but the way it goes.
+func _mirror_hit(part: StringName, point: Vector3, normal: Vector3, direction: Vector3, killed: bool, bone_name: String, point_blank: bool) -> void:
+	var head: bool = part == FinaleState.PART_HEAD
+	var resolved: Dictionary = _resolve_zone(part, bone_name, point)
+	if rig != null and not (killed and head):
+		CharacterWounds.add(rig, point, normal, CharacterWounds.Kind.CUT if part == FinaleState.PART_HATCHET else CharacterWounds.Kind.BULLET)
+	_flinch(resolved["zone"], direction, float(resolved["side"]), 1.25 if point_blank else 1.0)
+	if killed:
+		stop_voice()
+		if head and rig != null:
+			rig.set_head_gone(true)
+		elif _rng.randf() < DEATH_CRY_CHANCE:
+			_voice(VOICE_DEATH, -2.0)
+		die(direction, head)
+	elif _rng.randf() < HIT_CRY_CHANCE:
+		_voice(VOICE_HIT, -1.0)
+		_groan_left = maxf(_groan_left, 1.5)
+
+
+func _flinch(zone: StringName, direction: Vector3, side: float, strength: float) -> void:
+	_flinch_left = 0.35
+	if action != null:
+		action.react_part(zone, direction, side, strength)
+
+
+## A mirror's own step: on towards the last shown place, and the moves that go with it.
+func _mirror_step(delta: float) -> void:
+	_since_packet += delta
+	_doubt_left = maxf(_doubt_left - delta, 0.0)
+	_flinch_left = maxf(_flinch_left - delta, 0.0)
+	if _soft_left > 0.0:
+		_soft_left -= delta
+		if _soft_left <= 0.0 and mode != Mode.DOWN:
+			collision_layer = FinaleArena.PHYSICS_ZOMBIE
+	var before: Vector3 = global_position
+	if _glide_left > 0.0:
+		var share: float = minf(delta / _glide_left, 1.0)
+		_glide_left -= delta
+		_yaw = lerp_angle(_yaw, _glide_yaw, share)
+		rotation = Vector3(0.0, _yaw, 0.0)
+		_glide((_glide_to - global_position) * share)
+	match mode:
+		Mode.DOWN:
+			_fall = minf(_fall + delta / maxf(_fall_duration, 0.08), 1.0)
+			_fall_blend = maxf(_fall_blend - delta * 5.0, 0.0)
+			_apply_fall()
+			if _fall >= 1.0 and _fall_blend <= 0.0 and global_position.distance_to(_glide_to) < 0.02:
+				_settle_left -= delta
+				if _settle_left <= 0.0:
+					rig.set_animation_speed(0.0)
+					if action != null:
+						action.active = false
+					set_physics_process(false)
+			return
+		Mode.RISE:
+			_rise_look()
+			return
+		Mode.FEED:
+			if action != null:
+				action.bite_point = global_position + global_basis.z * 0.6 + Vector3.UP * 0.4
+	var way: Vector3 = global_position - before
+	_shown_speed = lerpf(_shown_speed, Vector2(way.x, way.z).length() / maxf(delta, 0.001), 1.0 - exp(-14.0 * delta))
+	if mode != Mode.HOLD:
+		_walk_look(_shown_speed)
+	if action != null:
+		action.reach_point = action.reach_point.lerp(_reach_to, 1.0 - exp(-22.0 * delta))
+		if mode == Mode.HOLD:
+			action.bite_point = action.reach_point + Vector3.UP * 0.14
+	_groan(delta)
+
+
+## One step of the glide. A standing body stops at a player and slides round them, so it never throws them about.
+func _glide(step: Vector3) -> void:
+	if mode == Mode.HOLD or mode == Mode.DOWN or mode == Mode.RISE:
+		global_position += step
+		return
+	var hit: KinematicCollision3D = move_and_collide(step)
+	if hit != null:
+		var wall: Vector3 = Vector3(hit.get_normal().x, 0.0, hit.get_normal().z)
+		if wall.length() > 0.01:
+			move_and_collide(hit.get_remainder().slide(wall.normalized()))
 
 
 func _bone_world(bone_name: String, fallback: Vector3) -> Vector3:

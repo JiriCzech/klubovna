@@ -11,6 +11,8 @@ const FIGHT_DIR: String = "res://assets/sounds/fight/"
 var config: FinaleConfig = null
 ## Skips playing audio streams in headless runs so dummy audio does not hold OGG playbacks across quit().
 var headless_silent: bool = DisplayServer.get_name() == "headless"
+## A network game: no hit-stop, it would slow the host's world for everybody.
+var networked: bool = false
 ## Current trauma (0..1), decays on real time even while `Engine.time_scale` is 0.
 var trauma: float = 0.0
 ## Counts of fired tiers (for tests).
@@ -166,7 +168,7 @@ func fire(tier: Tier, point: Vector3 = Vector3.ZERO, normal: Vector3 = Vector3.U
 				CharacterWounds.head_burst(target_world, point, direction)
 				CharacterWounds.stain(target_world, point + flat_dir * 0.45, 0.95, config.max_blood_stains)
 				CharacterWounds.stain(target_world, point + flat_dir * 1.10, 0.62, config.max_blood_stains)
-			var app_node: Node = get_tree().root.get_node_or_null("App") if is_inside_tree() else null
+			var app_node: Node = get_tree().root.get_node_or_null("App") if is_inside_tree() and not networked else null
 			if app_node != null and app_node.has_method("hit_stop"):
 				app_node.call("hit_stop", config.hit_stop_head_seconds, config.hit_stop_time_scale)
 

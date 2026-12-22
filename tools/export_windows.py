@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_stamp
+
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "godot"
 DEFAULT_GODOT = ROOT.parent.parent / "Godot" / "Godot_v4.7.2-stable_win64_console.exe"
@@ -94,12 +96,14 @@ def main() -> int:
     if exe.exists():
         exe.unlink()
 
+    print("build", build_stamp.write(PROJECT))
     imported = run(args.godot, "--import")
     if imported.returncode != 0:
         print(imported.stdout[-2000:], imported.stderr[-2000:])
         print("EXPORT_FAIL import")
         return 1
     exported = run(args.godot, "--export-release", PRESET_NAME, str(exe))
+    build_stamp.remove(PROJECT)
     log = exported.stdout + exported.stderr
     (out_dir / "export.log").write_text(log, encoding="utf-8")
     problems = [line for line in log.splitlines() if "ERROR" in line or "WARNING" in line]

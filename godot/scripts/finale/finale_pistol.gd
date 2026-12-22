@@ -52,6 +52,7 @@ var _roll_pos: float = 0.0
 var _roll_vel: float = 0.0
 var _casings: Array = []
 var _slide_tween: Tween = null
+var _reload_tween: Tween = null
 var _eject: Vector3 = Vector3(0.016, 0.06, -0.03)
 var _slide_travel: float = 0.028
 var _mag_drop: float = 0.12
@@ -187,6 +188,7 @@ func click() -> void:
 func reload(seconds: float) -> void:
 	var out_time: float = seconds * 0.3
 	var tween: Tween = create_tween()
+	_reload_tween = tween
 	tween.tween_callback(func() -> void: _play(&"clip_out"))
 	tween.tween_property(_mag, "position", Vector3(0.0, -_mag_drop * 3.0, 0.02), out_time).set_ease(Tween.EASE_IN)
 	tween.tween_callback(func() -> void: _mag.visible = false)
@@ -201,6 +203,16 @@ func reload(seconds: float) -> void:
 		tween.tween_callback(func() -> void: _play(&"slide_release"))
 		tween.tween_property(_slide, "position:z", 0.0, 0.06)
 	tween.tween_callback(func() -> void: locked_back = false)
+
+
+## The reload is broken off: the magazine sits in the gun again, the slide stays as it was.
+func cancel_reload() -> void:
+	if _reload_tween != null and _reload_tween.is_valid():
+		_reload_tween.kill()
+	_reload_tween = null
+	_mag.visible = true
+	_mag.position = Vector3.ZERO
+	_slide.position.z = _slide_travel if locked_back else 0.0
 
 
 func _play(sound: StringName) -> void:

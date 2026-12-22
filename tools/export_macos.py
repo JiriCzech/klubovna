@@ -18,6 +18,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import build_stamp
+
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "godot"
 MIRROR = ROOT / "build" / "macos_project"
@@ -126,6 +128,7 @@ def main() -> int:
         return 1
     preset = PRESET.format(name=PRESET_NAME, bundle=BUNDLE_ID, version=VERSION, reason=NETWORK_REASON)
     (MIRROR / "export_presets.cfg").write_text(preset, encoding="utf-8", newline="\n")
+    print("build", build_stamp.write(MIRROR))
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / ZIP_NAME

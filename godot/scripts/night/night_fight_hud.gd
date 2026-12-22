@@ -58,6 +58,13 @@ var _end_names: Label = null
 var _end_record: Label = null
 var _end_stats: Label = null
 var _end_restart: Button = null
+var _end_menu: Button = null
+var _spectate: Label = null
+## A network game: nobody can start it again for everybody, the end card leads only to the menu.
+var menu_only: bool = false
+## In a network game: who can start another round ("" = the local player can).
+var again_by: String = ""
+var networked: bool = false
 
 
 func _ready() -> void:
@@ -112,6 +119,16 @@ func _ready() -> void:
 	_callout.offset_top = 68.0
 	_callout.visible = false
 	add_child(_callout)
+
+	_spectate = _label(20, Color(0.86, 0.84, 0.80))
+	_spectate.name = "Spectate"
+	_spectate.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_spectate.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_spectate.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_spectate.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_spectate.offset_bottom = -48.0
+	_spectate.visible = false
+	add_child(_spectate)
 
 	_build_struggle_ui()
 	_build_repair_ui()
@@ -176,6 +193,13 @@ func set_active(active: bool) -> void:
 		set_wounds(0.0)
 		set_fear(0.0, 0.0)
 		set_fade(0.0)
+
+
+## Whose eyes a dead player watches through ("" = nobody's).
+func set_spectated(player_name: String) -> void:
+	if _spectate != null:
+		_spectate.text = "Díváš se očima: %s" % player_name
+		_spectate.visible = not player_name.is_empty()
 
 
 func set_evening_objective(text: String) -> void:
@@ -264,8 +288,9 @@ func is_struggle_shown() -> bool:
 	return _struggle_visible
 
 
-## Shows or updates the patrol-car hood engine jump-start progress bar (`progress`: 0..1).
-func set_hood_repair(active: bool, progress: float, working: bool = true) -> void:
+## Shows or updates the patrol-car hood engine jump-start progress bar (`progress`: 0..1). `mine`: this player does the
+## work, not another one.
+func set_hood_repair(active: bool, progress: float, working: bool = true, mine: bool = true) -> void:
 	_repair_visible = active
 	if _repair_box == null:
 		return
@@ -281,6 +306,8 @@ func set_hood_repair(active: bool, progress: float, working: bool = true) -> voi
 		_repair_title.text = ("Startuji motor… %d %%" % pct) if working else ("Kapota otevřená (%d %%)" % pct)
 	if _repair_hint != null:
 		_repair_hint.text = "Drž [E] — pozor na zombíky!" if working else "Drž [E] u kapoty pro nastartování"
+		if working and not mine:
+			_repair_hint.text = "Hlídej okolí!"
 
 
 func is_hood_repair_shown() -> bool:
@@ -454,12 +481,13 @@ func show_evening_end(stats: Dictionary, party_names: PackedStringArray) -> void
 	_end_names.visible = not party_names.is_empty()
 	_end_record.visible = false
 	_end_restart.text = "Znovu ven"
+	set_spectated("")
 	var secs: int = maxi(int(round(float(stats.get("time", 0.0)))), 0)
 	@warning_ignore("integer_division")
 	var mins: int = secs / 60
 	var rem_s: int = secs % 60
-	_end_stats.text = "Zabití: %d    Do hlavy: %d\nNejdelší série: ×%d    Čas: %d:%02d" % [
-		int(stats.get("kills", 0)),
+	_end_stats.text = "Zabití: %s    Do hlavy: %d\nNejdelší série: ×%d    Čas: %d:%02d" % [
+		_kills_text(stats),
 		int(stats.get("head_kills", 0)),
 		int(stats.get("best_streak", 0)),
 		mins, rem_s,
@@ -467,7 +495,7 @@ func show_evening_end(stats: Dictionary, party_names: PackedStringArray) -> void
 	_show_end_overlay(1.4)
 
 
-func show_evening_escape(stats: Dictionary, surviving_names: PackedStringArray) -> void:
+func show_evening_escape(stats: Dictionary, surviving_names: PackedStringArray, dead_names: PackedStringArray = PackedStringArray()) -> void:
 	if _end_overlay == null:
 		return
 	_stats_box.visible = false
@@ -477,15 +505,18 @@ func show_evening_escape(stats: Dictionary, surviving_names: PackedStringArray) 
 	_end_title.text = "Unikli jste!"
 	_end_title.add_theme_color_override("font_color", END_WIN_COLOR)
 	_end_names.text = ("Přežili: " + "  ·  ".join(surviving_names)) if not surviving_names.is_empty() else ""
+	if not dead_names.is_empty():
+		_end_names.text += "\nNepřežili: " + "  ·  ".join(dead_names)
 	_end_names.visible = not surviving_names.is_empty()
+	set_spectated("")
 	_end_record.visible = false
 	_end_restart.text = "Znovu ven"
 	var secs: int = maxi(int(round(float(stats.get("time", 0.0)))), 0)
 	@warning_ignore("integer_division")
 	var mins: int = secs / 60
 	var rem_s: int = secs % 60
-	_end_stats.text = "Zabití: %d    Do hlavy: %d\nNejdelší série: ×%d    Čas: %d:%02d" % [
-		int(stats.get("kills", 0)),
+	_end_stats.text = "Zabití: %s    Do hlavy: %d\nNejdelší série: ×%d    Čas: %d:%02d" % [
+		_kills_text(stats),
 		int(stats.get("head_kills", 0)),
 		int(stats.get("best_streak", 0)),
 		mins, rem_s,
@@ -493,11 +524,23 @@ func show_evening_escape(stats: Dictionary, surviving_names: PackedStringArray) 
 	_show_end_overlay(1.2)
 
 
+## The player's own count, in a network game with the whole party's behind it.
+func _kills_text(stats: Dictionary) -> String:
+	var own: int = int(stats.get("kills", 0))
+	return "%d (celkem %d)" % [own, int(stats["team_kills"])] if stats.has("team_kills") else str(own)
+
+
 func _show_end_overlay(fade_sec: float) -> void:
 	_end_overlay.visible = true
 	_end_overlay.modulate.a = 0.0
 	create_tween().tween_property(_end_overlay, "modulate:a", 1.0, fade_sec)
-	_end_restart.grab_focus.call_deferred()
+	_end_restart.visible = not menu_only or not again_by.is_empty()
+	_end_restart.disabled = menu_only
+	if not again_by.is_empty():
+		_end_restart.text = "Další kolo spustí %s" % again_by
+	elif networked:
+		_end_restart.text = "Znovu od setmění"
+	(_end_menu if menu_only else _end_restart).grab_focus.call_deferred()
 
 
 func hide_end_card() -> void:
@@ -511,6 +554,10 @@ func is_end_shown() -> bool:
 
 func end_title_text() -> String:
 	return _end_title.text if _end_title != null and is_end_shown() else ""
+
+
+func end_names_text() -> String:
+	return _end_names.text if _end_names != null and is_end_shown() else ""
 
 
 func main_text() -> String:
@@ -579,4 +626,5 @@ func _build_end_card() -> void:
 	_end_restart = UiKit.button("Hrát znovu", func() -> void: restart_requested.emit(), true)
 	_end_restart.custom_minimum_size.x = 320.0
 	column.add_child(_end_restart)
-	column.add_child(UiKit.button("Hlavní nabídka", func() -> void: menu_requested.emit()))
+	_end_menu = UiKit.button("Hlavní nabídka", func() -> void: menu_requested.emit())
+	column.add_child(_end_menu)

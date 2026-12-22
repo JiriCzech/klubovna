@@ -27,6 +27,9 @@ extends RefCounted
 
 signal happened(event: Dictionary)
 signal secret(seat: int, event: Dictionary)
+## An accepted request is done. Some of its changes come after its last event (the step after a
+## discarded power card, the phase after the score was written), so the state is complete only now.
+signal settled
 
 enum Phase {
 	BOXED,        ## all cards in one pile, not shuffled yet
@@ -121,6 +124,13 @@ func request(seat: int, command: Dictionary) -> bool:
 	last_error = ""
 	if seat < 0 or seat >= seat_count:
 		return _refuse("no such seat")
+	if not _carry_out(seat, command):
+		return false
+	settled.emit()
+	return true
+
+
+func _carry_out(seat: int, command: Dictionary) -> bool:
 	match String(command.get("cmd", "")):
 		"shuffle":
 			return _shuffle(seat)

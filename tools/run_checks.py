@@ -67,6 +67,9 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "fight_table": (170, ["--headless", "--script", "res://tests/fight_table_test.gd"]),
     "fight_weight": (170, ["--headless", "--script", "res://tests/fight_weight_test.gd"]),
     "fight_waves": (170, ["--headless", "--script", "res://tests/fight_waves_test.gd"]),
+    "card_mirror": (170, ["--headless", "--script", "res://tests/card_mirror_test.gd"]),
+    "night_mirror": (170, ["--headless", "--fixed-fps", "60", "--script", "res://tests/night_mirror_test.gd"]),
+    "fight_mirror": (170, ["--headless", "--script", "res://tests/fight_mirror_test.gd"]),
     "hold": (170, [*WINDOW, "--script", "res://tests/card_hold_look.gd", "--", "--out={out}"]),
     "auto": (850, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--autotest={out}"]),
     "lookdev": (300, ["res://scenes/room/clubhouse_lookdev.tscn", *WINDOW, "--", "--autotest={out}"]),
@@ -90,7 +93,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "characters"],
+                 "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone_net", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
@@ -101,8 +104,8 @@ MODES: dict[str, list[str]] = {
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-            "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
-    "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
+            "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
+    "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "night_mirror", "fight_mirror", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
     "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
                  "outside", "front_window", "title"],
 }
@@ -112,7 +115,7 @@ RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_NET_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
     r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
-    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
+    r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|CARD_MIRROR_OK|NIGHT_MIRROR_OK|FIGHT_MIRROR_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 

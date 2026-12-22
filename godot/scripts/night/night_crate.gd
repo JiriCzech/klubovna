@@ -4,11 +4,17 @@ extends Node3D
 ## leaning window boards in front of it are gone, the player unlocks the padlock with the key hidden inside the
 ## ceramic vase, then pulls the lid up with the mouse (let go too early, it falls shut). In it lie two pistols,
 ## two magazines and a torch. The player takes one pistol; the rest waits for the friends.
+##
+## In a network game anybody can unlock it and lift the lid, one at a time, and everybody sees it. The host decides; the
+## one who lifts moves the lid on the own screen at once. Each player takes a pistol of their own (`gun_there` is
+## this computer's).
 
 signal opened
 signal gun_taken
 ## The padlock is unlocked and drops off.
 signal lock_broke
+## Something the other computers must show; on a mirror: a wish for the host (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
 
 const TEXT_UNLOCK: String = "Odemknout klíčem"
 const TEXT_LIFT: String = "Zvednout víko (drž a táhni nahoru)"
@@ -28,6 +34,12 @@ const LIFT_OPEN_AT: float = 0.62
 const LID_FALL_PER_SEC: float = 2.6
 const OPEN_DEG: float = 74.0
 const OPEN_SEC: float = 0.45
+## The lid held on another computer: how often its height is sent, how long without word before the hand counts as
+## gone, and how fast the lid follows here (share per second).
+const LIFT_SEND_SEC: float = 0.04
+const LIFT_ALIVE_SEC: float = 0.4
+const LIFTER_LOST_SEC: float = 2.0
+const LIFT_FOLLOW: float = 5.0
 const UNLOCK_SOUNDS: PackedStringArray = ["res://assets/sounds/arrival/key_unlock.ogg", "res://assets/sounds/night/nail_home.wav"]
 const MISS_SOUNDS: PackedStringArray = ["res://assets/sounds/night/board_place.wav"]
 const DROP_SOUNDS: PackedStringArray = ["res://assets/sounds/night/nail_home.wav"]
@@ -39,6 +51,8 @@ const LID_SOUNDS: PackedStringArray = ["res://assets/sounds/police/crate_lid.ogg
 var progress: float = 0.0
 var is_open: bool = false
 var gun_there: bool = false
+## True on a joined player's computer.
+var mirror: bool = false
 ## How often each sound was started (for the test).
 var sounds_played: Dictionary[StringName, int] = {}
 
@@ -78,6 +92,11 @@ var _miss_sound: AudioStreamPlayer3D = null
 var _drop_sound: AudioStreamPlayer3D = null
 var _pry_sound: AudioStreamPlayer3D = null
 var _lid_sound: AudioStreamPlayer3D = null
+var _lifter: int = 0                 # who holds the lid on another computer (on a mirror just 1), 0 = nobody
+var _lifter_left: float = 0.0
+var _lift_to: float = 0.0
+var _lift_sent: float = -1.0
+var _send_left: float = 0.0
 
 
 ## False when the room has no crate.
@@ -123,6 +142,14 @@ func lock_point() -> Vector3:
 func unlock_with_key() -> bool:
 	if lock_off or is_open:
 		return false
+	if mirror:
+		net_out.emit(&"unlock", [], 0)
+		return true
+	net_out.emit(&"unlocked", [], 0)
+	return _unlock()
+
+
+func _unlock() -> bool:
 	lock_off = true
 	progress = 0.5
 	_jolt = 0.65
@@ -139,13 +166,19 @@ func unlock_with_key() -> bool:
 
 ## The lid is taken hold of (the lock must be off). From now on `lift_by` raises it until `end_lift`.
 func begin_lift() -> bool:
-	if not lock_off or is_open:
+	if not lock_off or is_open or _lifter != 0:
 		return false
+	_fill_once()
+	lifting = true
+	_lift_sent = -1.0
+	_send_left = 0.0
+	return true
+
+
+func _fill_once() -> void:
 	if not _filled:
 		_filled = true
 		_fill()
-	lifting = true
-	return true
 
 
 ## The hand goes up by `pixels` of the mouse (down when negative): the lid follows. Past `LIFT_OPEN_AT` it
@@ -155,13 +188,28 @@ func lift_by(pixels: float) -> bool:
 		return false
 	_lift = clampf(_lift + pixels * LIFT_PER_PIXEL, 0.0, 1.0)
 	progress = 0.5 + 0.5 * _lift
-	if absf(pixels) > 0.5 and not _pry_sound.playing:
+	if absf(pixels) > 0.5:
+		_creak()
+	if _lift < LIFT_OPEN_AT:
+		return false
+	if mirror:
+		_lift = LIFT_OPEN_AT          # high enough: the host lets it swing open
+		return false
+	net_out.emit(&"opened", [], 0)
+	return _open()
+
+
+func _creak() -> void:
+	if not _pry_sound.playing:
 		_pry_sound.pitch_scale = randf_range(0.92, 1.05)
 		_pry_sound.play()
 		sounds_played[&"pry"] = int(sounds_played.get(&"pry", 0)) + 1
-	if _lift < LIFT_OPEN_AT:
-		return false
+
+
+func _open() -> bool:
+	_fill_once()
 	lifting = false
+	_lifter = 0
 	is_open = true
 	gun_there = true
 	progress = 1.0
@@ -176,7 +224,78 @@ func lift_by(pixels: float) -> bool:
 
 ## The lid is let go: it falls shut again unless it is already open.
 func end_lift() -> void:
+	if lifting:
+		net_out.emit(&"let_go", [], 0)
 	lifting = false
+
+
+# --------------------------------------------------------------------------------------------
+# The same crate on every computer
+# --------------------------------------------------------------------------------------------
+
+## What came from the other side (multiplayer contract).
+func net_in(what: StringName, args: Array, from: int) -> void:
+	match what:
+		&"unlock":
+			if not mirror:
+				unlock_with_key()
+		&"unlocked":
+			if not lock_off:
+				_unlock()
+		&"lid":
+			_lid_held_by(from, float(args[0]))
+		&"let_go":
+			if _lifter == from:
+				_lifter = 0
+				if not mirror:
+					net_out.emit(&"let_go", [], from)
+		&"opened":
+			if not is_open:
+				_open()
+		&"taken":
+			# There lie two: the one another player took is not the one kept for this one.
+			if _second_gun != null:
+				_second_gun.visible = false
+			if not mirror:
+				net_out.emit(&"taken", [], from)
+
+
+## The lid stands at `height` in a hand on another computer.
+func _lid_held_by(who: int, height: float) -> void:
+	if is_open or (not mirror and (not lock_off or lifting or (_lifter != 0 and _lifter != who))):
+		return          # the one who holds it already keeps it: that hand hears of it with the next height
+	if lifting:
+		end_lift()          # the host gave it to somebody else
+	_fill_once()
+	_lifter = who
+	_lifter_left = LIFTER_LOST_SEC
+	_lift_to = clampf(height, 0.0, 1.0)
+	if not mirror and _lift_to >= LIFT_OPEN_AT - 0.001:
+		net_out.emit(&"opened", [], 0)
+		_open()
+
+
+## Sends the height of the lid while a hand holds it, and lets it follow a hand elsewhere.
+func _tick_shared_lid(delta: float) -> void:
+	if _lifter != 0:
+		_lifter_left -= delta
+		if absf(_lift_to - _lift) > 0.004:
+			_creak()
+		_lift = move_toward(_lift, _lift_to, delta * LIFT_FOLLOW)
+		progress = 0.5 + 0.5 * _lift
+		if _lifter_left <= 0.0:
+			_lifter = 0
+			if not mirror:
+				net_out.emit(&"let_go", [], 0)
+	if not lifting and (mirror or _lifter == 0):
+		return
+	_send_left -= delta
+	var height: float = _lift if lifting else _lift_to
+	if _send_left > 0.0 and (is_equal_approx(height, _lift_sent) or _send_left > LIFT_ALIVE_SEC - LIFT_SEND_SEC):
+		return
+	_send_left = LIFT_ALIVE_SEC
+	_lift_sent = height
+	net_out.emit(&"lid", [height], _lifter)
 
 
 ## The player takes a pistol out: where it lay (world), so the hand can come from there.
@@ -186,6 +305,7 @@ func take_gun() -> Transform3D:
 	gun_there = false
 	var from: Transform3D = _gun.global_transform
 	_gun.visible = false
+	net_out.emit(&"taken", [], 0)
 	gun_taken.emit()
 	return from
 
@@ -212,7 +332,9 @@ func _process(delta: float) -> void:
 	_time += delta
 	_jolt = maxf(_jolt - delta * 5.0, 0.0)
 	_tick_lock(delta)
-	if not lifting and not is_open and _lift > 0.0:
+	if not is_open and (lifting or _lifter != 0):
+		_tick_shared_lid(delta)
+	if not lifting and _lifter == 0 and not is_open and _lift > 0.0:
 		# Let go: the lid falls shut, with a thud when it had been up a good way.
 		var was: float = _lift
 		_lift = maxf(_lift - delta * LID_FALL_PER_SEC, 0.0)
@@ -223,7 +345,7 @@ func _process(delta: float) -> void:
 			_dropped_from = 0.0
 			_pry_sound.stop()
 		progress = 0.5 + 0.5 * _lift
-	elif lifting:
+	elif lifting or _lifter != 0:
 		_dropped_from = maxf(_dropped_from, _lift)
 	var angle: float = 0.0
 	if _open_t >= 0.0:

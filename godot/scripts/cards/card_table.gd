@@ -9,10 +9,23 @@ extends Node3D
 ## It knows the face of a card only while the rules told the local seat (or everybody) what it is.
 ##
 ## Played by hand: nothing here moves a card unless a seat asked the rules for it.
+##
+## In a network game every computer has its own table. The host's works with the real rules, a joined
+## player's (`mirror`) with a `CardRulesMirror`; the seats of the other players are moved by the events
+## of the rules alone. What is not in the rules (the box lying down, the lid, taking the game out and
+## putting it back) goes through `net_out` and `net_in`: the host decides, every table shows it.
+## Each table lays the piles, the pad and the parked box out for its own player.
 
+## Host and solo: somebody (`asked_by`) pulled the lid off. The game must be open (`open`) when the
+## signal returns, otherwise the lid goes back on.
 signal open_requested
+## Host and solo: somebody (`asked_by`) wants to put the game back into the box.
 signal pack_requested
 signal rules_sheet_requested
+## Mirror: the host did not open the game for the local player, who had pulled the lid off.
+signal open_refused
+## Host: what the other tables must show. Mirror: a wish for the host. See `net_in`.
+signal net_out(what: StringName, args: Array, except: int)
 
 ## The local player's view of the table. At rest: the whole table and the friends' faces. Zoomed in
 ## (mouse wheel): a narrow view from a little further over the table, to read cards and faces.
@@ -48,6 +61,8 @@ const BOX_FLAT_REACH: float = 0.50      # for the game the box lies down at most
 const LID_STICK: float = 0.05           # lid drag: over the first 5 cm of the pointer the lid sticks ...
 const LID_STICK_GAIN: float = 0.25      # ... and rises only by this share of the pointer
 const LID_OFF: float = 0.055            # lifted this high, the lid comes off by itself
+const LID_TELL_MSEC: int = 50           # network game: a pull on the lid is told to the others this often
+const OPEN_WAIT_SEC: float = 4.0        # mirror: the lid goes back on when the host says nothing for this long
 const DECK_LIFT_SEC: float = 0.5        # the deck from the parked box to its place on the table
 const PARK_SEC: float = 0.6             # the open box to its parking place
 const UNPACK_STEP: float = 0.14         # the pieces leave the box (and go back into it) one after another, this far apart
@@ -178,6 +193,12 @@ const NPC_PROFILES: Array[Dictionary] = [
 	{"call_at": 6, "max_unknown": 0, "take_below": 5, "min_gain": 2.0, "forget": 0.20, "patience": 4},
 ]
 
+## True on a joined player's computer: shows what the host says, decides nothing.
+var mirror: bool = false
+## Participant id of the local player.
+var my_id: int = 1
+## The participant `open_requested` and `pack_requested` speak for.
+var asked_by: int = 1
 var rules: CardGameRules = null
 ## Rules seat of the local participant, or -1 when they do not play.
 var local_seat: int = -1
@@ -250,6 +271,16 @@ var _packing: bool = false                  # the pieces are going back into the
 var _pack_tween: Tween = null
 var _park_body: Transform3D = Transform3D.IDENTITY  # where `_park_box` takes the box ...
 var _park_lid: Transform3D = Transform3D.IDENTITY   # ... and its lid
+var _watchers: Array[int] = []              # host: participants looking at the table now
+var _box_lies: bool = false                 # the closed box was laid flat for somebody who looks at the table
+var _lid_by: int = 0                        # participant pulling the lid, 0 = nobody
+var _lid_goal: float = 0.0                  # how high somebody else has pulled the lid ...
+var _lid_shown: float = 0.0                 # ... and how high it is shown
+var _lid_told_msec: int = 0                 # when the own pull was last told to the others
+var _open_wait: float = 0.0                 # mirror: seconds left to wait for the host to open the game
+var _unpack_due: bool = false               # mirror: the game was taken out before it was opened here
+var _host_box: Transform3D = Transform3D.IDENTITY   # mirror: where the host's box lies after packing ...
+var _host_box_known: bool = false           # ... if the host said so
 var _hover: Dictionary = {}
 var _selected_slot: int = -1
 var _marked: Array = []                     # own slots marked for `swap_many`, in the order they were marked
@@ -348,15 +379,12 @@ func _build_box_look() -> void:
 ## the print away from the player, so the lid can be pulled straight up.
 func focus_started(dir: Vector3) -> void:
 	_in_focus = true
-	if rules != null:
-		return
-	_local_dir = dir
-	if _box_look == null or not box_on_table():
-		return
-	_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
-	_box.freeze = true
-	_box_flat = _flat_pose()
-	_fly(_box, _box_flat, 0.3, 0.05)
+	if rules == null:
+		_local_dir = dir
+	if mirror:
+		net_out.emit(&"focus", [true, dir], 0)
+	else:
+		_watch(my_id, true, dir)
 
 
 ## The local player looks away from the table. With no game open, a pull on the lid ends as a
@@ -366,24 +394,75 @@ func focus_ended() -> void:
 	close_rules(true)
 	if _packing:
 		_finish_pack()
-	if rules != null:
+	if rules == null:
+		if _dragging:
+			drag_end()
+		# Somebody else's pull, and a lid that waits for the host's answer, go on.
+		if _box_look != null and _lid_by == 0 and _open_wait <= 0.0:
+			_stop_flight(_box_look.lid)
+			_box_look.lid.transform = _box_look.lid_closed()
+			_lid_off = false
+	if mirror:
+		net_out.emit(&"focus", [false, Vector3.ZERO], 0)
+	else:
+		_watch(my_id, false)
+
+
+## Host and solo: `who` starts or stops looking at the table. The closed box lies down for the first
+## one who looks (from the direction `dir`), and is free again when nobody looks any more.
+func _watch(who: int, looks: bool, dir: Vector3 = Vector3.ZERO) -> void:
+	if not looks:
+		_watchers.erase(who)
+		if rules == null and _watchers.is_empty():
+			_free_box()
+			net_out.emit(&"free", [], 0)
 		return
-	if _dragging:
-		drag_end()
-	if _box_look != null:
-		_stop_flight(_box_look.lid)
-		_box_look.lid.transform = _box_look.lid_closed()
-		_lid_off = false
+	if not _watchers.has(who):
+		_watchers.append(who)
+	if rules != null or _packing or _box_look == null or not box_on_table():
+		return
+	if _watchers.size() > 1 and (_box_lies or _lid_by != 0):
+		return
+	_lay_box(_flat_pose(dir))
+	net_out.emit(&"lay", [_box_flat], 0)
+
+
+## The closed box lies down flat at `pose` and stays there.
+func _lay_box(pose: Transform3D) -> void:
+	_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+	_box.freeze = true
+	_box_flat = pose
+	_box_lies = true
+	_fly(_box, _box_flat, 0.3, 0.05)
+
+
+## Nobody looks at the closed box any more.
+func _free_box() -> void:
+	_box_lies = false
 	if _box != null and is_instance_valid(_box) and _box.freeze:
 		if _stop_flight(_box):
 			_box.global_transform = _box_flat
-		_box.freeze = false
-		_box.sleeping = false
+		_release_box()
+
+
+## The table lets go of the box. A mirror's box has no physics of its own: it stays where it is until
+## the host's box moves (`PropBody.follow`).
+func _release_box() -> void:
+	_box_lies = false
+	if mirror:
+		return
+	_box.freeze = false
+	_box.sleeping = false
+
+
+## True while the table places the box itself: nobody else may move it or take it away then.
+func owns_box() -> bool:
+	return rules != null or _packing or _box_lies or _lid_off or _lid_by != 0 or _flying(_box)
 
 
 ## Press on the lid (view ray in): starts pulling it when the target under the pointer is the lid.
 func drag_start(origin: Vector3, direction: Vector3) -> bool:
-	if rules != null or _box_look == null or _lid_off or _dragging or _packing or _flying(_box):
+	if rules != null or _box_look == null or _lid_off or _dragging or _packing or _lid_by != 0 or _flying(_box):
 		return false
 	var target: Dictionary = _hover if bool(_hover.get("drag", false)) else pick(origin, direction)
 	if not bool(target.get("drag", false)):
@@ -393,7 +472,13 @@ func drag_start(origin: Vector3, direction: Vector3) -> bool:
 	_lid_anchor = (_box_look.global_transform * _box_look.lid_closed()).origin
 	_lid_grab = NAN
 	_dragging = true
+	_lid_by = my_id
 	_set_hover({})
+	if mirror:
+		# The pull starts at once; the host's answer (`lid_by`) ends it when somebody was faster.
+		net_out.emit(&"lid_grab", [], 0)
+	else:
+		net_out.emit(&"lid_by", [_lid_by], 0)
 	return true
 
 
@@ -416,16 +501,15 @@ func drag_to(origin: Vector3, direction: Vector3) -> void:
 	var lift: float = pull * LID_STICK_GAIN if pull <= LID_STICK else LID_STICK * LID_STICK_GAIN + (pull - LID_STICK)
 	_box_look.lid.global_position = _lid_anchor + Vector3.UP * lift
 	if lift < LID_OFF:
+		var now: int = Time.get_ticks_msec()
+		if now - _lid_told_msec >= LID_TELL_MSEC:
+			_lid_told_msec = now
+			net_out.emit(&"lid_lift", [lift], 0)
 		return
-	_dragging = false
-	_lid_off = true
-	_sound(&"lid_open", _box_look.global_position)
-	_fly(_box_look.lid, _lid_beside(), 0.35, 0.05)
-	open_requested.emit()
-	if rules == null:
-		# Nobody opened the game: the lid goes back on.
-		_lid_off = false
-		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.05, _settle_lid.bind(true))
+	_lid_came_off()
+	net_out.emit(&"lid_off", [], 0)
+	if not mirror:
+		_ask_to_open(my_id)
 
 
 ## The pointer let go of the lid: unless it came off, it slides back onto the box.
@@ -433,8 +517,78 @@ func drag_end() -> void:
 	if not _dragging:
 		return
 	_dragging = false
+	_lid_by = 0
+	if mirror:
+		net_out.emit(&"lid_free", [], 0)
+	else:
+		net_out.emit(&"lid_by", [0], 0)
 	if not _lid_off and _box_look != null:
-		_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.15, 0.0, _settle_lid.bind(lid_lift() >= LID_THUMP_LIFT))
+		_slide_lid_back()
+
+
+func _slide_lid_back() -> void:
+	_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.15, 0.0, _settle_lid.bind(lid_lift() >= LID_THUMP_LIFT))
+
+
+## The lid was pulled off, by whomever: it goes beside the box. On a mirror it waits there for the host.
+func _lid_came_off() -> void:
+	_dragging = false
+	_lid_by = 0
+	_lid_off = true
+	_open_wait = OPEN_WAIT_SEC if mirror else 0.0
+	_sound(&"lid_open", _box_look.global_position)
+	_fly(_box_look.lid, _lid_beside(), 0.35, 0.05)
+
+
+## Nobody opened the game: the lid goes back on.
+func _lid_goes_back() -> void:
+	_lid_off = false
+	_open_wait = 0.0
+	_fly(_box_look.lid, _box_look.global_transform * _box_look.lid_closed(), 0.35, 0.05, _settle_lid.bind(true))
+
+
+## Host and solo: `who` pulled the lid off and wants to play.
+func _ask_to_open(who: int) -> void:
+	asked_by = who
+	open_requested.emit()
+	if rules == null:
+		_lid_goes_back()
+		net_out.emit(&"lid_back", [who], 0)
+
+
+## `who` pulls the lid now, or nobody (0). Somebody else's pull is shown by `tick`.
+func _lid_held_by(who: int) -> void:
+	var before: int = _lid_by
+	var pulling: bool = _dragging
+	_lid_by = who
+	if who == my_id:
+		if not _dragging:
+			# The host's yes came after the player had let go again.
+			_lid_by = 0
+			if mirror and not _lid_off:
+				net_out.emit(&"lid_free", [], 0)
+		return
+	_dragging = false
+	if who == before or _box_look == null or _lid_off or rules != null:
+		return
+	if who != 0:
+		_stop_flight(_box_look.lid)
+		_box_look.lid.transform = _box_look.lid_closed()
+		_lid_goal = 0.0
+		_lid_shown = 0.0
+	elif pulling or before != my_id:
+		_slide_lid_back()
+
+
+## Somebody else's pull on the lid, and the wait for the host's answer.
+func _tick_lid(delta: float) -> void:
+	if _lid_by != 0 and _lid_by != my_id and _box_look != null:
+		_lid_shown = lerpf(_lid_shown, _lid_goal, 1.0 - exp(-20.0 * delta))
+		_box_look.lid.global_position = (_box_look.global_transform * _box_look.lid_closed()).origin + Vector3.UP * _lid_shown
+	if _open_wait > 0.0:
+		_open_wait -= delta
+		if _open_wait <= 0.0 and rules == null and _lid_off:
+			_lid_goes_back()
 
 
 func dragging() -> bool:
@@ -462,18 +616,18 @@ func _box_toward() -> Vector3:
 	return level.normalized() if level.length() > 0.001 else -_local_dir
 
 
-## Lying flat, cover up, the top edge of the print away from the local seat.
-func _flat_basis() -> Basis:
-	return Basis(_right_of(_local_dir), -_local_dir, Vector3.UP)
+## Lying flat, cover up, the top edge of the print away from the seat in direction `dir`.
+func _flat_basis(dir: Vector3) -> Basis:
+	return Basis(_right_of(dir), -dir, Vector3.UP)
 
 
 ## The box lying flat where it is, but not further than `BOX_FLAT_REACH` from the table centre.
-func _flat_pose() -> Transform3D:
+func _flat_pose(dir: Vector3) -> Transform3D:
 	var spot: Vector3 = _on_top(_box.global_position)
 	var offset: Vector3 = spot - _center
 	if offset.length() > BOX_FLAT_REACH:
 		spot = _center + offset.normalized() * BOX_FLAT_REACH
-	return Transform3D(_flat_basis(), spot + Vector3.UP * (_box_look.depth() * 0.5))
+	return Transform3D(_flat_basis(dir), spot + Vector3.UP * (_box_look.depth() * 0.5))
 
 
 ## The lid lying beside the base, cover up, on the side towards the table centre (right when the
@@ -500,6 +654,11 @@ func _unpack() -> void:
 	_deck_tween.tween_callback(func() -> void:
 		_deck_travel = 1.0
 		_refresh_piles())
+
+
+## The game lies in the open box and nobody takes it out yet.
+func _can_unpack() -> bool:
+	return rules != null and _box_look != null and _deck_travel < 1.0 and not _deck_lifting()
 
 
 func _step_deck(amount: float) -> void:
@@ -599,8 +758,17 @@ func _finish_pack() -> void:
 		_box_look.lid.transform = _box_look.lid_closed()
 		_lid_off = false
 	if _box != null and is_instance_valid(_box):
-		_box.freeze = false
-		_box.sleeping = false
+		_release_box()
+		_go_to_host_box()
+
+
+## Mirror: each table parks the box for its own player, so after packing the closed box goes to where
+## the host's lies.
+func _go_to_host_box() -> void:
+	if not _host_box_known or _box == null or not is_instance_valid(_box):
+		return
+	_host_box_known = false
+	_fly(_box, _host_box, 0.35, 0.04)
 
 
 ## Moves a piece between the open box and the table after `delay` seconds: out of the box (to `to`)
@@ -652,7 +820,7 @@ func _park_box() -> void:
 		return
 	var depth: float = _box_look.depth()
 	# Straight, as the pieces lie: a turned box would reach over the table's edge (play test v03).
-	var turn: Basis = _flat_basis()
+	var turn: Basis = _flat_basis(_local_dir)
 	var body_to: Transform3D = Transform3D(turn, spot + Vector3.UP * (depth * 0.5 + CardBox.WALL))
 	var lid: Node3D = _box_look.lid
 	var lid_to: Transform3D = Transform3D(turn * Basis(Vector3.UP, PI), spot + Vector3.UP * (depth * 0.5))
@@ -795,12 +963,18 @@ func set_view(view: Transform3D, fov: float = FOCUS_FOV) -> void:
 
 ## Lays the game out. `seats` in playing order: {name, dir (from the table centre to the seat),
 ## eye (world), rig, npc}. `local` is the index of the local participant in `seats`, or -1.
+## In a network game the seats are the same on every computer, with `participant` and `npc` = false.
 func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> void:
 	close_rules(true)
 	if _packing:
 		_finish_pack()
 	rules = new_rules
 	local_seat = local
+	_dragging = false
+	_lid_by = 0
+	_open_wait = 0.0
+	_box_lies = false
+	_host_box_known = false
 	_seats = seats
 	_local_dir = (seats[maxi(local, 0)]["dir"] as Vector3)
 	_view = focus_view(_center, _local_dir)
@@ -814,9 +988,9 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 		seat["brain"] = null
 		if bool(seat.get("npc", false)):
 			seat["brain"] = CardGameAI.new(index, seats.size(), _rng.randi(), NPC_PROFILES[index % NPC_PROFILES.size()], rules.config)
-			var rig: CharacterRig = seat["rig"]
-			if rig != null:
-				rig.set_eye_target(_gaze)
+		var rig: CharacterRig = seat["rig"]
+		if rig != null and _shows_face(index):
+			rig.set_eye_target(_gaze)
 	rules.happened.connect(_on_event)
 	rules.secret.connect(_on_secret)
 	_selected_slot = -1
@@ -827,7 +1001,7 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 		_box.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 		_box.freeze = true
 		_stop_flight(_box)
-		_box_flat = _flat_pose()
+		_box_flat = _flat_pose(_local_dir)
 		_box.global_transform = _box_flat
 		_stop_flight(_box_look.lid)
 		_box_look.lid.global_transform = _lid_beside()
@@ -843,6 +1017,10 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 	_refresh_piles()
 	if has_box and _deck_travel >= 1.0:
 		_park_box()
+	if _unpack_due:
+		_unpack_due = false
+		if _can_unpack():
+			_unpack()
 
 
 ## Puts everything back into the box: piece by piece when the game was out on the table.
@@ -858,10 +1036,12 @@ func close() -> void:
 		var hold: CharacterCardHold = _hand(index)
 		if hold != null:
 			hold.drop()
-	for seat: Dictionary in _seats:
-		var rig: CharacterRig = seat["rig"]
-		if rig != null and bool(seat.get("npc", false)):
+	for index: int in range(_seats.size()):
+		var rig: CharacterRig = _seats[index]["rig"]
+		if rig != null and _shows_face(index):
 			rig.set_expression(CharacterRig.ExpressionState.NEUTRAL)
+			if not bool(_seats[index].get("npc", false)):
+				rig.set_eye_target(null)
 	rules = null
 	_seats = []
 	_moods.clear()
@@ -881,19 +1061,156 @@ func close() -> void:
 		_show_pieces(false)
 		if _box != null and is_instance_valid(_box):
 			_stop_flight(_box)
-			_box.freeze = false
-			_box.sleeping = false
+			_release_box()
+			if not mirror:
+				net_out.emit(&"close", [_box.global_transform], 0)
+			_go_to_host_box()
 		return
 	if _stop_flight(_box):
 		# Still on its way to the parking place: there at once.
 		_box.global_transform = _park_body
 		_box_look.lid.global_transform = _park_lid
+	if not mirror:
+		# Closed, the box lies on the table itself, no longer in the upturned lid.
+		net_out.emit(&"close", [Transform3D(_box.global_basis, _on_top(_box.global_position) + Vector3.UP * (_box_look.depth() * 0.5))], 0)
 	if unpacked:
 		_pack(deck_from)
 	else:
 		# Closed before the game came out: the pieces are in the box already; the closed box stays lying flat.
 		_show_pieces(false)
 		_close_lid()
+
+
+# --------------------------------------------------------------------------------------------
+# Network game: the other tables
+# --------------------------------------------------------------------------------------------
+
+## What came from another table: on the host the wish of participant `from`, on a mirror the host's word.
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if mirror:
+		_host_says(what, args)
+	else:
+		_player_wants(what, args, from)
+
+
+func _player_wants(what: StringName, args: Array, from: int) -> void:
+	match what:
+		&"focus":                 # [looks at the table, direction of the seat]
+			_watch(from, bool(args[0]), args[1])
+		&"lid_grab":
+			if rules == null and _box_look != null and _lid_by == 0 and not _lid_off and not _packing \
+					and box_on_table() and not _flying(_box):
+				_lid_held_by(from)
+			net_out.emit(&"lid_by", [_lid_by], 0)
+		&"lid_lift":              # [height in metres]
+			if _lid_by == from:
+				_lid_goal = clampf(float(args[0]), 0.0, LID_OFF)
+				net_out.emit(&"lid_lift", [_lid_goal], from)
+		&"lid_free":
+			if _lid_by == from:
+				_lid_held_by(0)
+			net_out.emit(&"lid_by", [_lid_by], 0)
+		&"lid_off":
+			if rules != null:
+				return
+			if _lid_by != from:
+				net_out.emit(&"lid_back", [from], 0)
+				return
+			_lid_came_off()
+			net_out.emit(&"lid_off", [], from)
+			_ask_to_open(from)
+		&"open":                  # a box without the look of an edition has no lid to pull
+			if rules == null and box_on_table():
+				asked_by = from
+				open_requested.emit()
+		&"unpack":
+			if _can_unpack():
+				_unpack()
+				net_out.emit(&"unpack", [], 0)
+		&"pack":
+			if rules != null and rules.phase == CardGameRules.Phase.BOXED and _deck_travel >= 1.0:
+				asked_by = from
+				pack_requested.emit()
+
+
+func _host_says(what: StringName, args: Array) -> void:
+	match what:
+		&"lay":                   # [pose of the box]
+			if rules == null and _box_look != null:
+				if _packing:
+					_finish_pack()
+				_lay_box(args[0])
+		&"free":
+			_free_box()
+		&"lid_by":                # [participant, 0 = nobody]
+			_lid_held_by(int(args[0]))
+		&"lid_lift":              # [height in metres]
+			_lid_goal = float(args[0])
+		&"lid_off":
+			if rules == null and _box_look != null and not _lid_off:
+				_lid_came_off()
+		&"lid_back":              # [participant who wanted to open the game]
+			if rules == null and _box_look != null and _lid_off:
+				_lid_goes_back()
+			if int(args[0]) == my_id:
+				open_refused.emit()
+		&"unpack":
+			if rules == null:
+				_unpack_due = true
+			elif _can_unpack():
+				_unpack()
+		&"close":                 # [pose of the host's box]
+			_unpack_due = false
+			_host_box = args[0]
+			_host_box_known = true
+			close()
+			if not _packing:
+				_go_to_host_box()
+
+
+## A player left the network game. To be called on every computer before their body goes away. On the
+## host the lid they held is free again, and their seat plays on by itself, so the game does not stop.
+func participant_left(who: int) -> void:
+	if not mirror:
+		if _lid_by == who:
+			_lid_held_by(0)
+			net_out.emit(&"lid_by", [0], 0)
+		_watch(who, false)
+	if rules == null:
+		return
+	for seat: int in range(_seats.size()):
+		if int(_seats[seat].get("participant", 0)) != who or seat == local_seat:
+			continue
+		var hold: CharacterCardHold = _hand(seat)
+		var card: MeshInstance3D = hold.card as MeshInstance3D if hold != null else null
+		_seats[seat]["rig"] = null
+		if card != null:
+			_stop_flight(card)
+			hold.card = null
+			var slot: int = (_cards[seat] as Array).find(card)
+			if card == _held:
+				_fly(card, _hold_xform(seat), MOVE_SEC, 0.05)
+			elif slot != -1:
+				_fly(card, _row_xform(seat, slot), MOVE_SEC, 0.03)
+			else:
+				_landed_on_discard(card)
+		if not mirror:
+			_play_for(seat)
+
+
+## Host: a brain plays on for a seat whose player left. It knows what lies face up and what the seat
+## looked at.
+func _play_for(seat: int) -> void:
+	var brain: CardGameAI = CardGameAI.new(seat, _seats.size(), _rng.randi(), NPC_PROFILES[seat % NPC_PROFILES.size()], rules.config)
+	var view: Dictionary = rules.view_for(seat)
+	brain.next_command(view)          # it takes in the rows as they lie; what it would do does not matter yet
+	for slot: int in range(rules.row_size(seat)):
+		if rules.has_peeked(seat, slot):
+			brain.learn({"type": "peek", "owner": seat, "slot": slot, "card": rules._slots[seat][slot]})
+	if int(view["held"]) != CardDeck.NO_CARD and rules.current_seat == seat:
+		brain.learn({"type": "draw", "card": view["held"]})
+	_seats[seat]["brain"] = brain
+	_busy(1.0)
 
 
 # --------------------------------------------------------------------------------------------
@@ -914,13 +1231,13 @@ func targets() -> Array[Dictionary]:
 		if _box_look == null:
 			out.append({"kind": "box", "pos": _on_top(_box.global_position), "toward": -_local_dir, "half": Vector2(0.10, 0.10),
 					"text": "Otevřít krabičku", "act": "open"})
-		elif _in_focus and not _lid_off:
+		elif _in_focus and not _lid_off and (_lid_by == 0 or _lid_by == my_id):
 			# The middle of the cover, on top of the lid: the pointer takes hold where the cover is seen.
 			out.append({"kind": "box", "pos": _box_look.global_transform * Vector3(0.0, 0.0, _box_look.depth() * 0.5),
 					"toward": _box_toward(), "half": _box_look.cover_half(), "text": "Sundat víko (táhni nahoru)",
 					"act": "lid", "drag": true})
 		return out
-	if rules.phase == CardGameRules.Phase.BOXED and _deck_travel < 1.0:
+	if _deck_travel < 1.0:
 		# The game still lies in its box: taking it out is the only thing to do.
 		if local_seat >= 0 and not _deck_lifting() and _box_look != null:
 			out.append({"kind": "box", "pos": _box_look.global_transform * Vector3(0.0, 0.0, _box_look.depth() * 0.5 - CardBox.WALL),
@@ -1156,11 +1473,21 @@ func activate(target: Dictionary) -> bool:
 			"lift":
 				if rules == null or _deck_travel >= 1.0 or _deck_lifting():
 					return false
-				_unpack()
+				if not mirror:
+					_unpack()
+				net_out.emit(&"unpack", [], 0)
 			"open":
-				open_requested.emit()
+				if mirror:
+					net_out.emit(&"open", [], 0)
+				else:
+					asked_by = my_id
+					open_requested.emit()
 			"pack":
-				pack_requested.emit()
+				if mirror:
+					net_out.emit(&"pack", [], 0)
+				else:
+					asked_by = my_id
+					pack_requested.emit()
 			"sheet":
 				_read_rules()
 				rules_sheet_requested.emit()
@@ -1221,11 +1548,15 @@ func status_text() -> String:
 	if rules == null:
 		if _dragging:
 			return "Táhni víko nahoru"
+		if _lid_by != 0 and _lid_by != my_id:
+			return "Víko už někdo sundává"
 		return "Karty čekají v krabičce. Sundej víko" if box_on_table() else "Na stole chybí krabička s kartami"
+	if _deck_travel < 1.0:
+		return "Vyndej hru z krabičky"
 	var me: int = local_seat
 	match rules.phase:
 		CardGameRules.Phase.BOXED:
-			return "Vyndej hru z krabičky" if _deck_travel < 1.0 else "Zamíchej balíček"
+			return "Zamíchej balíček"
 		CardGameRules.Phase.DEAL:
 			return "Rozdej karty (podrž [LTM] na balíčku)"
 		CardGameRules.Phase.PEEK:
@@ -1293,12 +1624,19 @@ func seat_name(seat: int) -> String:
 # --------------------------------------------------------------------------------------------
 
 func tick(delta: float) -> void:
+	_tick_lid(delta)
+	if mirror and _box != null and is_instance_valid(_box) and owns_box():
+		# The host's box lies at another place now: this one does not follow it.
+		_box._following = false
 	if rules == null:
 		return
 	for seat: int in _moods.keys():
 		_moods[seat] -= delta
 		if _moods[seat] <= 0.0:
 			_moods.erase(seat)
+			var player_rig: CharacterRig = _seats[seat]["rig"]
+			if player_rig != null and not bool(_seats[seat].get("npc", false)):
+				player_rig.set_expression(CharacterRig.ExpressionState.NEUTRAL)
 	# Between events a friend's face follows its mood.
 	for seat: int in range(_seats.size()):
 		if _moods.has(seat) or not bool(_seats[seat].get("npc", false)):
@@ -1341,8 +1679,13 @@ func _mood_face(seat: int) -> CharacterRig.ExpressionState:
 	return face as CharacterRig.ExpressionState
 
 
+## The table moves the faces and the eyes of everybody but the local player.
+func _shows_face(seat: int) -> bool:
+	return bool(_seats[seat].get("npc", false)) or seat != local_seat
+
+
 func _set_face(seat: int, expression: CharacterRig.ExpressionState, seconds: float = 0.0) -> void:
-	if seat < 0 or seat >= _seats.size() or not bool(_seats[seat].get("npc", false)):
+	if seat < 0 or seat >= _seats.size() or not _shows_face(seat):
 		return
 	var rig: CharacterRig = _seats[seat]["rig"]
 	if rig == null:

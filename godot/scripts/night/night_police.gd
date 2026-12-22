@@ -6,10 +6,17 @@ extends Node3D
 ##
 ## Everything is seen from inside the house (through the gaps between the boards), so the lights that reach the
 ## room are made here too: blue flashes thrown in through the front window.
+##
+## In a network game the host plays it and tells when each part begins, each round and the policeman's fall; a mirror
+## plays the same parts from there and waits at the end of each. The car's later moves (the hood, the door, the drive:
+## `open_hood()` to `set_car_pose()`, `take_policeman_for_rise()`) are not sent from here: `NightFight` calls them
+## on every computer.
 
 signal finished
 ## Somebody outside says something (the policeman): the name for the subtitle and the line.
 signal said(speaker: String, text: String)
+## Something the other computers must show (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
 
 enum Phase { IDLE, APPROACH, DRIVE, ARRIVED, SHOOT, RADIO, HORDE, DOWN, SILENCE, DONE }
 
@@ -79,6 +86,8 @@ const SIREN_DB: float = 4.0
 const POLICEMAN_ID: int = 90
 
 var phase: Phase = Phase.IDLE
+## True on a joined player's computer: the parts begin when the host says so.
+var mirror: bool = false
 var shots_fired: int = 0
 var kills: int = 0
 ## One of the runners got hold of him.
@@ -127,6 +136,8 @@ var _fall_direction: Vector3 = Vector3.BACK
 var _dropped: bool = false
 var _horde_kills: int = 0
 var _prepared: bool = false
+var _told_drop: Transform3D = Transform3D.IDENTITY          # mirror: where the host's pistol fell
+var _drop_told: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -167,7 +178,7 @@ func is_running() -> bool:
 
 ## Starts the distant approach down the lane: muffled far-away siren swelling closer before the patrol car rolls in.
 func start_distant_approach() -> void:
-	if phase != Phase.IDLE:
+	if mirror or phase != Phase.IDLE:
 		return
 	prepare()
 	if not _prepared:
@@ -186,9 +197,12 @@ func start_distant_approach() -> void:
 
 ## The car sets off up the lane (or gently finishes a distant approach already underway).
 func start() -> void:
+	if mirror:
+		return
 	if phase == Phase.APPROACH:
 		# Already approaching from afar: let it smoothly finish the last stretch without jumping.
 		_time = maxf(_time, APPROACH_SEC - 1.6)
+		net_out.emit(&"hurry", [], 0)
 		return
 	if phase != Phase.IDLE:
 		return
@@ -318,6 +332,13 @@ func set_car_pose(pos: Vector3, yaw: float, pitch_dip: float = 0.0) -> void:
 
 ## The call from outside, when it has gone quiet.
 func call_out() -> void:
+	if mirror:
+		return
+	net_out.emit(&"call", [], 0)
+	_call_out()
+
+
+func _call_out() -> void:
 	said.emit(SPEAKER, LINE_HELP)
 	if _voice != null and policeman != null:
 		_voice.global_position = policeman.global_position + Vector3.UP * 0.4
@@ -394,6 +415,90 @@ func _set_phase(new_phase: Phase) -> void:
 	phase = new_phase
 	_time = 0.0
 	_done.clear()
+	if not mirror:
+		net_out.emit(&"phase", [int(new_phase), _clock, grabbed, _fall_direction], 0)
+
+
+# --------------------------------------------------------------------------------------------
+# The same scene on every computer
+# --------------------------------------------------------------------------------------------
+
+## What the host says (multiplayer contract).
+func net_in(what: StringName, args: Array, _from: int) -> void:
+	if not mirror:
+		return
+	match what:
+		&"phase":
+			_begin_phase(int(args[0]) as Phase, float(args[1]), bool(args[2]), args[3])
+		&"hurry":
+			if phase == Phase.APPROACH:
+				_time = maxf(_time, APPROACH_SEC - 1.6)
+		&"shot":
+			_show_round(_yard.actor_of(int(args[0])), args[1], float(args[2]), float(args[3]))
+		&"reload":
+			if _pistol != null:
+				_pistol.reload(RELOAD_SEC)
+		&"dropped":
+			_told_drop = args[0]
+			_drop_told = true
+			if _dropped and _pistol != null:
+				_pistol.global_transform = _told_drop
+		&"call":
+			_call_out()
+
+
+## On a mirror: the next part begins; what the last one still had to show is shown now.
+func _begin_phase(new_phase: Phase, clock: float, caught: bool, fall_direction: Vector3) -> void:
+	prepare()
+	if not _prepared:
+		return
+	if phase != Phase.IDLE:
+		_time = 1000.0
+		_show_phase(0.0)
+	_set_phase(new_phase)
+	_clock = clock
+	grabbed = caught
+	_fall_direction = fall_direction
+	match new_phase:
+		Phase.APPROACH, Phase.DRIVE:
+			_car.visible = true
+			set_car_solid(false)
+			if not _siren.playing:
+				_play_loop(_siren, &"siren")
+			_siren.volume_db = APPROACH_SIREN_DB_START if new_phase == Phase.APPROACH else SIREN_DB
+			_show_phase(0.0)
+		Phase.DOWN:
+			_aiming = false
+			_say_sound("man_scream", 4.0)
+		Phase.DONE:
+			finished.emit()
+
+
+## On a mirror: this part as far as its time has come. It never goes on to the next one by itself.
+func _show_phase(delta: float) -> void:
+	match phase:
+		Phase.APPROACH:
+			var share: float = clampf(_time / APPROACH_SEC, 0.0, 1.0)
+			_place_car_approach(share)
+			_siren.volume_db = lerpf(APPROACH_SIREN_DB_START, SIREN_DB, smoothstep(0.0, 1.0, share))
+		Phase.DRIVE:
+			_place_car(clampf(_time / DRIVE_SEC, 0.0, 1.0))
+			if _once("engine", maxf(DRIVE_SEC - _stream_length(_engine), 0.0)):
+				_engine.play()
+				sounds_played[&"engine"] = 1
+			if _once("solid", DRIVE_SEC):
+				set_car_solid(true)
+		Phase.ARRIVED:
+			_show_arrival()
+		Phase.SHOOT, Phase.HORDE:
+			if policeman != null and delta > 0.0:
+				_drive_gun(delta)
+		Phase.RADIO:
+			_aiming = false
+			_show_radio()
+		Phase.DOWN:
+			if _once("fall", FALL_AT):
+				_fall_down()
 
 
 func _once(key: String, at: float) -> bool:
@@ -411,6 +516,10 @@ func _process(delta: float) -> void:
 	_tick_beacon()
 	if _hood_light != null and _hood_working:
 		_hood_light.light_energy = 2.4 + 2.6 * absf(sin(_clock * 28.0))
+	if mirror:
+		_show_phase(delta)
+		_tick_policeman(delta)
+		return
 	match phase:
 		Phase.APPROACH:
 			var share: float = clampf(_time / APPROACH_SEC, 0.0, 1.0)
@@ -432,17 +541,7 @@ func _process(delta: float) -> void:
 				set_car_solid(true)
 				_set_phase(Phase.ARRIVED)
 		Phase.ARRIVED:
-			if _once("door", DOOR_AT):
-				_say_sound("car_door", 2.0, _car.global_position)
-				var tween: Tween = create_tween()
-				tween.tween_property(_door, "rotation:y", deg_to_rad(-float(_info.get("door_open_deg", 62.0))), DOOR_SEC) \
-						.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-			if _once("out", OUT_AT):
-				_step_out()
-			if _once("siren_off", SIREN_OFF_AT):
-				_siren.stop()
-			if _once("halt", HALT_AT):
-				said.emit(SPEAKER, LINE_HALT)
+			_show_arrival()
 			if _time >= SHOOT_AT:
 				_set_phase(Phase.SHOOT)
 		Phase.SHOOT:
@@ -456,9 +555,7 @@ func _process(delta: float) -> void:
 				_aiming = false
 				_set_phase(Phase.RADIO)
 		Phase.RADIO:
-			if _once("say", RADIO_SAY_AT):
-				said.emit(SPEAKER, LINE_RADIO)
-				_say_sound("radio_chatter", -3.0)
+			_show_radio()
 			if _time >= HORDE_AT:
 				_yard.send_horde(HORDE_FROM, policeman.global_position, true)
 				_set_phase(Phase.HORDE)
@@ -485,9 +582,7 @@ func _process(delta: float) -> void:
 					_aiming = true
 					_fire(null, false)
 			if _once("fall", FALL_AT):
-				_aiming = false
-				_fall = 0.0
-				policeman.collision_layer = 0
+				_fall_down()
 				for actor: ZombieActor in _yard.horde:
 					if actor.is_holding():
 						actor.feed()
@@ -500,6 +595,32 @@ func _process(delta: float) -> void:
 				_set_phase(Phase.DONE)
 				finished.emit()
 	_tick_policeman(delta)
+
+
+func _show_arrival() -> void:
+	if _once("door", DOOR_AT):
+		_say_sound("car_door", 2.0, _car.global_position)
+		var tween: Tween = create_tween()
+		tween.tween_property(_door, "rotation:y", deg_to_rad(-float(_info.get("door_open_deg", 62.0))), DOOR_SEC) \
+				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _once("out", OUT_AT):
+		_step_out()
+	if _once("siren_off", SIREN_OFF_AT):
+		_siren.stop()
+	if _once("halt", HALT_AT):
+		said.emit(SPEAKER, LINE_HALT)
+
+
+func _show_radio() -> void:
+	if _once("say", RADIO_SAY_AT):
+		said.emit(SPEAKER, LINE_RADIO)
+		_say_sound("radio_chatter", -3.0)
+
+
+func _fall_down() -> void:
+	_aiming = false
+	_fall = 0.0
+	policeman.collision_layer = 0
 
 
 # --------------------------------------------------------------------------------------------
@@ -881,12 +1002,15 @@ func _drive_gun(delta: float) -> void:
 	var shoulder: Vector3 = policeman.global_position + Vector3.UP * 1.38
 	_aim = (point - shoulder).normalized()
 	_aiming = _reload_left <= 0.0
+	if mirror:
+		return          # his rounds come from the host
 	if _shot_left > 0.0 or _reload_left > 0.0 or not _facing(point, 0.14):
 		return
 	if _in_magazine <= 0:
 		_in_magazine = MAGAZINE
 		_reload_left = RELOAD_SEC
 		_pistol.reload(RELOAD_SEC)
+		net_out.emit(&"reload", [], 0)
 		return
 	_shot_left = _rng.randf_range(SHOT_GAP.x, SHOT_GAP.y)
 	_fire(target, head)
@@ -912,14 +1036,10 @@ func _nearest_target() -> ZombieActor:
 
 ## A round: the flash, the report, and what it does to `target` (null = into the air).
 func _fire(target: ZombieActor, head: bool) -> void:
-	shots_fired += 1
 	_in_magazine -= 1
-	_pistol.fire(false)
-	var player: AudioStreamPlayer3D = _shot_players[shots_fired % _shot_players.size()]
-	player.global_position = policeman.global_position + Vector3.UP * 1.4
-	player.pitch_scale = _rng.randf_range(0.95, 1.05)
-	player.play()
-	sounds_played[&"shot"] = int(sounds_played.get(&"shot", 0)) + 1
+	var pitch: float = _rng.randf_range(0.95, 1.05)
+	_flash(pitch)
+	net_out.emit(&"shot", [_yard.code_of(target), _aim, policeman.rotation.y, pitch], 0)
 	var wide: bool = phase == Phase.HORDE and _horde_kills >= HORDE_KILLS
 	if target == null or wide or _rng.randf() < MISS_SHARE:
 		return
@@ -932,6 +1052,28 @@ func _fire(target: ZombieActor, head: bool) -> void:
 		kills += 1
 		if phase == Phase.HORDE:
 			_horde_kills += 1
+
+
+func _flash(pitch: float) -> void:
+	shots_fired += 1
+	_pistol.fire(false)
+	var player: AudioStreamPlayer3D = _shot_players[shots_fired % _shot_players.size()]
+	player.global_position = policeman.global_position + Vector3.UP * 1.4
+	player.pitch_scale = pitch
+	player.play()
+	sounds_played[&"shot"] = int(sounds_played.get(&"shot", 0)) + 1
+
+
+## On a mirror: a round of the host's policeman. What it does to `target` comes with the yard's hits.
+func _show_round(target: ZombieActor, aim: Vector3, yaw: float, pitch: float) -> void:
+	if policeman == null or not policeman.visible:
+		return
+	_aim = aim
+	_aiming = true
+	policeman.add_look(wrapf(yaw - policeman.rotation.y, -PI, PI), 0.0)
+	if target != null:
+		_hits[target.get_instance_id()] = 1
+	_flash(pitch)
 
 
 func _tick_policeman(delta: float) -> void:
@@ -952,6 +1094,10 @@ func _tick_policeman(delta: float) -> void:
 			_pistol.top_level = false
 			_pistol.reparent(self, true)
 			_pistol.global_transform = Transform3D(Basis(Vector3.UP, _rng.randf() * TAU) * Basis(Vector3.BACK, PI * 0.5), _ground(where) + Vector3.UP * 0.02)
+			if _drop_told:
+				_pistol.global_transform = _told_drop
+			if not mirror:
+				net_out.emit(&"dropped", [_pistol.global_transform], 0)
 		return
 	var hold_now: CharacterItemHold = policeman.rig.item_hold() if policeman.rig != null else null
 	if hold_now == null or hold_now.card == null:

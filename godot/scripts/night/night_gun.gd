@@ -8,6 +8,9 @@ extends Node3D
 signal fired(origin: Vector3, direction: Vector3)
 ## A round passed through a zombie into another target behind it.
 signal penetrated_hit(killed_second: bool)
+## Multiplayer hook (multiplayer_contract.md): what the others should see this gun do. Every message starts with the id
+## of the player whose gun it is; the host passes a joined player's messages on to the rest.
+signal net_out(what: StringName, args: Array, except: int)
 
 const VIEW_HOLD: Vector3 = Vector3(0.05, -0.19, -0.25)
 const VIEW_LOWERED: Vector3 = Vector3(0.20, -0.40, -0.28)
@@ -54,6 +57,12 @@ const BLOOM_CLOSE: float = 6.0
 const HIT_FLASH_SECONDS: float = 0.22
 const SHOVE_ANIM_SECONDS: float = 0.28
 const POINT_BLANK_DISTANCE: float = 3.5
+## An empty magazine is changed by itself this long after the last shot (s), when there are rounds left.
+const AUTO_RELOAD_DELAY: float = 0.35
+## The most one frame counts towards it, so that a long frame does not skip the empty click.
+const AUTO_RELOAD_STEP: float = 0.05
+## From this share of a reload on the new magazine is in: breaking the reload off no longer takes the rounds back.
+const RELOAD_IN_SHARE: float = 0.75
 
 var has_gun: bool = false
 ## The right button is held with nothing else to do on it (the game sets it).
@@ -81,6 +90,13 @@ var penetrations: int = 0
 var bullet_holes_placed: int = 0
 ## Shared combat feedback bundle (trauma shake, hit-stop, kill audio, blood).
 var feedback: FightFeedback = null
+## True on a joined player's computer.
+var mirror: bool = false
+## The local player's participant id, and the pistols of the others by theirs (`set_others`).
+var player_id: int = 1
+var remote_guns: Dictionary[int, RemoteGun] = {}
+## True while a round of this player's own is finding what it hits.
+var in_shot: bool = false
 
 var _player: PlayerController = null
 var _yard: NightYard = null
@@ -100,6 +116,9 @@ var _take_from: Transform3D = Transform3D.IDENTITY
 var _fire_left: float = 0.0
 var _reload_left: float = 0.0
 var _reload_total: float = 1.25
+var _reload_moved: int = 0
+var _empty_for: float = 0.0
+var _low_sent: bool = false
 var _recoil_offset: Vector2 = Vector2.ZERO
 var _recoil_vel: Vector2 = Vector2.ZERO
 var _lowered: float = 0.0
@@ -151,6 +170,53 @@ func _layer(layer_name: String, stream: AudioStream, volume_db: float, voices: i
 	return player
 
 
+## The pistols of the other real players: `players` by participant id (the local one is skipped). Call it again when
+## somebody joins or leaves.
+func set_others(players: Dictionary[int, PlayerController], my_id: int) -> void:
+	player_id = my_id
+	for id: int in remote_guns.keys():
+		if not players.has(id) or id == my_id:
+			if is_instance_valid(remote_guns[id]):
+				remote_guns[id].queue_free()
+			remote_guns.erase(id)
+	for id: int in players:
+		if id == my_id or remote_guns.has(id) or not is_instance_valid(players[id]):
+			continue
+		var remote: RemoteGun = RemoteGun.new()
+		remote.name = "RemoteGun_%d" % id
+		remote.audio = _audio
+		remote.yard = _yard
+		add_child(remote)
+		remote.show_for(players[id])
+		remote_guns[id] = remote
+
+
+## What somebody else's gun did (see `net_out`); the host passes it on.
+func net_in(what: StringName, args: Array, from: int) -> void:
+	var who: int = int(args[0]) if mirror else from
+	var passed: Array = args.duplicate()
+	passed[0] = who
+	if not mirror:
+		net_out.emit(what, passed, from)
+	var remote: RemoteGun = remote_guns.get(who, null)
+	if remote == null:
+		return
+	match what:
+		&"gun_out":
+			remote.set_out(bool(args[1]))
+		&"shot":
+			remote.set_out(true)
+			remote.shoot(args[1], args[2], args[3], bool(args[4]))
+		&"reload":
+			remote.reload()
+		&"reload_off":
+			remote.cancel_reload()
+		&"swing":
+			remote.shove()
+		&"low":
+			remote.set_low(bool(args[1]))
+
+
 ## The gun is fired out in the open (the yard, the lane), not in the room.
 func outside() -> bool:
 	return _yard != null and _yard.is_dark() and _player != null and _player.global_position.z > _yard.door_face().z + 0.3
@@ -179,12 +245,15 @@ func take(from: Transform3D) -> void:
 		hold.weight = 0.0
 		hold.goal = from
 	_audio.play(&"slide_rack", -7.0)
+	net_out.emit(&"gun_out", [player_id, true], 0)
 
 
-## Plays a snappy melee pistol-whip sweep on the viewmodel.
+## Plays a snappy melee pistol-whip sweep on the viewmodel. It breaks a reload off.
 func trigger_shove() -> void:
 	if has_gun and not _busy and not locked:
+		cancel_reload()
 		_shove_t = 0.0
+		net_out.emit(&"swing", [player_id], 0)
 
 
 ## The hands are busy with something else (the phone, the cards, a machine, the menu): the gun hangs low and stays
@@ -268,7 +337,10 @@ func fire() -> bool:
 	var spread: float = (_config.spread_moving_deg if moving else _config.spread_deg) * (1.0 + bloom * BLOOM_SPREAD) \
 			* lerpf(1.0, AIM_SPREAD_SCALE, _aim)
 	var aim: Vector3 = _scatter(-camera.global_basis.z, spread)
-	_shoot_ray(camera.global_position, aim)
+	in_shot = true
+	var trace_end: Vector3 = _shoot_ray(camera.global_position, aim)
+	in_shot = false
+	net_out.emit(&"shot", [player_id, camera.global_position, aim, trace_end, rounds == 0], 0)
 	bloom = minf(bloom + BLOOM_PER_SHOT, 1.0)
 	_punch = FOV_PUNCH
 	var scale_aim: float = lerpf(1.0, AIM_KICK_SCALE, _aim)
@@ -292,13 +364,40 @@ func reload() -> bool:
 	spare -= moved
 	if endless:
 		spare = _config.magazine_size * SPARE_MAGAZINES
+	_reload_moved = moved
 	_reload_total = maxf(_config.reload_seconds, 0.4)
 	_reload_left = _reload_total
 	_empty_clicked = false
 	_queued = false
 	if _pistol != null:
 		_pistol.reload(_reload_total)
+	net_out.emit(&"reload", [player_id], 0)
 	return true
+
+
+## Breaks a running reload off: the rounds go back to the pocket unless the new magazine is already in.
+func cancel_reload() -> void:
+	if _reload_left <= 0.0:
+		return
+	if reload_progress() < RELOAD_IN_SHARE:
+		rounds = maxi(rounds - _reload_moved, 0)
+		if not endless:
+			spare += _reload_moved
+		if _pistol != null:
+			_pistol.cancel_reload()
+		net_out.emit(&"reload_off", [player_id], 0)
+	_reload_left = 0.0
+
+
+## The magazine is empty and there is another one: it is changed without a key, a moment after the last shot.
+func _tick_auto_reload(delta: float) -> void:
+	if rounds > 0 or spare <= 0 or _busy or locked or _take_t >= 0.0 or _reload_left > 0.0 or _shove_t >= 0.0:
+		_empty_for = 0.0
+		return
+	_empty_for += minf(delta, AUTO_RELOAD_STEP)
+	if _empty_for >= AUTO_RELOAD_DELAY:
+		_empty_for = 0.0
+		reload()
 
 
 ## "8 / 16" for the corner of the screen, "Přebíjím…" while swapping magazines, or "" without a gun.
@@ -319,7 +418,8 @@ func look_scale() -> float:
 	return lerpf(1.0, AIM_LOOK_SCALE, _aim)
 
 
-func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
+## Follows a round along `aim` and answers what it hits. Returns where it ended.
+func _shoot_ray(origin: Vector3, aim: Vector3) -> Vector3:
 	last_hit = ""
 	var end: Vector3 = origin + aim * _config.range_m
 	var seg_origin: Vector3 = origin
@@ -379,6 +479,7 @@ func _shoot_ray(origin: Vector3, aim: Vector3) -> void:
 			_audio.play_at(&"hit_ground", hit_pos, -4.0, _rng.randf_range(0.9, 1.15), 3.0)
 		break
 	_tracer(_pistol.muzzle_world(), trace_end)
+	return trace_end
 
 
 ## Leaves a small dark bullet mark on wood/stone/snow, ring-buffered up to `max_bullet_holes`.
@@ -424,12 +525,18 @@ func _get_hole_mesh() -> QuadMesh:
 	return _hole_mesh_cache
 
 
-## A short bright streak along the round's way (from a little ahead of the muzzle), gone in a blink.
 func _tracer(from: Vector3, to: Vector3) -> void:
+	if draw_tracer(self, from, to):
+		tracers += 1
+
+
+## A short bright streak along a round's way (from a little ahead of the muzzle), gone in a blink. False when the way
+## is too short for one.
+static func draw_tracer(parent: Node3D, from: Vector3, to: Vector3) -> bool:
 	var way: Vector3 = to - from
 	var length: float = way.length()
 	if length < TRACER_SKIP + 0.5:
-		return
+		return false
 	var streak: MeshInstance3D = MeshInstance3D.new()
 	streak.name = "Tracer"
 	var box: BoxMesh = BoxMesh.new()
@@ -443,17 +550,21 @@ func _tracer(from: Vector3, to: Vector3) -> void:
 	box.material = mat
 	streak.mesh = box
 	streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(streak)
+	parent.add_child(streak)
 	var start: Vector3 = from + way / length * TRACER_SKIP
 	streak.look_at_from_position((start + to) * 0.5, to, Vector3.UP if absf(way.y / length) < 0.99 else Vector3.RIGHT)
-	tracers += 1
 	var tween: Tween = streak.create_tween()
 	tween.tween_property(mat, "albedo_color:a", 0.0, TRACER_SECONDS)
 	tween.tween_callback(streak.queue_free)
+	return true
+
+
+func _puff(point: Vector3, normal: Vector3, snow: bool = false) -> void:
+	draw_puff(self, point, normal, snow)
 
 
 ## A little dust where a round hits wood or stone, a bigger burst of snow where it lands in snow.
-func _puff(point: Vector3, normal: Vector3, snow: bool = false) -> void:
+static func draw_puff(parent: Node3D, point: Vector3, normal: Vector3, snow: bool) -> void:
 	var puff: GPUParticles3D = GPUParticles3D.new()
 	puff.amount = 24 if snow else 10
 	puff.lifetime = 0.7 if snow else 0.45
@@ -476,10 +587,10 @@ func _puff(point: Vector3, normal: Vector3, snow: bool = false) -> void:
 	mat.albedo_color = SNOW_PUFF_COLOR if snow else Color(0.62, 0.52, 0.40)
 	quad.material = mat
 	puff.draw_pass_1 = quad
-	add_child(puff)
+	parent.add_child(puff)
 	puff.global_position = point + normal * 0.01
 	puff.emitting = true
-	get_tree().create_timer(1.2).timeout.connect(puff.queue_free)
+	parent.get_tree().create_timer(1.2).timeout.connect(puff.queue_free)
 
 
 func _scatter(direction: Vector3, spread_deg: float) -> Vector3:
@@ -511,6 +622,10 @@ func _process(delta: float) -> void:
 		_shove_t += delta / SHOVE_ANIM_SECONDS
 		if _shove_t >= 1.0:
 			_shove_t = -1.0
+	_tick_auto_reload(delta)
+	if (_busy or locked) != _low_sent:
+		_low_sent = _busy or locked
+		net_out.emit(&"low", [player_id, _low_sent], 0)
 	# Second-order damped recoil spring on the view angle; camera shake itself lives in `FightFeedback`.
 	if _recoil_offset.length_squared() > 0.00000001 or _recoil_vel.length_squared() > 0.00001:
 		var old_offset: Vector2 = _recoil_offset

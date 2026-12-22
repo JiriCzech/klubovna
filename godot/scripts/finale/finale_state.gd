@@ -5,6 +5,10 @@ extends RefCounted
 ## clock; everything that follows comes back as signals. Nothing here can make the party win.
 ##
 ## Ids: survivors and zombies have their own ids (> 0), given by the caller.
+##
+## In a network game every real player is a survivor under their participant id. On a joined player's computer the
+## state is a `mirror`: who is held, bitten, freed or dead comes only through `show_*()`; the clock just runs a grab's
+## time down for the picture.
 
 signal survivor_grabbed(survivor_id: int, zombie_id: int)
 signal survivor_bitten(survivor_id: int, zombie_id: int, bites: int)
@@ -31,6 +35,8 @@ var zombies: Dictionary[int, Dictionary] = {}
 var ammo: Dictionary[int, Vector2i] = {}
 var kills: int = 0
 var time: float = 0.0
+## True on a joined player's computer: nothing here is decided, only shown.
+var mirror: bool = false
 var _party_dead_sent: bool = false
 
 
@@ -184,13 +190,13 @@ func _kill_zombie(zombie_id: int) -> void:
 	info["alive"] = false
 	kills += 1
 	var victim: int = int(info["holding"])
-	if victim != 0:
+	if victim != 0 and not mirror:
 		_free(victim, zombie_id)
 
 
 ## A zombie takes hold of a survivor: only a free survivor (not just freed) and a free living zombie.
 func grab(zombie_id: int, survivor_id: int) -> bool:
-	if not zombie_alive(zombie_id) or holding(zombie_id) != 0 or not is_free(survivor_id):
+	if mirror or not zombie_alive(zombie_id) or holding(zombie_id) != 0 or not is_free(survivor_id):
 		return false
 	var info: Dictionary = survivors[survivor_id]
 	if float(info["immune"]) > 0.0:
@@ -210,7 +216,7 @@ func grab(zombie_id: int, survivor_id: int) -> bool:
 ## The zombie lets go (shoved off, staggered by a hit): the survivor is free again, the bites stay.
 func release(zombie_id: int) -> void:
 	var victim: int = holding(zombie_id)
-	if victim != 0:
+	if victim != 0 and not mirror:
 		_free(victim, zombie_id)
 
 
@@ -241,7 +247,7 @@ func struggle(survivor_id: int) -> void:
 
 ## Kills a survivor at once (a fall in the arena is not possible; this is for tests and the director's end).
 func kill_survivor(survivor_id: int) -> void:
-	if not is_alive(survivor_id):
+	if mirror or not is_alive(survivor_id):
 		return
 	_die(survivor_id, held_by(survivor_id))
 
@@ -255,6 +261,9 @@ func step(delta: float) -> void:
 				info["immune"] = maxf(float(info["immune"]) - delta, 0.0)
 			Life.GRABBED:
 				info["grab_left"] = float(info["grab_left"]) - delta
+				if mirror:
+					info["grab_left"] = maxf(float(info["grab_left"]), 0.0)
+					continue
 				info["bite_left"] = float(info["bite_left"]) - delta
 				if float(info["bite_left"]) <= 0.0:
 					info["bite_left"] = lerpf(config.bite_interval, config.bite_interval * 0.55, grab_progress(id))
@@ -281,3 +290,57 @@ func _die(survivor_id: int, zombie_id: int) -> void:
 	if living_count() == 0 and not _party_dead_sent:
 		_party_dead_sent = true
 		party_dead.emit()
+
+
+## Somebody dropped out of the game: they count neither among the living nor among the dead.
+func remove_survivor(survivor_id: int) -> void:
+	if not survivors.has(survivor_id):
+		return
+	var holder: int = held_by(survivor_id)
+	if holder != 0 and zombies.has(holder):
+		zombies[holder]["holding"] = 0
+	survivors.erase(survivor_id)
+	ammo.erase(survivor_id)
+
+
+## How much longer the one who is held lives without help (s).
+func grab_left(survivor_id: int) -> float:
+	return float(survivors[survivor_id]["grab_left"]) if survivors.has(survivor_id) else 0.0
+
+
+# --------------------------------------------------------------------------------------------
+# On a mirror: what the host says
+# --------------------------------------------------------------------------------------------
+
+func show_grab(survivor_id: int, zombie_id: int, left: float, total: float, bites: int) -> void:
+	if not survivors.has(survivor_id):
+		return
+	var info: Dictionary = survivors[survivor_id]
+	info["life"] = Life.GRABBED
+	info["held_by"] = zombie_id
+	info["grab_total"] = total
+	info["grab_left"] = left
+	info["struggle"] = 0.0
+	info["bites"] = bites
+	survivor_grabbed.emit(survivor_id, zombie_id)
+
+
+func show_bite(survivor_id: int, zombie_id: int, bites: int, left: float) -> void:
+	if not survivors.has(survivor_id):
+		return
+	survivors[survivor_id]["bites"] = bites
+	survivors[survivor_id]["grab_left"] = left
+	survivor_bitten.emit(survivor_id, zombie_id, bites)
+
+
+func show_freed(survivor_id: int, zombie_id: int) -> void:
+	if life_of(survivor_id) != Life.GRABBED:
+		return
+	survivors[survivor_id]["life"] = Life.ALIVE
+	survivors[survivor_id]["held_by"] = 0
+	survivor_freed.emit(survivor_id, zombie_id)
+
+
+func show_death(survivor_id: int, zombie_id: int) -> void:
+	if is_alive(survivor_id):
+		_die(survivor_id, zombie_id)

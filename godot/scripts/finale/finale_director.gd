@@ -22,6 +22,8 @@ var config: FinaleConfig = null
 ## Seconds since the party left the house (the director's clock).
 var time: float = 0.0
 var running: bool = false
+## More players, more of the dead: 1.0 is the game for one. The phase's count grows and the gaps shrink by it.
+var crowd_factor: float = 1.0
 var spawned: int = 0
 var _gap_left: float = 0.0
 var _queue: Array[Dictionary] = []
@@ -50,7 +52,7 @@ func target_count(kills: int) -> int:
 	if time < config.quiet_seconds:
 		return 0
 	var index: int = phase()
-	var target: float = float(config.phase_targets[mini(index, config.phase_targets.size() - 1)]) + float(kills) * config.target_per_kill
+	var target: float = float(config.phase_targets[mini(index, config.phase_targets.size() - 1)]) * crowd_factor + float(kills) * config.target_per_kill
 	var last: int = config.phase_starts.size() - 1
 	if index == last:
 		target += (time - config.phase_starts[last]) / 60.0 * config.doom_growth_per_minute
@@ -74,7 +76,7 @@ func step(delta: float, alive: int, kills: int) -> Array[Dictionary]:
 		var index: int = phase()
 		var groups: Array = GROUPS_BY_PHASE[mini(index, GROUPS_BY_PHASE.size() - 1)]
 		out.append({"group": String(groups[_rng.randi_range(0, groups.size() - 1)]), "runner": index >= RUNNER_PHASE and _rng.randf() < config.runner_share})
-		_gap_left = config.phase_spawn_gaps[mini(index, config.phase_spawn_gaps.size() - 1)]
+		_gap_left = config.phase_spawn_gaps[mini(index, config.phase_spawn_gaps.size() - 1)] / maxf(crowd_factor, 0.1)
 	spawned += out.size()
 	return out
 
@@ -84,7 +86,7 @@ func cut_off() -> bool:
 	if _cut_off_sent or not running:
 		return false
 	_cut_off_sent = true
-	for index: int in range(CUT_OFF_CROWD):
+	for index: int in range(roundi(float(CUT_OFF_CROWD) * crowd_factor)):
 		_queue.append({"at": time + CUT_OFF_GAP * float(index), "group": "road", "runner": index == 0})
 	return true
 

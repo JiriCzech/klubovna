@@ -5,6 +5,12 @@ extends Node3D
 ## the pane comes in (shards, a shriek, the view jolts) and the arms grope through the hole for whoever is in the
 ## room, lunging at anyone who comes near, less and less far as the boards go up, until they shut it out.
 ## `NightTurn` gives the timing, `NightYard` the body, `NightBoards` the window and its boards.
+##
+## In a network game the host's window decides; a mirror shows the same cracks, break and lunges when it is told, and
+## the body itself comes with the yard's packed bodies.
+
+## Something the other computers must show (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
 
 const THUMP_FILES: PackedStringArray = ["res://assets/sounds/police/door_bang_1.ogg", "res://assets/sounds/police/door_bang_2.ogg",
 		"res://assets/sounds/police/door_bang_3.ogg"]
@@ -51,6 +57,11 @@ var broken: bool = false
 var sealed: bool = false
 var lunges: int = 0
 var shake: float = 0.0
+## True on a joined player's computer.
+var mirror: bool = false
+## Everybody the arms may go for: a function that gives their bodies (an Array of Node3D). Without one there is only
+## this computer's own player, whose view the scene also shakes.
+var everybody: Callable = Callable()
 
 var _yard: NightYard = null
 var _boards: NightBoards = null
@@ -101,8 +112,13 @@ func setup(yard: NightYard, boards: NightBoards, player: PlayerController) -> vo
 
 ## A blow on the glass from outside: the figure is there (it comes with the first one), the pane cracks.
 func blow() -> void:
-	if broken:
+	if broken or mirror:
 		return
+	net_out.emit(&"blow", [blows, _rng.state], 0)
+	_show_blow()
+
+
+func _show_blow() -> void:
 	_come()
 	var spec: Dictionary = BLOWS[mini(blows, BLOWS.size() - 1)]
 	blows += 1
@@ -116,8 +132,13 @@ func blow() -> void:
 
 ## The pane comes in and the arms with it.
 func break_in() -> void:
-	if broken:
+	if broken or mirror:
 		return
+	net_out.emit(&"break", [_rng.state], 0)
+	_show_break()
+
+
+func _show_break() -> void:
 	broken = true
 	_come()
 	_boards.break_glass()
@@ -130,6 +151,8 @@ func break_in() -> void:
 	_audio.play_at(&"z_screech_1" if _rng.randf() < 0.5 else &"z_screech_2", _centre, 1.0, _rng.randf_range(0.92, 1.02), 5.0)
 	shake = maxf(shake, SHAKE_BREAK)
 	_yard.reach_through_window(_centre, _inward)
+	if mirror:
+		return
 	# From now on the scene moves the body itself (it leans into the wall's opening, where its own steps would
 	# not let it).
 	if _figure != null:
@@ -145,12 +168,35 @@ func break_in() -> void:
 
 ## Every board holds: the arms are shut out (the game leaves the hands on the boards from outside).
 func seal() -> void:
+	if mirror:
+		return
 	sealed = true
+	net_out.emit(&"seal", [], 0)
 	if _figure != null and broken:
 		var back: Vector3 = _centre - _inward * _yard.window_stand()
 		_figure.global_position = Vector3(back.x, _stand_y, back.z)
 		_figure.velocity = Vector3.ZERO
 		_figure.collision_mask = ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PLAYER
+
+
+## What the host says (multiplayer contract). `_rng.state` comes along, so the cracks and the sounds are the same.
+func net_in(what: StringName, args: Array, _from: int) -> void:
+	if not mirror:
+		return
+	match what:
+		&"blow":
+			blows = int(args[0])
+			_rng.state = int(args[1])
+			_show_blow()
+		&"break":
+			if not broken:
+				_rng.state = int(args[0])
+				_show_break()
+		&"seal":
+			sealed = true
+		&"lunge":
+			_rng.state = int(args[1])
+			_show_lunge(float(args[0]) >= 1.0)
 
 
 ## The body at the window, null before the first blow.
@@ -166,7 +212,7 @@ func _come() -> void:
 func _process(delta: float) -> void:
 	_clock += delta
 	_tick_shake(delta)
-	if sealed or _figure == null or not _figure.is_active() or _figure.action == null:
+	if mirror or sealed or _figure == null or not _figure.is_active() or _figure.action == null:
 		return
 	if not broken:
 		# Waiting at the glass; the hands land on it with each blow.
@@ -183,25 +229,23 @@ func _process(delta: float) -> void:
 ## The arms go for whoever is in the room: after their chest as far as the hole lets them, never still, and all
 ## the way in when somebody comes near.
 func _grope(delta: float) -> void:
-	var to: Vector3 = _player.global_position + Vector3.UP * 1.25 - _centre
-	var near: bool = to.dot(_inward) < LUNGE_NEAR and absf(to.dot(_right)) < 1.0
+	var to: Vector3 = nearest_player().global_position + Vector3.UP * 1.25 - _centre
+	var near: bool = _is_near(to)
 	_lunge_wait -= delta
 	_rattle_wait -= delta
 	if _lunge_t < 0.0 and near and _lunge_wait <= 0.0:
 		_lunge_t = 0.0
 		_lunge_strength = 1.0
 		_lunge_wait = _rng.randf_range(LUNGE_GAP.x, LUNGE_GAP.y)
-		lunges += 1
-		shake = maxf(shake, SHAKE_LUNGE)
-		_audio.play_at(StringName("z_attack_%d" % _rng.randi_range(1, 5)), _centre, 0.0, _rng.randf_range(0.92, 1.05), 4.0)
-		_play_file(RATTLE_FILE, -2.0, _rng.randf_range(0.9, 1.1))
+		net_out.emit(&"lunge", [_lunge_strength, _rng.state], 0)
+		_show_lunge(true)
 	elif _lunge_t < 0.0 and _rattle_wait <= 0.0:
 		# Nobody near: it throws itself at the frame now and then all the same.
 		_rattle_wait = _rng.randf_range(RATTLE_GAP.x, RATTLE_GAP.y)
 		_lunge_t = 0.0
 		_lunge_strength = 0.45
-		_audio.play_at(StringName("z_snarl_%d" % _rng.randi_range(1, 4)), _centre, -2.0, _rng.randf_range(0.92, 1.05), 4.0)
-		_play_file(RATTLE_FILE, -6.0, _rng.randf_range(0.95, 1.15))
+		net_out.emit(&"lunge", [_lunge_strength, _rng.state], 0)
+		_show_lunge(false)
 	var lunge: float = 0.0
 	if _lunge_t >= 0.0:
 		_lunge_t += delta / LUNGE_SECONDS
@@ -226,9 +270,43 @@ func _grope(delta: float) -> void:
 	_stand_at = Vector3(stand.x, _stand_y, stand.z)
 
 
+## The one of `everybody` nearest to the window.
+func nearest_player() -> Node3D:
+	var best: Node3D = _player
+	if not everybody.is_valid():
+		return best
+	var best_gap: float = INF
+	for body: Node3D in everybody.call():
+		if not is_instance_valid(body) or not body.is_inside_tree():
+			continue
+		var gap: float = body.global_position.distance_squared_to(_centre)
+		if gap < best_gap:
+			best_gap = gap
+			best = body
+	return best
+
+
+## `to`: from the window's middle to somebody's chest.
+func _is_near(to: Vector3) -> bool:
+	return to.dot(_inward) < LUNGE_NEAR and absf(to.dot(_right)) < 1.0
+
+
+## The sound of a lunge, at somebody (`at_player`) or at the frame; the view jolts for the one who stands there.
+func _show_lunge(at_player: bool) -> void:
+	if at_player:
+		lunges += 1
+		if _is_near(_player.global_position + Vector3.UP * 1.25 - _centre):
+			shake = maxf(shake, SHAKE_LUNGE)
+		_audio.play_at(StringName("z_attack_%d" % _rng.randi_range(1, 5)), _centre, 0.0, _rng.randf_range(0.92, 1.05), 4.0)
+		_play_file(RATTLE_FILE, -2.0, _rng.randf_range(0.9, 1.1))
+	else:
+		_audio.play_at(StringName("z_snarl_%d" % _rng.randi_range(1, 4)), _centre, -2.0, _rng.randf_range(0.92, 1.05), 4.0)
+		_play_file(RATTLE_FILE, -6.0, _rng.randf_range(0.95, 1.15))
+
+
 ## Once the pane is gone the body is held where the scene wants it, after its own physics step.
 func _physics_process(_delta: float) -> void:
-	if broken and not sealed and _figure != null and _figure.is_active():
+	if broken and not sealed and not mirror and _figure != null and _figure.is_active():
 		_figure.global_position = _stand_at
 		_figure.velocity = Vector3.ZERO
 

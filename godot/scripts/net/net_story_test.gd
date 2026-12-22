@@ -13,8 +13,34 @@ func _init(test: NetAutotest) -> void:
 	me = Net.my_id()
 
 
-func run() -> void:
-	await clubhouse()
+## `part`: "clubhouse", "cards", ... or "" for everything. Parts run alone so that several can run side by side.
+func run(part: String = "") -> void:
+	await t.until("the others are seen", func() -> bool:
+		for id: int in others():
+			if body_of(id) == null or not body_of(id).visible:
+				return false
+		return true)
+	await t.together("start")
+	if part.is_empty() or part == "clubhouse":
+		await clubhouse()
+	if part.is_empty() or part == "cards":
+		await cards()
+	var dark: NetNightTest = NetNightTest.new(t) if self is not NetNightTest else null
+	match part:
+		"":
+			await dark.evening_turn()
+			await dark.crate()
+			await dark.the_fight(0)
+		"night":
+			await dark.evening_turn()
+		"leave":
+			await leaving()
+		"crate":
+			await dark.skip_to_sealed()
+			await dark.crate()
+		"fight", "death", "lost":
+			await dark.skip_to_call()
+			await dark.the_fight({"fight": 0, "death": 1, "lost": Net.players.size()}[part])
 
 
 func others() -> Array[int]:
@@ -38,12 +64,6 @@ func body_of(id: int) -> PlayerController:
 
 
 func clubhouse() -> void:
-	await t.until("the others are seen", func() -> bool:
-		for id: int in others():
-			if body_of(id) == null or not body_of(id).visible:
-				return false
-		return true)
-	await t.together("start")
 	await t.shot("start")
 	for id: int in others():
 		t.check(body_of(id).global_position.distance_to(player().global_position) > 0.45, "player %d stands apart" % id)
@@ -136,3 +156,113 @@ func clubhouse() -> void:
 		g.call("_leave_station")
 	await t.until("the arcade is free", func() -> bool: return not (g.get("_station_users") as Dictionary).has(&"arcade"))
 	await t.together("end of the clubhouse")
+
+
+## The box goes to the table, all sit down, the last player pulls the lid off, and a whole round is played with
+## a brain for each player. Nobody may learn another player's cards.
+func cards() -> void:
+	await sit_and_open()
+	await t.together("cards out")
+	var table: CardTable = g.get("_card_table")
+	var rules: CardGameRules = g.get("_card_rules")
+	var last: int = Net.players.size()
+	table.pace = 4.0
+	var seat: int = table.local_seat
+	var brain: CardGameAI = CardGameAI.new(seat, rules.seat_count, 100 + me, {"call_at": 9, "max_unknown": 1, "patience": 2}, rules.config)
+	rules.happened.connect(brain.observe)
+	var strange: Array[String] = []
+	rules.secret.connect(func(to: int, event: Dictionary) -> void:
+		if to == seat:
+			brain.learn(event)
+		elif rules is CardRulesMirror:
+			strange.append(JSON.stringify(event)))
+	var events: Dictionary[String, int] = {}
+	rules.happened.connect(func(event: Dictionary) -> void:
+		events[String(event["type"])] = int(events.get(String(event["type"]), 0)) + 1)
+	var end: int = Time.get_ticks_msec() + 60000
+	var pictured: bool = false
+	while not events.has("score_written") and Time.get_ticks_msec() < end:
+		await t.wait(0.2)
+		var by_hand: String = String({CardGameRules.Phase.BOXED: "shuffle", CardGameRules.Phase.DEAL: "deal",
+				CardGameRules.Phase.SCORE: "write_score"}.get(rules.phase, ""))
+		if not by_hand.is_empty():
+			if me == last:
+				rules.request(seat, {"cmd": by_hand})
+			continue
+		if not pictured and rules.phase == CardGameRules.Phase.PLAY:
+			pictured = true
+			await t.shot("cards_play")
+		var command: Dictionary = brain.next_command(rules.view_for(seat))
+		if not command.is_empty():
+			rules.request(seat, command)
+	t.say("events " + JSON.stringify(events))
+	t.check(events.has("score_written"), "a whole round was played (phase %d, step %d)" % [rules.phase, rules.step])
+	t.check(strange.is_empty(), "no secrets of others: " + "; ".join(strange))
+	if rules is CardRulesMirror:
+		var hidden: bool = true
+		for card: int in rules._deck:
+			hidden = hidden and card == CardDeck.NO_CARD
+		t.check(hidden, "the deck is unknown here")
+	await t.together("round over")
+	await t.wait(0.5)
+	await t.shot("cards_score")
+
+
+## The last player drops out in the middle of a card game: the rest play on. Then the host goes: the others land in
+## the menu, which says why.
+func leaving() -> void:
+	var everybody: int = Net.players.size()
+	var gone: int = everybody
+	await sit_and_open()
+	await t.together("cards are out")
+	if me == gone:
+		await t.wait(0.5)
+		return
+	await t.until("player %d is gone" % gone, func() -> bool: return body_of(gone) == null and not Net.players.has(gone), 30.0)
+	await t.wait(1.0)
+	t.check((g.get("_card_table") as CardTable).is_open(), "the card game goes on")
+	t.check(state().seat_of(gone).is_empty(), "their chair is free")
+	t.count = everybody - 1
+	if me != 1:
+		await t.wait(0.2)
+		Net.to_host(&"beat", ["the rest is here", me])
+		await t.until("back in the menu", func() -> bool:
+			return t.get_tree().current_scene != null and t.get_tree().current_scene.name.begins_with("Title"), 40.0)
+		t.check(not NetLobby.last_words.is_empty() or not Net.is_on(), "the menu knows why: '%s'" % NetLobby.last_words)
+	elif everybody > 2:
+		await t.together("the rest is here")
+
+
+func sit_and_open() -> void:
+	await t.together("cards")
+	var table: CardTable = g.get("_card_table")
+	var room: ClubhouseRoom = g.get("_room")
+	var seats: Array = Array(room.seat_ids())
+	if me == 1:
+		var box: PropBody = (g.get("_props") as Dictionary)[g.get("CARD_BOX_ID")]
+		box.freeze = false
+		box.linear_velocity = Vector3.ZERO
+		box.angular_velocity = Vector3.ZERO
+		box.global_transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), room.table_center() + Vector3.UP * 0.05)
+	await t.until("the box is on the table", func() -> bool: return table.box_on_table())
+	state().request_sit(me, seats[me - 1])
+	await t.until("all sit", func() -> bool: return state().seated().size() == Net.players.size())
+	await t.wait(1.0)
+	var last: int = Net.players.size()
+	if me == last:
+		g.call("_enter_focus")
+	await t.wait(1.5)
+	if me == last:
+		if table.mirror:
+			table.net_out.emit(&"lid_grab", [], 0)
+			table.net_out.emit(&"lid_off", [], 0)
+		else:
+			table.open_requested.emit()
+	await t.until("the game is open", func() -> bool: return table.is_open())
+	var rules: CardGameRules = g.get("_card_rules")
+	t.check(rules.seat_count == Net.players.size(), "every player has a seat")
+	await t.wait(0.8)
+	if me == last:
+		table.activate(table.target_of_kind("box"))
+	await t.until("the game is laid out", func() -> bool: return table._deck_travel >= 1.0 and not table._deck_lifting())
+	await t.shot("cards_out")

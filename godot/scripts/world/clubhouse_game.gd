@@ -170,6 +170,7 @@ var _curtain_amount: float = 0.0
 var _front_curtain_amount: float = 0.0
 var _card_table: CardTable = null
 var _card_rules: CardGameRules = null
+var _cards_host: CardRulesHost = null        # network game, host: tells every player what they may know of the cards
 var _repeat_left: float = 0.0
 var _focus_dir: Vector3 = Vector3.BACK                  # focus mode: from the table centre to the own seat
 var _zoom: float = 0.0                                  # focus mode: how far the view is zoomed in right now (0..1)
@@ -292,7 +293,8 @@ var _night: NightTurn = null                 # the turn of the evening: message,
 var _yard: NightYard = null                  # the yard of that night (the arena, the figures, the sparks)
 var _turn_due: float = -1.0                  # seconds until the turn starts by itself (-1 = not counting)
 var _rounds_done: int = 0                    # card rounds scored to their end
-var _mum_posted: bool = false                # Mum's message has come
+var _mum_posted: bool = false                # Mum's message has come (a joined player's own message of the night)
+var _night_thread: String = MUM_THREAD       # who wrote it
 var _torch: SpotLight3D = null
 var _torch_sound: AudioStreamPlayer = null
 var _turn_only: bool = false                 # --turn-test
@@ -359,6 +361,7 @@ var mirror: bool = false
 var _net_props: NetProps = null
 var _pose_flags: Dictionary[int, int] = {}   # other player -> what their last pose said (POSE_*)
 var _torches: Dictionary[int, SpotLight3D] = {}        # other player -> their torch
+var _name_tags: Dictionary[int, NameTag] = {}         # other player -> the name over their head
 var _phones: Dictionary[int, RemotePhone] = {}         # other player -> the phone in their hand
 var _yard_lit: Dictionary[int, bool] = {}    # other player -> their body is lit by the yard's light
 var _pc_told: bool = false                   # the PC is being switched by another computer's word
@@ -1224,7 +1227,7 @@ func _on_any_message(thread_id: String, message: Dictionary) -> void:
 
 ## A card round ended, or the third one is underway: the turn comes during the third round of Kabo.
 func _on_match_event(event: Dictionary) -> void:
-	if not _autotest_dir.is_empty():
+	if not _autotest_dir.is_empty() or mirror:
 		return
 	if String(event.get("type", "")) == "score_written":
 		_rounds_done += 1
@@ -1236,12 +1239,12 @@ func _on_match_event(event: Dictionary) -> void:
 func _tick_night(delta: float) -> void:
 	if _night == null:
 		return
-	if _turn_due >= 0.0 and not _night.is_running() and not _anybody_outside():
+	if _turn_due >= 0.0 and not mirror and not _night.is_running() and not _anybody_outside():
 		_turn_due -= delta
 		if _turn_due < 0.0:
 			start_turn()
-	var read: bool = _mum_posted and _phone.device.os.messages.unread(MUM_THREAD) == 0
-	_night.tick(delta, read, _anybody_looks_out(), _yard.at_door())
+	var read: bool = _mum_posted and _phone.device.os.messages.unread(_night_thread) == 0
+	_night.tick(delta, read, looking_out_front() if mirror else _anybody_looks_out(), _yard.at_door())
 	# Organic distant police siren: begins from far down the lane as soon as the player approaches grandpa's crate.
 	if _night.stage == NightTurn.Stage.CRATE and _police != null and _police.phase == NightPolice.Phase.IDLE \
 			and _crate != null and _player != null and _autotest_dir.is_empty():
@@ -1360,6 +1363,8 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			_begin_boarding("front_window")
 			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.BREAK:
+			if _net != null:
+				_east_window()          # the others' windows must be there before the first blow is told
 			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.BOARD_EAST:
 			if _east_window() != null:
@@ -1405,6 +1410,9 @@ func _east_window() -> NightWindow:
 		_window.name = "EastWindow"
 		_world.add_child(_window)
 		_window.setup(_yard, _boards["window"], _player)
+		if _net != null:
+			_window.everybody = func() -> Array: return _participants.values()
+			_net.add_part(&"window", _window)
 	return _window
 
 
@@ -1432,6 +1440,9 @@ func _build_crate_and_gun() -> void:
 	_fight_hud.restart_requested.connect(func() -> void:
 		if _fight != null:
 			_fight.stop_end_tune(true)
+		if _net != null:
+			Net.play_again(EveningStart.Mode.TURN)
+			return
 		if _fight != null and _fight.evening_mode:
 			EveningStart.mode = EveningStart.Mode.FIGHT
 		else:
@@ -1508,6 +1519,9 @@ func _prepare_friends_for_fight(on_porch: bool) -> Array[PlayerController]:
 		axe_prop.freeze = true
 		axe_prop.collision_layer = 0
 		axe_prop.collision_mask = 0
+	for participant: int in _participants:
+		if _net != null and not mirror and not _state.seat_of(participant).is_empty():
+			_state.request_stand(participant)
 	if _crate != null:
 		_crate.take_friends_gear()
 	var porch_offsets: Array[Vector2] = [Vector2(-1.05, 1.85), Vector2(1.05, 1.95), Vector2(-0.15, 2.75)]
@@ -1660,8 +1674,8 @@ func _tick_crate_and_gun(_delta: float) -> void:
 			_crate.end_lift()
 	if _fight != null and _fight.evening_mode:
 		if _fight.can_fix_hood():
-			var e_held: bool = _autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
-					and Input.is_physical_key_pressed(KEY_E) and not _menu.visible and not _phone.is_up()
+			var e_held: bool = _test_hold or (_autotest_dir.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
+					and Input.is_physical_key_pressed(KEY_E) and not _menu.visible and not _phone.is_up())
 			_fight.set_hood_hold(e_held)
 		else:
 			_fight.set_hood_hold(false)
@@ -3323,6 +3337,9 @@ func _tick_evening(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	for participant: int in _name_tags:
+		var fallen: bool = _fight.running and (_fight.is_escaping() or _fight.state.life_of(participant) == FinaleState.Life.DEAD)
+		_name_tags[participant].seen_from(_player.eye_position(), _player.view_direction(), fallen or _player.is_focused(), delta)
 	if not _walks.is_empty():
 		_tick_walks(delta)
 	_tick_friend_life(delta)
@@ -3331,9 +3348,10 @@ func _physics_process(delta: float) -> void:
 ## The lid came off: the game is laid out only when all friends sit (otherwise the lid goes back on).
 func _on_open_requested() -> bool:
 	if not _all_friends_seated():
-		_show_notice(NOT_SEATED_NOTICE if _net == null else NOT_ALL_SEATED_NOTICE)
+		if _net == null or _card_table.asked_by == _me:
+			_show_notice(NOT_SEATED_NOTICE if _net == null else NOT_ALL_SEATED_NOTICE)
 		return false
-	return _state.request_open_table_game(_player.participant_id, CARD_BOX_ID)
+	return _state.request_open_table_game(_card_table.asked_by, CARD_BOX_ID)
 
 
 func _build_card_table() -> void:
@@ -3341,8 +3359,11 @@ func _build_card_table() -> void:
 	_card_table.name = "CardTable"
 	_world.add_child(_card_table)
 	_card_table.set_box(_props.get(CARD_BOX_ID))
+	_card_table.my_id = _me
+	_card_table.asked_by = _me
 	_card_table.open_requested.connect(func() -> void: _on_open_requested())
-	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_player.participant_id))
+	_card_table.open_refused.connect(func() -> void: _show_notice(NOT_ALL_SEATED_NOTICE))
+	_card_table.pack_requested.connect(func() -> void: _state.request_pack_table_game(_card_table.asked_by))
 	_state.table_game_opened.connect(_on_table_game_opened)
 	_state.table_game_packed.connect(_on_table_game_packed)
 	_card_table.prepare(_room.table_center(), CardEdition.load_edition())
@@ -3724,7 +3745,7 @@ func _aim_phone(event: InputEvent, captured: bool) -> void:
 func _set_menu_open(open: bool) -> void:
 	_menu.visible = open
 	if _grab_toggle_button != null:
-		_grab_toggle_button.visible = _fight != null and _fight.running
+		_grab_toggle_button.visible = _fight != null and _fight.running and _net == null
 		_update_grab_toggle_label()
 	_crosshair.visible = not open and not _player.is_focused()
 	_prompt.visible = not open
@@ -3882,7 +3903,8 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 		if who == participant:
 			start_angle = atan2(dir.x, dir.z)
 	if seats.size() < CardGameRules.MIN_SEATS:
-		_state.request_pack_table_game(participant)
+		if not mirror:
+			_state.request_pack_table_game(participant)
 		return
 	# Playing order: clockwise seen from above, starting with whoever opened the box.
 	seats.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -3893,15 +3915,31 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 		if int(seats[index]["participant"]) == _me:
 			local = index
 	var testing: bool = not _autotest_dir.is_empty()
-	_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
+	if mirror:
+		_card_rules = CardRulesMirror.new(seats.size(), local)
+	else:
+		_card_rules = CardGameRules.new(seats.size(), 2026 if testing else randi(), {"end_score": TEST_END_SCORE} if testing else {})
+	if _net != null and not mirror:
+		# Before the table listens: what the others are told is the state right after each event.
+		var players: PackedInt32Array = PackedInt32Array()
+		for seat: Dictionary in seats:
+			players.append(int(seat["participant"]))
+		_cards_host = CardRulesHost.new(_card_rules, players, _me)
+		_cards_host.out.connect(func(seat: int, what: StringName, args: Array) -> void:
+			_net.tell_player(players[seat], &"cards", what, args))
 	_card_rules.happened.connect(_on_match_event)
 	_card_table.open(_card_rules, seats, local)
+	if _net != null:
+		_net.add_part(&"cards", _card_rules if mirror else _cards_host)
 	_start_table_talk(seats, testing)
 
 
 func _on_table_game_packed(_prop_id: String, _participant: int) -> void:
 	_stop_table_talk()
 	_card_table.close()
+	if _net != null:
+		_net.remove_part(&"cards")
+	_cards_host = null
 	_card_rules = null
 	_point_friends_at_player()
 
@@ -4444,13 +4482,53 @@ func _build_net() -> void:
 			_world.add_child(phone)
 			phone.setup(_participants[participant])
 			_phones[participant] = phone
+			var tag: NameTag = NameTag.new()
+			tag.name = "NameTag_%d" % participant
+			_world.add_child(tag)
+			tag.setup(_participants[participant], Net.name_of(participant))
+			_name_tags[participant] = tag
 	_net.add_part(&"state", _state)
+	_net.add_part(&"table", _card_table)
 	_net.add_part(&"game", self)
+	_build_net_night()
 	Net.player_left.connect(_on_player_left)
 	Net.ended.connect(_on_net_ended)
+	Net.game_starting.connect(_on_net_again)
 	Net.attach()
 	if mirror:
 		net_out.emit(&"here", [], 0)
+
+
+## The one who created the game started another round.
+func _on_net_again(mode: int) -> void:
+	_net.close()
+	EveningStart.mode = mode as EveningStart.Mode
+	App.go_to(App.CLUBHOUSE_SCENE)
+
+
+## The night and the fight: the host's run, the others' are mirrors (`multiplayer_contract.md`, C and D).
+func _build_net_night() -> void:
+	_night.no_friends = true
+	_night.others = _participants.size() - 1
+	_night.key_state = func() -> int:
+		if _has_crate_key:
+			return NightTurn.Key.TAKEN
+		return NightTurn.Key.LIES if _vase_key_body != null else NightTurn.Key.HIDDEN
+	_net.add_part(&"night", _night)
+	_net.add_part(&"yard", _yard)
+	_net.add_stream(&"dead", _yard.pack_dead, _yard.show_dead)
+	for key: String in _boards:
+		_net.add_part(StringName("boards_" + key), _boards[key])
+	if _crate != null:
+		_net.add_part(&"crate", _crate)
+	_net.add_part(&"police", _police)
+	_net.add_part(&"gun", _gun)
+	_net.add_part(&"fight", _fight)
+	_fight.networked = true
+	_fight.set_players(_participants, _me)
+	_fight.start_asked.connect(func() -> void:
+		if not _fight.running:
+			_start_evening_fight(false))
 
 
 ## On a joined player's computer the host does it: sends the wish and returns true.
@@ -4526,8 +4604,9 @@ func _hear_host(what: StringName, args: Array) -> void:
 		&"sms":
 			_phone.device.os.messages.receive(args[0], args[1], args[2])
 		&"night_message":
-			_yard.prepare()
 			var story: Dictionary = NetStory.night_message(_me)
+			_night_thread = String(story["thread"])
+			_mum_posted = true
 			_phone.device.os.messages.post(String(story["thread"]), String(story["role"]), String(story["text"]), String(story["next"]))
 
 
@@ -4579,8 +4658,11 @@ func _on_player_left(participant: int) -> void:
 	var other: PlayerController = _participants.get(participant)
 	if other == null or participant == _me:
 		return
-	if not mirror and not _state.table_game_prop.is_empty() and not _state.seat_of(participant).is_empty():
-		_state.request_pack_table_game(participant)      # a hand is missing: the game goes back into its box
+	if _cards_host != null:
+		_cards_host.participant_left(participant)
+	_card_table.participant_left(participant)            # their hand is played on
+	_night.forget_player(participant)
+	_fight.drop_player(participant)
 	_state.forget(participant)
 	for place: StringName in _station_users.keys():
 		_station_freed(place, participant)
@@ -4591,6 +4673,8 @@ func _on_player_left(participant: int) -> void:
 	if _phones.has(participant):
 		_phones[participant].queue_free()
 		_phones.erase(participant)
+		_name_tags[participant].queue_free()
+		_name_tags.erase(participant)
 	_participants.erase(participant)
 	other.queue_free()
 
@@ -5887,6 +5971,10 @@ func _test_talk_reaction(out: Dictionary) -> PackedStringArray:
 	if not _reactions.visible or (_reactions.get_child(0) as Label).text != _talk_names[target]:
 		problems.append("the reaction keys are not shown with the friend's name while it plays")
 	await _shot("c_talk_reaction_keys", true)
+	target = _talk.reaction_target()              # taking the picture takes a while, the turn may have passed on
+	if target < 0 or not _talk.can_react():
+		problems.append("after the picture no quick reaction is possible (target %d)" % target)
+		return problems
 	var before: float = _talk.mood(target).nalada
 	var lift: float = float(TableTalk.REACTIONS[&"praise"]["nalada"][_talk.character(target)])
 	_probe_input = true
@@ -8402,7 +8490,8 @@ func _run_autotest() -> void:
 		problems.append("the player did not stand up after the card game")
 	await _physics_frames(10)
 	if not _state.can_pick_up(who, CARD_BOX_ID):
-		problems.append("the packed card game cannot be picked up again")
+		problems.append("the packed card game cannot be picked up again (there %s, held by %d, on the table '%s', in the hand '%s', seat '%s')" % [
+				_state.prop_exists(CARD_BOX_ID), int(_state._props.get(CARD_BOX_ID, {}).get("holder", -1)), _state.table_game_prop, _state.held_prop(who), _state.seat_of(who)])
 	report["friends"] = _participants.size() - 1
 
 	# 10. Props nobody touched are still where they started.

@@ -9,6 +9,9 @@ extends Node3D
 ## (it rattles); nothing can come in.
 ##
 ## The game asks `offer()` what a click would do where the player looks and calls `act()` on the click.
+##
+## In a network game the host's boards are the true ones: a click elsewhere is a wish (`act` on a mirror), and with
+## everything the host tells goes how many boards are up and how deep the last one's nails are, so all end up alike.
 
 ## A board went up (`index` counted from the sill).
 signal board_placed(index: int)
@@ -16,6 +19,8 @@ signal board_placed(index: int)
 signal blow(home: bool)
 ## Every board holds.
 signal finished
+## Something the other computers must show; on a mirror: a wish for the host (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
 
 const TEXT_PLACE: String = "Přilož prkno"
 const TEXT_NAIL: String = "Zatluč hřebík"
@@ -48,6 +53,8 @@ const HAMMER_FACE: float = 0.065
 const KICK: float = 0.012
 const PUSH_KICK: float = 0.020
 const PUSH_GAP: Vector2 = Vector2(1.3, 2.6)
+## A click made while somebody else's hammer swings waits for it this long.
+const WISH_SEC: float = 0.6
 const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"place": preload("res://assets/sounds/night/board_place.wav"),
 	&"blow_1": preload("res://assets/sounds/night/hammer_blow_1.wav"),
@@ -64,6 +71,8 @@ var active: bool = false
 var boards_up: int = 0
 var blows_total: int = 0
 var sounds_played: Dictionary[StringName, int] = {}
+## True on a joined player's computer: the host says what holds.
+var mirror: bool = false
 ## Test hook: the hammer stops at the blow, so a picture can show it.
 var hold_swing: bool = false
 
@@ -96,6 +105,8 @@ var _shards: CPUParticles3D = null
 var _speaker: AudioStreamPlayer3D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _clock: float = 0.0
+var _busy_by: int = 0                        # whose click runs now: 0 = this computer's player
+var _wishes: Dictionary[int, Array] = {}     # by participant: [origin, direction, seconds left]
 
 
 ## `bottom_clear`: the boards start this high above the sill (something stands on it).
@@ -251,16 +262,117 @@ func offer(origin: Vector3, direction: Vector3) -> Dictionary:
 ## The click: puts the next board up, or hits the nail under the crosshair. False when there was nothing to do.
 func act(origin: Vector3, direction: Vector3) -> bool:
 	var what: Dictionary = offer(origin, direction)
-	if not what.has("text") or _swing >= 0.0 or _place_left > 0.0:
+	if not what.has("text"):
 		return false
-	if _loose < 0:
-		_place_board()
+	if mirror:
+		net_out.emit(&"act", [origin, direction], 0)
 		return true
+	if _is_busy():
+		if _busy_by == 0:
+			return false
+		_wishes[0] = [origin, direction, WISH_SEC]
+		return true
+	return _do(origin, direction, 0)
+
+
+func _is_busy() -> bool:
+	return _swing >= 0.0 or _place_left > 0.0
+
+
+## Does what the click asks for. `by`: whose click it is (0 = this computer's player).
+func _do(origin: Vector3, direction: Vector3, by: int) -> bool:
+	var at: Variant = _on_plane(origin, direction) if active else null
+	if at == null:
+		return false
+	var point: Vector3 = at
+	if _loose < 0:
+		if boards_up >= slots or not _in_window(point):
+			return false
+		_busy_by = by
+		_place_board()
+		net_out.emit(&"place", _state(), 0)
+		return true
+	var nail: int = _nail_near(point)
+	if nail < 0:
+		return false
+	_busy_by = by
+	_start_swing(nail)
+	net_out.emit(&"swing", _state() + [nail], 0)
+	return true
+
+
+func _start_swing(nail: int) -> void:
 	_swing = 0.0
-	_swing_nail = _hot_nail
+	_swing_nail = nail
 	_struck = false
 	_hammer.visible = true
-	return true
+
+
+## The clicks that waited for somebody else's blow.
+func _tick_wishes(delta: float) -> void:
+	for who: int in _wishes.keys():
+		var wish: Array = _wishes[who]
+		wish[2] = float(wish[2]) - delta
+		if float(wish[2]) <= 0.0:
+			_wishes.erase(who)
+		elif not _is_busy():
+			_wishes.erase(who)
+			_do(wish[0], wish[1], who)
+
+
+# --------------------------------------------------------------------------------------------
+# The same window on every computer
+# --------------------------------------------------------------------------------------------
+
+## Boards up, and the blows on the last one's two nails.
+func _state() -> Array:
+	return [boards_up, _nail_blows[0], _nail_blows[1]]
+
+
+## What came from the other side (multiplayer contract).
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if not mirror:
+		if what == &"act":
+			if _is_busy():
+				_wishes[from] = [args[0], args[1], WISH_SEC]
+			else:
+				_do(args[0], args[1], from)
+		return
+	match what:
+		&"place":
+			_follow(args)
+		&"swing":
+			_follow(args)
+			if _loose >= 0:
+				_start_swing(int(args[3]))
+		&"strike":
+			var nail: int = int(args[3])
+			var home: bool = int(args[1 + nail]) >= BLOWS_PER_NAIL
+			if _loose >= 0 and boards_up == int(args[0]):
+				_show_blow(nail, home)
+			_follow(args)
+		&"push":
+			if _loose >= 0:
+				_push()
+
+
+## On a mirror: makes this window what the host's is.
+func _follow(told: Array) -> void:
+	active = active or not is_done()
+	while boards_up < int(told[0]):
+		if _loose >= 0:
+			_drive_nails(BLOWS_PER_NAIL, BLOWS_PER_NAIL)
+		_place_board()
+	if _loose >= 0 and boards_up == int(told[0]):
+		_drive_nails(int(told[1]), int(told[2]))
+
+
+func _drive_nails(first: int, second: int) -> void:
+	_nail_blows = PackedInt32Array([maxi(first, _nail_blows[0]), maxi(second, _nail_blows[1])])
+	for side: int in range(2):
+		_set_nail(side)
+	if _nail_blows[0] >= BLOWS_PER_NAIL and _nail_blows[1] >= BLOWS_PER_NAIL:
+		_hold_board()
 
 
 ## Where to look to do the next thing (the next board's place, or the next nail's head): for tests and hints.
@@ -293,12 +405,20 @@ func _process(delta: float) -> void:
 	if _loose >= 0:
 		_pose_loose()
 		_push_left -= delta
-		if _push_left <= 0.0 and _swing < 0.0:
+		if _push_left <= 0.0 and _swing < 0.0 and not mirror:
 			_push_left = _rng.randf_range(PUSH_GAP.x, PUSH_GAP.y)
-			_kick = PUSH_KICK
-			_play(&"rattle")
+			_push()
+			net_out.emit(&"push", [], 0)
 	if _swing >= 0.0:
 		_tick_swing(delta)
+	if not _wishes.is_empty():
+		_tick_wishes(delta)
+
+
+## Something pushes the loose board from outside.
+func _push() -> void:
+	_kick = PUSH_KICK
+	_play(&"rattle")
 
 
 func _tick_swing(delta: float) -> void:
@@ -307,7 +427,8 @@ func _tick_swing(delta: float) -> void:
 		_swing = SWING_SEC
 	if not _struck and _swing >= SWING_SEC:
 		_struck = true
-		_strike(_swing_nail)
+		if not mirror:
+			_strike(_swing_nail)          # a mirror's blow lands when the host says so
 	if _swing >= SWING_SEC + SWING_BACK_SEC:
 		_swing = -1.0
 		_hammer.visible = false
@@ -331,18 +452,23 @@ func _strike(nail: int) -> void:
 	if _loose < 0 or nail < 0 or nail >= _nails.size() or _nail_blows[nail] >= BLOWS_PER_NAIL:
 		return
 	_nail_blows[nail] += 1
-	blows_total += 1
-	var home: bool = _nail_blows[nail] >= BLOWS_PER_NAIL
-	_kick = KICK
+	net_out.emit(&"strike", _state() + [nail], 0)
 	_set_nail(nail)
+	_show_blow(nail, _nail_blows[nail] >= BLOWS_PER_NAIL)
+	if _nail_blows[0] >= BLOWS_PER_NAIL and _nail_blows[1] >= BLOWS_PER_NAIL:
+		_hold_board()
+
+
+## What one sees and hears of a blow.
+func _show_blow(nail: int, home: bool) -> void:
+	blows_total += 1
+	_kick = KICK
 	_dust.global_position = _nails[nail].global_position
 	_dust.direction = _inward + Vector3.DOWN * 0.3
 	_dust.restart()
 	_dust.emitting = true
 	_play(&"home" if home else (&"blow_1" if blows_total % 2 == 1 else &"blow_2"))
 	blow.emit(home)
-	if _nail_blows[0] >= BLOWS_PER_NAIL and _nail_blows[1] >= BLOWS_PER_NAIL:
-		_hold_board()
 
 
 func _place_board() -> void:

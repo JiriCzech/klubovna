@@ -6,6 +6,16 @@ extends Node3D
 ##
 ## The heavy parts are spread out: `prepare()` asks for the arena's model on a loader thread and makes the bodies
 ## one per frame while the evening still runs; `go_dark()` puts the arena in at the frame the light dies.
+##
+## In a network game every computer makes the same bodies in the same order, so a number names a body (`code_of`). The
+## host sends them out, moves them and says who is dead (`pack_dead`); a mirror shows it (`show_dead`). A shot is shown
+## at once on the computer it was fired on and sent on (`hit_figure`).
+
+## Something the other computers must show; on a mirror: a wish for the host (multiplayer contract).
+signal net_out(what: StringName, args: Array, except: int)
+## One of the dead was hit, on every computer. `by`: 0 = on this computer, else the participant whose hit it was.
+## On a mirror `killed` is this computer's own guess for its own hits, and the host's word for the others'.
+signal body_hit(actor: ZombieActor, part: StringName, killed: bool, by: int)
 
 ## A render layer of its own for bodies out in the yard: the moon lights them, and not the people in the room.
 const LAYER_YARD: int = 4
@@ -51,6 +61,13 @@ const DARK_FOG_DENSITY: float = 1.0
 const DARK_FOG_CURVE: float = 0.85
 const DARK_FOG_SKY_AFFECT: float = 0.82
 const DARK_FOG_COLOR: Color = Color(0.115, 0.14, 0.195)
+## Bodies made elsewhere (the risen policeman, the ones on the lane) are numbered from here on (`add_extra`).
+const CODE_EXTRA: int = 1000
+const META_CODE: StringName = &"yard_code"
+## The packed bodies start after a packet number (2 bytes) and their count (1 byte).
+const PACK_HEAD: int = 3
+## A packet this much older than the last one is a late one; anything further back is a new count.
+const PACK_LATE: int = 64
 
 
 ## Applies the thicker outdoor horror-night fog so figures emerge out of the mist instead of popping in.
@@ -77,6 +94,12 @@ var banging: bool = false
 var feedback: FightFeedback = null
 ## Single authoritative combat state (health, grabs, bites, kills). Injected by `NightFight` or defaulted in `prepare()`.
 var state: FinaleState = null
+## True on a joined player's computer: shows what the host says, decides nothing.
+var mirror: bool = false:
+	set(value):
+		mirror = value
+		for actor: ZombieActor in figures + horde:
+			actor.mirror = value
 
 var _room: ClubhouseRoom = null
 var _config: FinaleConfig = null
@@ -123,6 +146,12 @@ var _entries: Array[Vector3] = []
 ## Where every figure is drawn to (the police car), INF while they keep to the house.
 var _drawn_to: Vector3 = Vector3.INF
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+## The bodies by their number (values may be freed: ask `actor_of`), and what a mirror has shown of them.
+var _by_code: Dictionary[int, Variant] = {}
+var _in_sight: Dictionary[int, bool] = {}
+var _next_extra: int = CODE_EXTRA
+var _pack_number: int = 0
+var _shown_number: int = -1
 
 
 ## How long a body shot down lies before `send_body()` may take it again (ms).
@@ -161,6 +190,8 @@ func prepare() -> void:
 	if _preparing or not FinaleArena.assets_available():
 		return
 	_preparing = true
+	if not mirror:
+		net_out.emit(&"prepare", [], 0)
 	preload_arena()
 	_config = FinaleConfig.load_default()
 	if state == null:
@@ -174,6 +205,8 @@ func prepare() -> void:
 ## Replaces the authoritative `FinaleState` used for zombie health and grabs (called by `NightFight`).
 func set_state(new_state: FinaleState) -> void:
 	state = new_state
+	if mirror:
+		return
 	for actor: ZombieActor in figures:
 		if actor.visible and actor.is_active():
 			_register_actor(actor)
@@ -183,7 +216,7 @@ func set_state(new_state: FinaleState) -> void:
 
 
 func _register_actor(actor: ZombieActor) -> void:
-	if state == null or actor == null:
+	if state == null or actor == null or mirror:
 		return
 	if actor.zombie_id > 0:
 		state.remove_zombie(actor.zombie_id)
@@ -241,6 +274,12 @@ func sync_evening(stove_lit: bool, window_light: float, power_on: bool) -> void:
 
 ## Turns the fence gate leaf and updates its interact zone and doorway-layer collider.
 func set_gate_open(amount: float, allow_solid: bool = true) -> void:
+	_turn_gate(amount, allow_solid)
+	if _dark and not mirror:
+		net_out.emit(&"gate", [amount], 0)
+
+
+func _turn_gate(amount: float, allow_solid: bool = true) -> void:
 	if arena == null:
 		return
 	arena.set_gate_open(amount)
@@ -311,6 +350,10 @@ func go_dark(stove_lit: bool) -> void:
 	dark_parts = "model and collision %d ms, navigation %d ms" % [setup_msec, Time.get_ticks_msec() - before_bake]
 	_build_sparks()
 	_build_sounds()
+	if mirror:
+		dark_msec = Time.get_ticks_msec() - began
+		return          # the bodies come with the host's packets
+	net_out.emit(&"dark", [stove_lit], 0)
 	var tearer: ZombieActor = figures[0]
 	_wake(tearer, FUSE_STAND, Vector3(FUSE_BOX.x - FUSE_STAND.x, 0.0, FUSE_BOX.z - FUSE_STAND.z))
 	if tearer.action != null:
@@ -329,6 +372,8 @@ func send_figures() -> void:
 	_arrived.resize(WALKERS.size())
 	_started.fill(false)
 	_arrived.fill(false)
+	if not mirror:
+		net_out.emit(&"figures", [], 0)
 
 
 ## A figure stands at the door.
@@ -361,7 +406,7 @@ func window_stand() -> float:
 func reach_through_window(centre: Vector3, inward: Vector3) -> void:
 	if window_figure == null:
 		stand_at_window(centre, inward)
-	if window_figure == null or window_figure.action == null:
+	if window_figure == null or window_figure.action == null or mirror:
 		return
 	window_figure.action.reach = 1.0
 	window_figure.action.reach_point = centre + inward * 0.30 + Vector3.DOWN * 0.12
@@ -375,6 +420,10 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 		return null
 	var index: int = WALKERS.size() - 1
 	var actor: ZombieActor = figures[index + 1]
+	if mirror:
+		_light_window(centre, inward)          # the host sends the body there
+		window_figure = actor
+		return actor
 	if _started.size() > index:
 		_started[index] = true
 		_arrived[index] = true
@@ -399,6 +448,13 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 	if actor.action != null:
 		actor.action.reach = 0.7
 		actor.action.reach_point = centre - inward * 0.30
+	_light_window(centre, inward)
+	window_figure = actor
+	return actor
+
+
+## The cold light on the one at the window.
+func _light_window(centre: Vector3, inward: Vector3) -> void:
 	if _window_rim_light == null:
 		_window_rim_light = OmniLight3D.new()
 		_window_rim_light.name = "WindowRimLight"
@@ -410,8 +466,6 @@ func stand_at_window(centre: Vector3, inward: Vector3) -> ZombieActor:
 		add_child(_window_rim_light)
 	_window_rim_light.global_position = centre - inward * 0.85 + Vector3.UP * 0.45
 	_window_rim_light.visible = true
-	window_figure = actor
-	return actor
 
 
 ## A round (or a blow) lands on one of the dead out here: `FinaleState` owns the health, the body answers.
@@ -420,14 +474,8 @@ func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Ve
 		damage_scale: float = 1.0, bone_name: String = "", point_blank: bool = false, streak_level: int = 0) -> bool:
 	if actor == null or not actor.is_active() or _config == null:
 		return false
-	if state == null:
-		state = FinaleState.new(_config)
-	if actor.zombie_id <= 0 or not state.zombies.has(actor.zombie_id):
-		_register_actor(actor)
-	var result: Dictionary = state.hit_zombie(actor.zombie_id, part, damage_scale)
-	var killed: bool = bool(result["killed"])
-	if not killed and part != FinaleState.PART_LIMB and state.holding(actor.zombie_id) != 0:
-		state.release(actor.zombie_id)
+	var anchor: Array[Vector3] = actor.to_bone(part, bone_name, point, normal)
+	var killed: bool = _guess_hit(actor, part, damage_scale) if mirror else _count_hit(actor, part, damage_scale)
 	var head: bool = part == FinaleState.PART_HEAD
 	actor.take_hit(part, point, normal, direction, killed, bone_name, point_blank)
 	if killed:
@@ -438,12 +486,198 @@ func hit_figure(actor: ZombieActor, part: StringName, point: Vector3, normal: Ve
 				else (FightFeedback.Tier.KILL if killed else FightFeedback.Tier.HIT)
 		feedback.fire(tier, point, normal, direction, head, streak_level)
 	else:
-		CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
-		if _audio != null:
-			var sound: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if head \
-					else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
-			_audio.play_at(sound, point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
+		_show_blood(point, normal, direction, head)
+	if code_of(actor) > 0:
+		net_out.emit(&"hit", [code_of(actor), actor.life, part, bone_name, anchor[0], anchor[1], direction, damage_scale,
+				point_blank, killed, 1], 0)
+	body_hit.emit(actor, part, killed, 0)
 	return killed
+
+
+## The host's word on a hit: what the state makes of it. True when the body died.
+func _count_hit(actor: ZombieActor, part: StringName, damage_scale: float) -> bool:
+	if state == null:
+		state = FinaleState.new(_config)
+	if actor.zombie_id <= 0 or not state.zombies.has(actor.zombie_id):
+		_register_actor(actor)
+	var result: Dictionary = state.hit_zombie(actor.zombie_id, part, damage_scale)
+	var killed: bool = bool(result["killed"])
+	if not killed and part != FinaleState.PART_LIMB and state.holding(actor.zombie_id) != 0:
+		state.release(actor.zombie_id)
+	return killed
+
+
+## A mirror's guess for its own hit, from the health the host last told (`FinaleState.hit_zombie`): the body falls at
+## once, and stands up again should the host see it otherwise.
+func _guess_hit(actor: ZombieActor, part: StringName, damage_scale: float) -> bool:
+	var damage: int = _config.damage_body
+	match part:
+		FinaleState.PART_HEAD:
+			damage = _config.damage_head
+		FinaleState.PART_LIMB:
+			damage = _config.damage_limb
+		FinaleState.PART_HATCHET:
+			damage = _config.damage_hatchet
+	actor.shown_health -= maxi(roundi(float(damage) * damage_scale), 1)
+	return actor.shown_health <= 0
+
+
+## The blood and the sound of a hit, without the shooter's own feedback.
+func _show_blood(point: Vector3, normal: Vector3, direction: Vector3, head: bool) -> void:
+	CharacterWounds.spray(get_parent(), point, (direction * 0.7 + normal * 0.3).normalized(), 26 if head else 16, head)
+	if _audio != null:
+		var sound: StringName = StringName("hit_head_%d" % _rng.randi_range(1, 2)) if head \
+				else StringName("hit_flesh_%d" % _rng.randi_range(1, 5))
+		_audio.play_at(sound, point, -1.0, _rng.randf_range(0.9, 1.1), 3.0)
+
+
+## A hit that was made on another computer: the host counts it and passes it on, a mirror shows it.
+func _hit_elsewhere(args: Array, from: int) -> void:
+	var actor: ZombieActor = actor_of(int(args[0]))
+	if actor == null or not actor.visible or (actor.life & 0xff) != (int(args[1]) & 0xff):
+		return
+	if not mirror and not actor.is_active():
+		return          # dead already
+	var part: StringName = args[2]
+	var bone_name: String = args[3]
+	var at: Array[Vector3] = actor.from_bone(part, bone_name, args[4], args[5])
+	var direction: Vector3 = args[6]
+	var by: int = int(args[10]) if mirror else from
+	var killed: bool = bool(args[9]) if mirror else _count_hit(actor, part, float(args[7]))
+	if killed and actor.is_active():
+		_fell_at[actor.get_instance_id()] = Time.get_ticks_msec()
+		kills += 1
+	actor.take_hit(part, at[0], at[1], direction, killed, bone_name, bool(args[8]))
+	_show_blood(at[0], at[1], direction, part == FinaleState.PART_HEAD)
+	if not mirror:
+		var told: Array = args.duplicate()
+		told[9] = killed
+		told[10] = from
+		net_out.emit(&"hit", told, from)
+	body_hit.emit(actor, part, killed, by)
+
+
+# --------------------------------------------------------------------------------------------
+# The same yard on every computer
+# --------------------------------------------------------------------------------------------
+
+## The number of a body, the same on every computer (0 = unknown).
+func code_of(actor: ZombieActor) -> int:
+	return int(actor.get_meta(META_CODE, 0)) if actor != null else 0
+
+
+## The body with that number, null when there is none (yet, or any more).
+func actor_of(code: int) -> ZombieActor:
+	var body: Variant = _by_code.get(code)
+	return body as ZombieActor if is_instance_valid(body) else null
+
+
+## On the host: numbers a body made elsewhere, so it is packed with the others. The number goes to the mirrors.
+func add_extra(actor: ZombieActor) -> int:
+	var code: int = _next_extra
+	add_extra_as(code, actor)
+	return code
+
+
+## On a mirror: the body made for the host's extra number `code`.
+func add_extra_as(code: int, actor: ZombieActor) -> void:
+	if actor == null:
+		return
+	_next_extra = maxi(_next_extra, code + 1)
+	actor.set_meta(META_CODE, code)
+	_by_code[code] = actor
+	if mirror:
+		actor.mirror = true
+
+
+## What came from the other side (multiplayer contract).
+func net_in(what: StringName, args: Array, from: int) -> void:
+	if what == &"hit":
+		_hit_elsewhere(args, from)
+		return
+	if not mirror:
+		return
+	match what:
+		&"prepare":
+			prepare()
+		&"dark":
+			go_dark(bool(args[0]))
+		&"horde":
+			prepare_horde(int(args[0]))
+		&"figures":
+			send_figures()
+		&"gate":
+			_gate_amount = 1.0 if float(args[0]) >= 1.0 else _gate_amount
+			_turn_gate(float(args[0]))
+		&"banging":
+			set_banging(bool(args[0]))
+		&"bang":
+			if _bang_sound != null:
+				_bang(int(args[0]), float(args[1]), float(args[2]))
+		&"spark":
+			if _sparks != null:
+				_spark(float(args[0]), float(args[1]))
+		&"release":
+			release_to(args[0])
+
+
+## Every body in sight, for the mirrors (about 20 times a second; empty before the dark).
+func pack_dead() -> PackedByteArray:
+	var data: PackedByteArray = PackedByteArray()
+	if not _dark or mirror:
+		return data
+	var out: Array[ZombieActor] = []
+	for code: int in _by_code.keys():
+		var actor: ZombieActor = actor_of(code)
+		if actor == null:
+			_by_code.erase(code)
+		elif actor.visible and actor.is_inside_tree() and out.size() < 255:
+			out.append(actor)
+	data.resize(PACK_HEAD + out.size() * ZombieActor.PACKED_SIZE)
+	_pack_number = (_pack_number + 1) & 0xffff
+	data.encode_u16(0, _pack_number)
+	data.encode_u8(2, out.size())
+	for index: int in range(out.size()):
+		var actor: ZombieActor = out[index]
+		var health: int = state.zombie_health(actor.zombie_id) if state != null and state.zombies.has(actor.zombie_id) \
+				else _config.health_for_kind(actor.kind)
+		actor.pack_into(data, PACK_HEAD + index * ZombieActor.PACKED_SIZE, code_of(actor), health)
+	return data
+
+
+## On a mirror: shows the bodies as the host packed them; a body that is not among them is out of sight.
+func show_dead(data: PackedByteArray) -> void:
+	if not mirror or not _dark or data.size() < PACK_HEAD:
+		return
+	var number: int = data.decode_u16(0)
+	var count: int = data.decode_u8(2)
+	if data.size() < PACK_HEAD + count * ZombieActor.PACKED_SIZE:
+		return
+	if _shown_number >= 0 and ((_shown_number - number) & 0xffff) < PACK_LATE:
+		return          # overtaken by a newer one
+	_shown_number = number
+	var told: Dictionary[int, bool] = {}
+	for index: int in range(count):
+		var at: int = PACK_HEAD + index * ZombieActor.PACKED_SIZE
+		var code: int = data.decode_u16(at)
+		var actor: ZombieActor = actor_of(code)
+		if actor == null:
+			if code < CODE_EXTRA:
+				_horde_wanted = maxi(_horde_wanted, code - (WALKERS.size() + 1))          # not made here yet: one a frame
+			continue
+		told[code] = true
+		var fresh: bool = not actor.visible
+		if fresh:
+			actor.process_mode = Node.PROCESS_MODE_INHERIT
+			actor.visible = true
+		actor.show_packed(data, at, fresh)
+	for code: int in _in_sight:
+		var gone: ZombieActor = actor_of(code) if not told.has(code) else null
+		if gone != null and gone.visible:
+			gone.stop_voice()
+			gone.visible = false
+			gone.process_mode = Node.PROCESS_MODE_DISABLED
+	_in_sight = told
 
 
 ## The figures that came to the house and still stand (the one at the fuse box, the ones at the door and the window).
@@ -462,11 +696,15 @@ func release_to(point: Vector3) -> void:
 	if not _dark:
 		return
 	_drawn_to = point
+	if not mirror:
+		net_out.emit(&"release", [point], 0)
 	set_banging(false)
 	_spark_left = INF
 	window_figure = null
 	if _window_rim_light != null:
 		_window_rim_light.visible = false
+	if mirror:
+		return
 	var all: Array[ZombieActor] = living_figures()
 	all.append_array(living_horde())
 	for actor: ZombieActor in all:
@@ -482,11 +720,13 @@ func release_to(point: Vector3) -> void:
 ## More bodies for later (the ones that run the policeman down), made one a frame.
 func prepare_horde(count: int) -> void:
 	_horde_wanted = maxi(_horde_wanted, count)
+	if not mirror:
+		net_out.emit(&"horde", [_horde_wanted], 0)
 
 
 ## The next bodies of the horde come out of the dark from `starts` to `point`, walking or running.
 func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
-	if not _dark:
+	if not _dark or mirror:
 		return
 	var first: int = _horde_sent
 	while horde.size() < mini(_horde_wanted, first + starts.size()):
@@ -510,7 +750,7 @@ func send_horde(starts: Array[Vector3], point: Vector3, running: bool) -> void:
 ## lying when possible, preferring corpses out of the camera's view. When `use_lure` is false, the caller calls `hunt()`.
 func send_body(from: Vector3, point: Vector3, running: bool, camera: Camera3D = null,
 		kind: StringName = &"common", use_lure: bool = true) -> ZombieActor:
-	if not _dark:
+	if not _dark or mirror:
 		return null
 	if horde.size() < _horde_wanted:
 		_make_horde_body()
@@ -652,7 +892,7 @@ func _entry_taken(point: Vector3) -> bool:
 ## The bodies of the horde that are out and still stand.
 func living_horde() -> Array[ZombieActor]:
 	var out: Array[ZombieActor] = []
-	for index: int in range(mini(_horde_sent, horde.size())):
+	for index: int in range(horde.size() if mirror else mini(_horde_sent, horde.size())):
 		if horde[index].visible and horde[index].is_active():
 			out.append(horde[index])
 	return out
@@ -691,6 +931,8 @@ static func set_yard_lit(node: Node, outside: bool) -> void:
 func set_banging(on: bool) -> void:
 	banging = on
 	_bang_left = 0.2
+	if not mirror:
+		net_out.emit(&"banging", [on], 0)
 
 
 func _process(delta: float) -> void:
@@ -700,6 +942,11 @@ func _process(delta: float) -> void:
 		return
 	if horde.size() < _horde_wanted:
 		_make_horde_body()          # one body a frame
+	if mirror:
+		if _sent:
+			_open_gate(delta)
+		_fade_spark(delta)
+		return
 	if _drawn_to != Vector3.INF:
 		# A lure is dropped a little before its point: the ones still far from it are sent on.
 		for actor: ZombieActor in living_figures():
@@ -726,6 +973,9 @@ func _make_figure() -> void:
 	actor.decay = 0.9
 	actor.look_seed = 700 + index * 7919
 	actor.audio = _audio
+	actor.mirror = mirror
+	actor.set_meta(META_CODE, index + 1)
+	_by_code[index + 1] = actor
 	actor.position = HIDDEN_AT + Vector3(float(index) * 2.0, 0.0, 0.0)
 	add_child(actor)
 	_mark_yard(actor)
@@ -744,6 +994,7 @@ static func _mark_yard(node: Node) -> void:
 func _wake(actor: ZombieActor, point: Vector3, facing: Vector3, kind: StringName = &"common") -> void:
 	actor.process_mode = Node.PROCESS_MODE_INHERIT
 	actor.visible = true
+	actor.life += 1
 	actor.recycle()
 	actor.apply_kind(kind)
 	_register_actor(actor)
@@ -756,9 +1007,7 @@ func _ground(p: Vector3) -> Vector3:
 
 func _tick_walkers(delta: float) -> void:
 	_sent_for += delta
-	if _gate_amount < 1.0:
-		_gate_amount = minf(_gate_amount + delta / GATE_OPEN_SEC, 1.0)
-		set_gate_open(smoothstep(0.0, 1.0, _gate_amount))
+	_open_gate(delta)
 	for index: int in range(WALKERS.size()):
 		var walker: Dictionary = WALKERS[index]
 		var actor: ZombieActor = figures[index + 1]
@@ -794,6 +1043,13 @@ func _tick_walkers(delta: float) -> void:
 				actor.action.reach_point = door_face() + Vector3(float(index) * 0.22 - 0.22, 0.1 * float(index), 0.0)
 		elif actor.lure == Vector3.INF:
 			actor.hear(_past(actor.global_position, stop))
+
+
+## The gate swings open before the ones that come.
+func _open_gate(delta: float) -> void:
+	if _gate_amount < 1.0:
+		_gate_amount = minf(_gate_amount + delta / GATE_OPEN_SEC, 1.0)
+		_turn_gate(smoothstep(0.0, 1.0, _gate_amount))
 
 
 ## Where a walker stops at the door, on the floor's level.
@@ -874,17 +1130,28 @@ func _build_sounds() -> void:
 
 ## The fuse box spits sparks at uneven moments: a burst, a flash of cold light on the figure, a crackle.
 func _tick_sparks(delta: float) -> void:
-	if _spark_light_left > 0.0:
-		_spark_light_left -= delta
-		_spark_light.light_energy = SPARK_ENERGY * clampf(_spark_light_left / SPARK_LIGHT_SEC, 0.0, 1.0)
+	_fade_spark(delta)
 	_spark_left -= delta
 	if _spark_left > 0.0:
 		return
 	_spark_left = _rng.randf_range(SPARK_GAP.x, SPARK_GAP.y)
+	var seconds: float = SPARK_LIGHT_SEC * _rng.randf_range(0.8, 1.6)
+	var pitch: float = _rng.randf_range(1.3, 1.9)
+	_spark(seconds, pitch)
+	net_out.emit(&"spark", [seconds, pitch], 0)
+
+
+func _fade_spark(delta: float) -> void:
+	if _spark_light_left > 0.0:
+		_spark_light_left -= delta
+		_spark_light.light_energy = SPARK_ENERGY * clampf(_spark_light_left / SPARK_LIGHT_SEC, 0.0, 1.0)
+
+
+func _spark(seconds: float, pitch: float) -> void:
 	_sparks.restart()
 	_sparks.emitting = true
-	_spark_light_left = SPARK_LIGHT_SEC * _rng.randf_range(0.8, 1.6)
-	_spark_sound.pitch_scale = _rng.randf_range(1.3, 1.9)
+	_spark_light_left = seconds
+	_spark_sound.pitch_scale = pitch
 	_spark_sound.play()
 	if figures[0].action != null:
 		figures[0].action.impulse(Vector3.BACK, 0.5)
@@ -895,10 +1162,16 @@ func _tick_banging(delta: float) -> void:
 	if _bang_left > 0.0:
 		return
 	_bang_left = _rng.randf_range(BANG_GAP.x, BANG_GAP.y)
-	if not _bangs.is_empty():
-		_bang_sound.stream = _bangs[_rng.randi_range(0, _bangs.size() - 1)]
-		_bang_sound.pitch_scale = _rng.randf_range(0.88, 1.06)
-	else:
-		_bang_sound.pitch_scale = _rng.randf_range(0.5, 0.68)
-	_bang_sound.volume_db = _rng.randf_range(2.0, 7.0)
+	var which: int = -1 if _bangs.is_empty() else _rng.randi_range(0, _bangs.size() - 1)
+	var pitch: float = _rng.randf_range(0.5, 0.68) if which < 0 else _rng.randf_range(0.88, 1.06)
+	var volume_db: float = _rng.randf_range(2.0, 7.0)
+	_bang(which, pitch, volume_db)
+	net_out.emit(&"bang", [which, pitch, volume_db], 0)
+
+
+func _bang(which: int, pitch: float, volume_db: float) -> void:
+	if which >= 0 and which < _bangs.size():
+		_bang_sound.stream = _bangs[which]
+	_bang_sound.pitch_scale = pitch
+	_bang_sound.volume_db = volume_db
 	_bang_sound.play()

@@ -16,6 +16,7 @@ var role: String = "host"
 var slot: int = 1
 var count: int = 2
 var mode: String = "new"
+var part: String = ""
 var game: Node = null
 var checks: int = 0
 var failed: PackedStringArray = PackedStringArray()
@@ -35,6 +36,8 @@ static func begin(tree: SceneTree) -> void:
 			test.count = int(arg.trim_prefix("--net-count="))
 		elif arg.begins_with("--net-mode="):
 			test.mode = arg.trim_prefix("--net-mode=")
+		elif arg.begins_with("--net-part="):
+			test.part = arg.trim_prefix("--net-part=")
 		elif arg.begins_with("--net-port="):
 			test.port = int(arg.trim_prefix("--net-port="))
 	tree.root.add_child(test)
@@ -127,6 +130,8 @@ func _finish(reason: String = "") -> void:
 
 
 func _on_starting(start_mode: int) -> void:
+	if get_tree().current_scene != null and get_tree().current_scene.has_method("net_in"):
+		return          # another round: the game scene does it
 	EveningStart.mode = start_mode as EveningStart.Mode
 	EveningStart.stand_at = Vector3(-1.6, 0.0, 2.86)
 	EveningStart.look_at = Vector3(0.0, 1.6, -3.6)
@@ -158,5 +163,5 @@ func _run() -> void:
 		return
 	game = get_tree().current_scene
 	await wait(0.5)
-	await NetStoryTest.new(self).run()
+	await NetStoryTest.new(self).run(part)
 	_finish()

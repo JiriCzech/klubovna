@@ -31,7 +31,16 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	close()
+
+
+## This scene says and hears nothing more: it is going away, or another round is loading.
+func close() -> void:
 	Net.detach()
+	set_process(false)
+	for part_name: StringName in _parts.keys():
+		remove_part(part_name)
+	_streams.clear()
 
 
 ## Connects a part of the game with the same part on the other computers. `mirror` is set on a joined player's
@@ -42,6 +51,15 @@ func add_part(part_name: StringName, part: Object) -> void:
 	part.connect(&"net_out", _on_part_says.bind(part_name))
 	for message: Array in _waiting.get(part_name, []):
 		part.call(&"net_in", message[0], message[1], message[2])
+	_waiting.erase(part_name)
+
+
+## The part is over (a card game was put away); the next one of its name starts clean.
+func remove_part(part_name: StringName) -> void:
+	var part: Object = _parts.get(part_name)
+	if part != null and is_instance_valid(part):
+		part.disconnect(&"net_out", _on_part_says.bind(part_name))
+	_parts.erase(part_name)
 	_waiting.erase(part_name)
 
 

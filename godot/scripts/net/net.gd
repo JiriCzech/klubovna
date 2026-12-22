@@ -186,6 +186,15 @@ func start_game(mode: int) -> void:
 	game_starting.emit(mode)
 
 
+## Host: another round with the same players. Everybody's scene closes its part of the network and loads anew; what
+## comes meanwhile waits for the new one (`attach`).
+func play_again(mode: int) -> void:
+	if role != Role.HOST or not running:
+		return
+	_start.rpc(mode)
+	game_starting.emit(mode)
+
+
 ## The game scene is ready to take messages: those that waited come now, in their order.
 func attach() -> void:
 	_attached = true
