@@ -107,8 +107,15 @@ func clubhouse() -> void:
 		g.call("take_crate_key")
 	await t.until("somebody has the key", func() -> bool: return g.call("has_crate_key"))
 
-	# Messages.
+	# Messages. The others see the phone in the hand.
 	await t.together("sms")
+	if me == 2:
+		player().place_at(Vector3(-0.6, 0.0, 2.6), Vector3.BACK)
+		g.call("_phone_up")
+	elif me == 1:
+		player().place_at(Vector3(-0.6, 0.0, 3.7), Vector3.FORWARD)
+	await t.wait(1.2)
+	await t.shot("phone")
 	var messages: MessageThreads = (g.get("_phone") as PhoneCarry).device.os.messages
 	if me == 2:
 		messages.send_text("pm_1", "Ahoj, žluťoučký kůň")

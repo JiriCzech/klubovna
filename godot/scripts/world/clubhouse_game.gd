@@ -359,6 +359,7 @@ var mirror: bool = false
 var _net_props: NetProps = null
 var _pose_flags: Dictionary[int, int] = {}   # other player -> what their last pose said (POSE_*)
 var _torches: Dictionary[int, SpotLight3D] = {}        # other player -> their torch
+var _phones: Dictionary[int, RemotePhone] = {}         # other player -> the phone in their hand
 var _yard_lit: Dictionary[int, bool] = {}    # other player -> their body is lit by the yard's light
 var _pc_told: bool = false                   # the PC is being switched by another computer's word
 var _station_users: Dictionary[StringName, int] = {}   # station -> who stands at it (one at a time)
@@ -4438,6 +4439,11 @@ func _build_net() -> void:
 	for participant: int in _participants:
 		if participant != _me:
 			_torches[participant] = _make_torch(_participants[participant])
+			var phone: RemotePhone = RemotePhone.new()
+			phone.name = "Phone_%d" % participant
+			_world.add_child(phone)
+			phone.setup(_participants[participant])
+			_phones[participant] = phone
 	_net.add_part(&"state", _state)
 	_net.add_part(&"game", self)
 	Net.player_left.connect(_on_player_left)
@@ -4560,6 +4566,8 @@ func _on_pose_came(participant: int, pose: Array, at_once: bool) -> void:
 	var torch: SpotLight3D = _torches.get(participant)
 	if torch != null:
 		torch.visible = (flags & POSE_TORCH) != 0
+	if _phones.has(participant):
+		_phones[participant].set_up((flags & POSE_PHONE) != 0)
 	var outside: bool = _is_outside(other)
 	if bool(_yard_lit.get(participant, false)) != outside:
 		_yard_lit[participant] = outside
@@ -4580,6 +4588,9 @@ func _on_player_left(participant: int) -> void:
 	_net.forget(participant)
 	_pose_flags.erase(participant)
 	_torches.erase(participant)
+	if _phones.has(participant):
+		_phones[participant].queue_free()
+		_phones.erase(participant)
 	_participants.erase(participant)
 	other.queue_free()
 

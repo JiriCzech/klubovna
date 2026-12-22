@@ -1,6 +1,9 @@
 """Runs the project's checks and writes their logs to an output folder.
 
-    python tools/run_checks.py --out DIR [--mode MODE] [--godot PATH]
+    python tools/run_checks.py --out DIR [--mode MODE] [--godot PATH] [--project DIR] [--jobs N]
+
+Steps without a window do not depend on each other and run --jobs at a time (4); the steps with a window
+run one by one after them, because they measure time and take pictures.
 
 Every mode first compiles all game scripts with the debugger (tests/script_warnings_test.gd) and
 fails on any GDScript warning; the windowed autotests do not show warnings. Then, by MODE:
@@ -36,6 +39,7 @@ import argparse
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,6 +55,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "art": (170, ["--headless", "--script", "res://tests/card_art_test.gd"]),
     "invariants": (300, ["--headless", "--script", "res://tests/card_rules_invariants_test.gd"]),
     "phone_logic": (170, ["--headless", "--script", "res://tests/phone_logic_test.gd"]),
+    "phone_net": (170, ["--headless", "--script", "res://tests/phone_net_test.gd"]),
     "social_logic": (170, ["--headless", "--script", "res://tests/social_logic_test.gd"]),
     "evening_logic": (170, ["--headless", "--script", "res://tests/evening_logic_test.gd"]),
     "characters": (170, ["--headless", "--script", "res://tests/character_generator_test.gd"]),
@@ -84,10 +89,10 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
-    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
+    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
                  "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "characters"],
     "game": ["warnings", "auto"],
-    "phone": ["warnings", "phone_logic", "phone"],
+    "phone": ["warnings", "phone_logic", "phone_net", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "creator": ["warnings", "characters", "creator"],
     "social": ["warnings", "social_logic"],
@@ -95,7 +100,7 @@ MODES: dict[str, list[str]] = {
     "stations": ["warnings", "arcade_logic", "stations"],
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
-    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
+    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
             "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
     "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
@@ -105,14 +110,14 @@ WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "sta
                  "police", "night_props", "outside", "front_window", "title"}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
-    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
+    r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_NET_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
     r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
     r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")
 
 
-def run_step(godot: Path, name: str, out: Path) -> tuple[str, list[str]]:
+def run_step(godot: Path, project: Path, name: str, out: Path) -> tuple[str, list[str]]:
     """Runs one step; returns its exit code as text ("timeout" after the time limit) and its result lines."""
     timeout, args = STEPS[name]
     pictures = out / name
@@ -124,7 +129,7 @@ def run_step(godot: Path, name: str, out: Path) -> tuple[str, list[str]]:
         try:
             # The "q" answers the -d debugger prompt after a compile error, which would otherwise wait
             # for input forever; the other steps get no input.
-            done = subprocess.run([str(godot), "--path", str(PROJECT), *args], stdout=sink,
+            done = subprocess.run([str(godot), "--path", str(project), *args], stdout=sink,
                                   stderr=subprocess.STDOUT, input=b"q\n" if name == "warnings" else b"",
                                   timeout=timeout)
             code = str(done.returncode)
@@ -139,6 +144,8 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True, help="folder for the logs and pictures")
     parser.add_argument("--mode", choices=sorted(MODES), default="all")
     parser.add_argument("--godot", type=Path, default=DEFAULT_GODOT)
+    parser.add_argument("--project", type=Path, default=PROJECT, help="another copy of the Godot project")
+    parser.add_argument("--jobs", type=int, default=4, help="how many steps without a window run at a time")
     args = parser.parse_args()
     if not args.godot.is_file():
         print(f"CHECKS_FAIL Godot not found: {args.godot}")
@@ -149,8 +156,12 @@ def main() -> int:
     summary: list[str] = []
     results: list[str] = []
     failed = False
-    for name in MODES[args.mode]:
-        code, lines = run_step(args.godot, name, out)
+    names = MODES[args.mode]
+    quiet = [name for name in names if "--headless" in STEPS[name][1]]
+    pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
+    waiting = {name: pool.submit(run_step, args.godot, args.project.resolve(), name, out) for name in quiet}
+    for name in quiet + [name for name in names if name not in quiet]:
+        code, lines = waiting[name].result() if name in waiting else run_step(args.godot, args.project.resolve(), name, out)
         summary.append(f"{name} exit {code}")
         print(summary[-1], flush=True)
         results.extend(lines)

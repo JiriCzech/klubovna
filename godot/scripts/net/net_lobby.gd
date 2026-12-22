@@ -67,7 +67,7 @@ func _page(parent: Control, page_name: String) -> VBoxContainer:
 ## The first page: create or join.
 func _build_door(parent: Control) -> void:
 	var page: VBoxContainer = _page(parent, "door")
-	_host_button = UiKit.button("Založit hru", _host, true)
+	_host_button = UiKit.button("Založit hru", host_game, true)
 	page.add_child(_host_button)
 	var gap: Control = Control.new()
 	gap.custom_minimum_size.y = 8.0
@@ -161,7 +161,7 @@ func _show_page_only(page_name: String) -> void:
 	_host_button.disabled = false
 
 
-func _host() -> void:
+func host_game() -> void:
 	_say("")
 	if Net.host(_my_name(), _my_look()):
 		_show("room")

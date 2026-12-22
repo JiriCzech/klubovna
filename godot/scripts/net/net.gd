@@ -43,7 +43,10 @@ const TEXT_FULL: String = "Hra je plná."
 const TEXT_RUNNING: String = "Hra už běží."
 const TEXT_HOST_GONE: String = "Spojení se ztratilo."
 
-var role: Role = Role.OFF
+var role: Role = Role.OFF:
+	set(value):
+		role = value
+		App.shared_time = role != Role.OFF
 ## participant -> {"name": String, "look": Dictionary}
 var players: Dictionary[int, Dictionary] = {}
 ## The evening runs (nobody can join any more).
@@ -210,17 +213,24 @@ func to_host(kind: StringName, data: Array = []) -> void:
 		_deliver(kind, HOST_ID, data)
 
 
+## Host: false for a computer that is just leaving; sending to it only prints an error.
+func _reachable(peer: int) -> bool:
+	var enet: ENetMultiplayerPeer = multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	var line: ENetPacketPeer = enet.get_peer(peer) if enet != null else null
+	return line != null and line.get_state() == ENetPacketPeer.STATE_CONNECTED
+
+
 ## The host tells everybody else; `except` already knows it.
 func to_all(kind: StringName, data: Array = [], except: int = 0) -> void:
 	if role != Role.HOST:
 		return
 	for participant: int in _peer_of:
-		if participant != except:
+		if participant != except and _reachable(_peer_of[participant]):
 			_message.rpc_id(_peer_of[participant], kind, data)
 
 
 func to_player(participant: int, kind: StringName, data: Array = []) -> void:
-	if role == Role.HOST and _peer_of.has(participant):
+	if role == Role.HOST and _peer_of.has(participant) and _reachable(_peer_of[participant]):
 		_message.rpc_id(_peer_of[participant], kind, data)
 
 
@@ -229,7 +239,7 @@ func to_all_fast(kind: StringName, data: Array, except: int = 0) -> void:
 	if role != Role.HOST:
 		return
 	for participant: int in _peer_of:
-		if participant != except:
+		if participant != except and _reachable(_peer_of[participant]):
 			_quick.rpc_id(_peer_of[participant], kind, data)
 
 
@@ -324,10 +334,13 @@ func _on_peer_disconnected(peer: int) -> void:
 		if _peer_of[participant] == peer:
 			_peer_of.erase(participant)
 			players.erase(participant)
-			_roster.rpc(players)
+			for other: int in _peer_of.values():
+				if _reachable(other):
+					_roster.rpc_id(other, players)
+					if running:
+						_gone.rpc_id(other, participant)
 			lobby_changed.emit()
 			if running:
-				_gone.rpc(participant)
 				player_left.emit(participant)
 			return
 

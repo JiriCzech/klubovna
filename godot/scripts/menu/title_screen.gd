@@ -350,6 +350,9 @@ func _build_lobby() -> void:
 
 
 func _show_lobby(open: bool) -> void:
+	if open and _shots_dir.is_empty() and CharacterStore.load_character() == null and CharacterCatalog.load_default() != null:
+		App.go_to(App.CREATOR_SCENE)        # a new player makes a character first, as before "Nový večer"
+		return
 	_lobby_layer.visible = open
 	_menu.visible = not open
 	if open:
@@ -492,6 +495,12 @@ func _take_shots() -> void:
 	_show_settings(true)
 	await _save_shot("title_settings.png")
 	_show_settings(false)
+	_show_lobby(true)
+	await _save_shot("title_net.png")
+	_lobby.host_game()
+	await _save_shot("title_net_room.png")
+	Net.leave()
+	_show_lobby(false)
 	# The credits name every piece on the records and its licence (CC BY asks for it).
 	_show_credits(true)
 	await _save_shot("title_credits.png")

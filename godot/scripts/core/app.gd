@@ -30,6 +30,8 @@ var _fps_time: float = 0.0
 var _fps_frames: int = 0
 var _minimized_since_msec: int = -1     # -1: the window is not minimized
 var _minimized_failed: bool = false
+## True in a network game (set by `Net`): slow motion here would slow the world down for everybody.
+var shared_time: bool = false
 var _hit_stop_until_usec: int = 0
 var _pre_hit_stop_scale: float = 1.0
 
@@ -77,8 +79,8 @@ func _process(delta: float) -> void:
 ## Single owner of `Engine.time_scale` for impact hit-stops: keeps the slowest scale until the latest
 ## real-time deadline and restores the pre-hit scale on expiry or scene change.
 func hit_stop(duration_sec: float, slow_scale: float = 0.05) -> void:
-	if Net.is_on():
-		return          # it would slow the world down for everybody
+	if shared_time:
+		return
 	var scaled: float = duration_sec * GameSettings.hit_stop()
 	if scaled <= 0.001 or not is_inside_tree():
 		return
