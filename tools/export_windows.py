@@ -97,13 +97,19 @@ def main() -> int:
         exe.unlink()
 
     print("build", build_stamp.write(PROJECT))
-    imported = run(args.godot, "--import")
+    try:
+        return export(args.godot, out_dir, exe)
+    finally:
+        build_stamp.remove(PROJECT)
+
+
+def export(godot: Path, out_dir: Path, exe: Path) -> int:
+    imported = run(godot, "--import")
     if imported.returncode != 0:
         print(imported.stdout[-2000:], imported.stderr[-2000:])
         print("EXPORT_FAIL import")
         return 1
-    exported = run(args.godot, "--export-release", PRESET_NAME, str(exe))
-    build_stamp.remove(PROJECT)
+    exported = run(godot, "--export-release", PRESET_NAME, str(exe))
     log = exported.stdout + exported.stderr
     (out_dir / "export.log").write_text(log, encoding="utf-8")
     problems = [line for line in log.splitlines() if "ERROR" in line or "WARNING" in line]

@@ -3933,7 +3933,10 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 	_card_rules.happened.connect(_on_match_event)
 	_card_table.open(_card_rules, seats, local)
 	if _net != null:
-		_net.add_part(&"cards", _card_rules if mirror else _cards_host)
+		if mirror:
+			_net.add_part(&"cards", _card_rules)
+		else:
+			_net.add_part(&"cards", _cards_host)
 	_start_table_talk(seats, testing)
 
 
