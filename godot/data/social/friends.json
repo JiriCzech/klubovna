@@ -1,0 +1,53 @@
+{
+	"about": "The friends as people (FriendSheets, scripts/social/friend_sheets.gd reads this file). One sheet for each friend, whatever chair they take. id: the friend's role in the phone's messages (evening.json: a, b, c). name: shown in subtitles and over the head; empty = the generator's name for look_seed. seat: the chair they like. look_seed: the look from the character generator. temperament: klidny | hecir | vesely (which shared lines and moods, TableTalk). play: careful | risky | forgetful (how they play cards). likes: heat any | warm | cool; music any | loud | quiet; tea any | strong | weak (who speaks up about the room first, who never complains, how served tea tastes). intro: the friend's own ways to say their name on arrival ('{name}' is replaced); empty = the shared lines under 'intro' (those of the temperament, or those under 'any' when it has none). lines: the friend's own lines, 'situation of lines.json or event of reactions.json': [..]; they take the place of the shared ones. At most 70 characters a line. The lines under 'intro' are working lines, to be replaced by the authors' own.",
+	"intro": {
+		"any": [
+			"Já jsem {name}.",
+			"Tady {name}."
+		],
+		"klidny": [
+			"{name}. Hezký večer."
+		],
+		"hecir": [
+			"{name}. Dneska vás oberu."
+		],
+		"vesely": [
+			"{name}! Tak co, hrajem?"
+		]
+	},
+	"friends": [
+		{
+			"id": "a",
+			"name": "Verča",
+			"seat": "west",
+			"look_seed": 11,
+			"temperament": "hecir",
+			"play": "risky",
+			"likes": {"heat": "any", "music": "any", "tea": "any"},
+			"intro": [],
+			"lines": {}
+		},
+		{
+			"id": "b",
+			"name": "Týna",
+			"seat": "north",
+			"look_seed": 23,
+			"temperament": "vesely",
+			"play": "forgetful",
+			"likes": {"heat": "any", "music": "any", "tea": "any"},
+			"intro": [],
+			"lines": {}
+		},
+		{
+			"id": "c",
+			"name": "Štěpán",
+			"seat": "east",
+			"look_seed": 37,
+			"temperament": "klidny",
+			"play": "careful",
+			"likes": {"heat": "any", "music": "any", "tea": "any"},
+			"intro": [],
+			"lines": {}
+		}
+	]
+}

@@ -103,6 +103,7 @@ var reactions_made: int = 0
 var _lines: Dictionary[String, Dictionary] = {}     # situation -> {key -> Array[String]}
 var _npc: Array[bool] = []
 var _characters: PackedStringArray = PackedStringArray()
+var _own: Array[Dictionary] = []                    # by seat: the friend's own lines, situation -> Array of texts
 var _moods: Array[FriendMood] = []                  # null for the player's seat
 var _tags: Array[StringName] = []
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -150,8 +151,11 @@ func setup(data: Dictionary, seats: Array[Dictionary], rng_seed: int) -> PackedS
 	_characters = PackedStringArray()
 	_moods.clear()
 	_tags.clear()
+	_own.clear()
 	for seat: Dictionary in seats:
 		var npc: bool = bool(seat.get("npc", false))
+		var own: Variant = seat.get("lines", {})
+		_own.append(own as Dictionary if own is Dictionary else {})
 		var character_id: String = String(seat.get("character", CHARACTER_ORDER[0]))
 		if not CHARACTERS.has(character_id):
 			character_id = CHARACTER_ORDER[0]
@@ -504,10 +508,19 @@ func _say(line: Dictionary) -> void:
 
 
 ## A line for the situation that fits the friend's tag and character, not one said lately.
+## The line the friend at `seat` would say in `situation` now ("" when there is none).
+func line_for(situation: String, seat: int) -> String:
+	return _pick_line(situation, seat) if seat >= 0 and seat < _characters.size() else ""
+
+
 func _pick_line(situation: String, seat: int) -> String:
 	var lists: Dictionary = _lines.get(situation, {})
 	var choices: Array[String] = []
-	for key: String in ["any", String(tag(seat)), _characters[seat]]:
+	# A friend's own lines for the situation (their sheet, `FriendSheets`) take the place of the shared ones.
+	for text: Variant in (_own[seat].get(situation, []) as Array) if seat < _own.size() else []:
+		if not choices.has(String(text)):
+			choices.append(String(text))
+	for key: String in ["any", String(tag(seat)), _characters[seat]] if choices.is_empty() else []:
 		for text: String in lists.get(key, []):
 			if not choices.has(text):
 				choices.append(text)

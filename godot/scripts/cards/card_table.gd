@@ -992,7 +992,8 @@ func open(new_rules: CardGameRules, seats: Array[Dictionary], local: int) -> voi
 		var seat: Dictionary = seats[index]
 		seat["brain"] = null
 		if bool(seat.get("npc", false)):
-			seat["brain"] = CardGameAI.new(index, seats.size(), _rng.randi(), NPC_PROFILES[index % NPC_PROFILES.size()], rules.config)
+			# A friend plays their own way (`"profile"`, from their sheet); a seat without one by its place.
+			seat["brain"] = CardGameAI.new(index, seats.size(), _rng.randi(), NPC_PROFILES[posmod(int(seat.get("profile", index)), NPC_PROFILES.size())], rules.config)
 		var rig: CharacterRig = seat["rig"]
 		if rig != null and _shows_face(index):
 			rig.set_eye_target(_gaze)

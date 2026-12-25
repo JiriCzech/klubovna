@@ -124,9 +124,8 @@ const NEON_HUM_MIN_LEVEL: float = 0.05
 ## middle of the room is farther from the neon than that.
 const NEON_HUM_NEAR_DB: float = -8.0
 const NEON_HUM_MAX_DISTANCE: float = 3.0
-## The friends of the evening: the seat each likes -> seed of their looks, in the order they come in
-## (G3 slice B; the phone's roles a, b, c).
-const FRIEND_SEATS: Dictionary[String, int] = {"west": 11, "north": 23, "east": 37}
+## The friends of the evening are data: `FriendSheets` (data/social/friends.json) says who they are, the seat each
+## likes and the seed of their looks, in the order they come in (the phone's roles a, b, c).
 const FRIEND_STANDS: Array[Vector3] = [Vector3(-1.35, 0.0, 0.35), Vector3(0.25, 0.0, -1.35), Vector3(1.35, 0.0, 0.4)]
 const FRIEND_OUTFIT_SEED: int = 7
 ## The friends stay young adults (`plan_engine_postav.md`, E7): the generator draws their age from this list only.
@@ -182,7 +181,7 @@ const STATION_TEST_DIR: String = "user://autotest_station"  # the test's own arc
 const STATION_MARGIN: float = 0.06                          # zones of the arcade and the PC reach this far past them
 ## Quick reactions to a friend at the card table: key -> reaction (`TableTalk.REACTIONS`).
 const REACTION_KEYS: Dictionary[int, StringName] = {KEY_1: &"squint", KEY_2: &"laugh", KEY_3: &"praise", KEY_4: &"tease"}
-## The friends' colours in subtitles, by their order in FRIEND_SEATS.
+## The friends' colours in subtitles, by their order in the sheets (`FriendSheets`).
 const FRIEND_COLORS: Array[Color] = [Color(1.0, 0.78, 0.40), Color(0.56, 0.85, 1.0), Color(0.76, 0.95, 0.52)]
 const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge up to the subtitle's
 const REACTIONS_ABOVE_PROMPT: float = 38.0    # ... to the plate with the reaction keys (the subtitle then goes above it)
@@ -215,6 +214,7 @@ const ENTER_AT_OPEN: float = 0.75             # a friend steps in once the door 
 const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend is this far past the leaf's reach
 const DOOR_SHUT_LATEST_SEC: float = 6.0       # ... or this long after the friend stepped in
 const GREETING_SEC: float = 3.2               # a greeting stays this long as a subtitle
+const INTRO_AFTER_GREETING_SEC: float = 0.4   # then the friend says their name (`_introduce`)
 const ALL_SEATED_DELAY_SEC: float = 1.2       # after the last friend sits, somebody says so
 const RALLY_STEP_SEC: float = 0.8             # called to the table, the friends set off this far apart
 const OUTSIDE: Vector3 = Vector3(0.0, -20.0, 0.0)    # where friends wait before they come (out of sight)
@@ -291,6 +291,11 @@ var _subtitle_who: String = ""               # the name the subtitle shows (its 
 var _menu_shots: bool = false                # --shots: the menu pictures (the friends sit from the start)
 var _evening: EveningPlan = null             # G3 slice B: messages, knocks, greetings, the objective line
 var _friend_order: Array[int] = []           # the friends' participants in the order they come in
+var _friend_sheets: FriendSheets = null      # who the friends are (data/social/friends.json); solo only
+var _friend_sheet: Dictionary[int, int] = {}     # friend's participant -> index of their sheet
+var _friend_tags: Dictionary[int, NameTag] = {}  # friend's participant -> the name over their head
+var _introduced: Dictionary[int, bool] = {}      # friends who have said their name (the tag shows from then on)
+var _intro_due: Dictionary[int, float] = {}      # friend who came in -> seconds until they say their name
 var _seat_wish: Dictionary[int, String] = {}     # participant -> the seat it likes
 var _seat_goal: Dictionary[int, String] = {}     # participant -> the seat it walks to
 var _outside: Array[int] = []                # friends who have not come in yet
@@ -462,7 +467,7 @@ var _yard_lit: Dictionary[int, bool] = {}    # other player -> their body is lit
 var _pc_told: bool = false                   # the PC is being switched by another computer's word
 var _station_users: Dictionary[StringName, int] = {}   # station -> who stands at it (one at a time)
 ## What the arrival did, for the autotest: knock times, greetings, seats, walking times, rescues.
-var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
+var _arrival_log: Dictionary = {"knock_s": [], "greetings": [], "intros": [], "seats": {}, "walk_s": {}, "rescues": 0, "all_seated_line": "",
 		"door_opens": 0, "door_shuts": 0, "door_most": 0.0, "leaf_most_deg": 0.0, "came_from_m": [], "door_at_entry": []}
 
 
@@ -1206,14 +1211,9 @@ func _friend_to_serve() -> int:
 
 ## How a friend finds the tea, as an event of `reactions.json`. The limits are those of the player's own first sip
 ## (`SIP_TASTE`): `strength` 0 = water, 1 = good, 2 = bitter; `steam` 0 = it went cold.
-static func tea_verdict(strength: float, steam: float) -> String:
-	if strength < 0.12:
-		return "tea_water"
-	if steam <= 0.0:
-		return "tea_cold"
-	if strength < 0.75:
-		return "tea_weak"
-	return "tea_good" if strength < 1.45 else "tea_bitter"
+## A friend who likes their tea strong or weak (`taste`, their sheet) moves the limits (`FriendSheets.tea_verdict`).
+static func tea_verdict(strength: float, steam: float, taste: String = "any") -> String:
+	return FriendSheets.tea_verdict(strength, steam, taste)
 
 
 ## The local player hands the mug of tea they carry to `friend` at the table: the mug goes to the nearest free place on
@@ -1259,7 +1259,8 @@ func _tick_served(delta: float) -> void:
 			continue
 		if not bool(serve["tasted"]):
 			serve["tasted"] = true
-			serve["verdict"] = tea_verdict(_state.tea.strength(mug), _state.tea.mug_steam(mug))
+			serve["verdict"] = tea_verdict(_state.tea.strength(mug), _state.tea.mug_steam(mug),
+					_friend_sheets.liking(_sheet_index(friend), "tea") if _friend_sheets != null else "any")
 			serve["verdict_in"] = SIP_UP_SEC + SIP_DRINK_SEC
 		_state.request_table_sip(friend, mug)
 		serve["wait"] = randf_range(SERVE_NEXT_SIP_SEC.x, SERVE_NEXT_SIP_SEC.y)
@@ -1394,19 +1395,30 @@ func _build_friends() -> void:
 	var catalog: CharacterCatalog = CharacterCatalog.load_default()
 	if catalog == null:
 		return
+	# Who the friends are is data: one sheet each (`FriendSheets`, data/social/friends.json).
+	_friend_sheets = FriendSheets.new()
+	for problem: String in _friend_sheets.setup(FriendSheets.read_file()):
+		push_error("FriendSheets: %s: %s" % [FriendSheets.DEFAULT_FILE, problem])
 	var taken_names: PackedStringArray = PackedStringArray([_player.appearance.display_name])
 	var seats: PackedStringArray = PackedStringArray()
+	var sheet_of: PackedInt32Array = PackedInt32Array()
 	var looks: Array[CharacterAppearance] = []
-	for seat_id: String in FRIEND_SEATS:
+	for sheet_index: int in range(_friend_sheets.count()):
+		var sheet: Dictionary = _friend_sheets.sheet(sheet_index)
+		var seat_id: String = sheet["seat"]
 		if not _state.seat_is_free(seat_id):
 			continue
-		var look: CharacterAppearance = null
-		for attempt: int in range(8):
-			look = CharacterGenerator.random_appearance(FRIEND_SEATS[seat_id] + attempt * 101, catalog, FRIEND_AGES)
+		var look: CharacterAppearance = CharacterGenerator.random_appearance(int(sheet["look_seed"]), catalog, FRIEND_AGES)
+		if not String(sheet["name"]).is_empty():
+			look.display_name = sheet["name"]
+		# The player took the friend's name: somebody else of the generator's comes instead, as before the sheets.
+		for attempt: int in range(1, 8):
 			if not taken_names.has(look.display_name):
 				break
+			look = CharacterGenerator.random_appearance(int(sheet["look_seed"]) + attempt * 101, catalog, FRIEND_AGES)
 		taken_names.append(look.display_name)
 		seats.append(seat_id)
+		sheet_of.append(sheet_index)
 		looks.append(look)
 	# Around one table everybody wears something else.
 	CharacterGenerator.spread_outfits(looks, _player.appearance, catalog, FRIEND_OUTFIT_SEED)
@@ -1421,11 +1433,19 @@ func _build_friends() -> void:
 		_world.add_child(friend)
 		_participants[participant] = friend
 		_friend_order.append(participant)
+		_friend_sheet[participant] = sheet_of[index]
 		_seat_wish[participant] = seats[index]
+		# The name over a friend's head, shown when looked at once they have said it (`_introduce`).
+		var tag: NameTag = NameTag.new()
+		tag.name = "FriendTag_%d" % participant
+		_world.add_child(tag)
+		tag.setup(friend, looks[index].display_name)
+		_friend_tags[participant] = tag
 		if _friends_come_in():
 			_park_outside(friend)
 			_outside.append(participant)
 		else:
+			_introduced[participant] = true        # an evening that starts at the table: everybody knows everybody
 			_state.request_sit(participant, seats[index])
 	_point_friends_at_player()
 	_room_reactions = RoomReactions.new()
@@ -1470,14 +1490,16 @@ func room_event(event: String, target: int = -1) -> bool:
 	if _room_reactions == null or mirror or _net != null or (_night != null and _night.is_running()) \
 			or (_fight != null and _fight.running):
 		return false
+	# Who is in the room, and of those who has something to say about it: a friend who minds it speaks up first, one
+	# who enjoys it never complains (their sheets' likes).
+	var here: PackedInt32Array = PackedInt32Array()
+	for participant: int in _friend_order:
+		if not _outside.has(participant):
+			here.append(_sheet_index(participant))
 	var present: Array[Dictionary] = []
-	for index: int in range(_friend_order.size()):
-		var participant: int = _friend_order[index]
-		if _outside.has(participant):
-			continue
-		var seat: int = _talk_participants.find(participant) if _talk != null else -1
-		present.append({"id": participant, "character": _talk.character(seat) if seat >= 0 \
-				else TableTalk.CHARACTER_ORDER[index % TableTalk.CHARACTER_ORDER.size()]})
+	for sheet_index: int in _friend_sheets.speakers(here, event):
+		present.append({"id": _friend_sheet.find_key(sheet_index), "character": _friend_sheets.temperament(sheet_index),
+				"lines": _friend_sheets.own_lines(sheet_index, event)})
 	var got: Dictionary = _room_reactions.fire(event, present, target)
 	if got.is_empty():
 		return false
@@ -1499,6 +1521,38 @@ func room_event(event: String, target: int = -1) -> bool:
 			_reaction_faces[who] = FACE_ANSWER_SEC
 	room_event_noticed.emit(event, who)
 	return true
+
+
+## The index of a friend's sheet (`FriendSheets`), or the friend's place in the order when they have none.
+func _sheet_index(participant: int) -> int:
+	return int(_friend_sheet.get(participant, _friend_order.find(participant)))
+
+
+## A friend who came in says their name, once (their sheet's own way, or a shared one); from then on the name
+## shows over their head when the player looks at them.
+func _introduce(participant: int) -> void:
+	_introduced[participant] = true
+	var friend: PlayerController = _participants.get(participant)
+	if friend == null or friend.appearance == null or _friend_sheets == null:
+		return
+	var line: String = _friend_sheets.intro_line(_sheet_index(participant), friend.appearance.display_name, _life_rng.randf())
+	if not line.is_empty():
+		_say_evening_line(participant, line, GREETING_SEC)
+		(_arrival_log["intros"] as Array).append(line)
+
+
+## Friends who came in say their names when nobody else is speaking; the names over their heads follow the look.
+func _tick_introductions(delta: float) -> void:
+	for participant: int in _intro_due.keys():
+		_intro_due[participant] -= delta
+		if _intro_due[participant] <= 0.0 and _evening_line.is_empty() and (_talk == null or _talk.current().is_empty()):
+			_intro_due.erase(participant)
+			_introduce(participant)
+	for participant: int in _friend_tags:
+		var friend: PlayerController = _participants.get(participant)
+		var gone: bool = not _introduced.has(participant) or _outside.has(participant) or friend == null or not friend.visible \
+				or _player.is_focused()
+		_friend_tags[participant].seen_from(_player.eye_position(), _player.view_direction(), gone, delta)
 
 
 ## The face a reaction put on a friend away from the cards relaxes after a moment.
@@ -3657,6 +3711,7 @@ func _friend_comes_in(participant: int) -> void:
 	var greeting: String = _evening.greeting(_state.fire_level())
 	_say_evening_line(participant, greeting, GREETING_SEC)
 	(_arrival_log["greetings"] as Array).append(greeting)
+	_intro_due[participant] = GREETING_SEC + INTRO_AFTER_GREETING_SEC
 
 
 ## The seat a friend coming in walks to: the one it likes, unless somebody sits there or walks there
@@ -3935,6 +3990,7 @@ func _tick_evening(delta: float) -> void:
 				_say_evening_line(_friend_order[0], line, GREETING_SEC)
 	_tick_door(delta)
 	_tick_reactions(delta)
+	_tick_introductions(delta)
 	if not _evening_line.is_empty():
 		_evening_line["left"] = float(_evening_line["left"]) - delta
 		if float(_evening_line["left"]) <= 0.0:
@@ -4607,9 +4663,13 @@ func _on_table_game_opened(_prop_id: String, participant: int) -> void:
 			continue
 		var dir: Vector3 = _seat_dir(seat_id)
 		var seat_name: String = body.appearance.display_name if body.appearance != null else ""
-		seats.append({"participant": who, "name": seat_name if not seat_name.is_empty() else "Hráč", "dir": dir,
+		var card_seat: Dictionary = {"participant": who, "name": seat_name if not seat_name.is_empty() else "Hráč", "dir": dir,
 				"eye": _room.seat_transform(seat_id).origin + Vector3.UP * 0.74, "rig": body.rig,
-				"npc": who != _me and _net == null, "angle": atan2(dir.x, dir.z)})
+				"npc": who != _me and _net == null, "angle": atan2(dir.x, dir.z)}
+		if bool(card_seat["npc"]) and _friend_sheets != null:
+			# A friend plays cards their own way wherever they sit (their sheet).
+			card_seat["profile"] = _friend_sheets.play_profile(_sheet_index(who))
+		seats.append(card_seat)
 		if who == participant:
 			start_angle = atan2(dir.x, dir.z)
 	if seats.size() < CardGameRules.MIN_SEATS:
@@ -4668,7 +4728,10 @@ func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
 	_talk_colors.clear()
 	for index: int in range(seats.size()):
 		var npc: bool = bool(seats[index]["npc"])
-		talk_seats.append({"npc": npc, "character": TableTalk.character_for(index)})
+		# A friend's temperament and own lines are theirs, not the chair's (their sheet).
+		var sheet_index: int = _sheet_index(int(seats[index]["participant"])) if npc and _friend_sheets != null else -1
+		talk_seats.append({"npc": npc, "character": _friend_sheets.temperament(sheet_index) if sheet_index >= 0 else TableTalk.character_for(index),
+				"lines": _friend_sheets.sheet(sheet_index).get("lines", {}) if sheet_index >= 0 else {}})
 		_talk_participants.append(int(seats[index]["participant"]))
 		_talk_names.append(String(seats[index]["name"]))
 		var friend_index: int = int(seats[index]["participant"]) - LOCAL_PARTICIPANT - 1

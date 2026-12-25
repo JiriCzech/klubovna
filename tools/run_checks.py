@@ -22,7 +22,8 @@ fails on any GDScript warning; the windowed autotests do not show warnings. Then
               finale autotest (window)
     room      the friends' talk and the stove logic tests, then the side tests of the plain solo evening
               (ROOM_SIDES: throwing, the card box, a mug, standing up in the blackout, the friends' way, the
-              room's reactions, the stove's heat; window, about 2 minutes each), none of them in "all"
+              room's reactions, the stove's heat, tea for a friend, the gramophone's volume, a broken mug, boarding
+              a window, the friends by their sheets; window, about 2 minutes each), none of them in "all"
     all       headless and window (default)
     fight     what the shooting and the dead depend on, none of it in "all": the finale logic and fight voices
               tests, then the range, the turn of the evening, the crate and the policeman, the night's props (window)
@@ -50,7 +51,7 @@ PROJECT = ROOT / "godot"
 DEFAULT_GODOT = ROOT.parent.parent / "Godot" / "Godot_v4.7.2-stable_win64_console.exe"
 WINDOW = ["--resolution", "1280x720"]
 # Side tests of the room that start the plain solo evening (tests/<name>_side.gd); the mode "room" runs them.
-ROOM_SIDES = ["throw", "box", "mug", "blackout_stand", "friend_way", "reactions", "heat", "serve", "volume", "break"]
+ROOM_SIDES = ["throw", "box", "mug", "blackout_stand", "friend_way", "reactions", "heat", "serve", "volume", "break", "boards", "friends"]
 
 # name: (timeout in seconds, Godot arguments after --path; "{out}" is the step's picture folder)
 STEPS: dict[str, tuple[int, list[str]]] = {
@@ -62,6 +63,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "phone_logic": (170, ["--headless", "--script", "res://tests/phone_logic_test.gd"]),
     "phone_net": (170, ["--headless", "--script", "res://tests/phone_net_test.gd"]),
     "social_logic": (170, ["--headless", "--script", "res://tests/social_logic_test.gd"]),
+    "friend_sheets": (100, ["--headless", "--script", "res://tests/friend_sheets_test.gd"]),
     "evening_logic": (170, ["--headless", "--script", "res://tests/evening_logic_test.gd"]),
     "characters": (170, ["--headless", "--script", "res://tests/character_generator_test.gd"]),
     "arcade_logic": (170, ["--headless", "--script", "res://tests/arcade_logic_test.gd"]),
@@ -107,7 +109,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 }
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
-    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
+    "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "friend_sheets", "evening_logic", "arcade_logic", "gramophone_logic",
                  "stove_logic", "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone_net", "phone"],
@@ -118,8 +120,8 @@ MODES: dict[str, list[str]] = {
     "stations": ["warnings", "arcade_logic", "stations"],
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
-    "room": ["warnings", "social_logic", "stove_logic", *["side_%s" % name for name in ROOM_SIDES]],
-    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
+    "room": ["warnings", "social_logic", "friend_sheets", "stove_logic", *["side_%s" % name for name in ROOM_SIDES]],
+    "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "friend_sheets", "evening_logic", "arcade_logic", "gramophone_logic",
             "stove_logic", "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "night_mirror", "fight_mirror", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
     "sides": ["warnings", "side_tea", "side_tea_close", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist"],

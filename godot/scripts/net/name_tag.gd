@@ -1,6 +1,7 @@
 class_name NameTag
 extends Label3D
-## Another real player's name over their head. It comes up only while the local player looks at them.
+## Another real player's name over their head, or in the solo game a friend's once they have said it. It comes up
+## only while the local player looks at them.
 
 const ABOVE_EYES: float = 0.36
 const LOOK_ANGLE_DEG: float = 9.0

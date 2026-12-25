@@ -121,7 +121,8 @@ func tick(delta: float) -> void:
 
 
 ## Something happened. `present` are the friends who can notice it, in the order they came: {"id": any int the
-## caller knows the friend by, "character": id}. `target` is the id of the friend it was done to (for "who":
+## caller knows the friend by, "character": id, "lines": the friend's own lines for this event, may be left out}.
+## `target` is the id of the friend it was done to (for "who":
 ## "target"). Returns {} when nobody reacts (unknown event, nobody there, the event answered lately), else
 ## {"event", "friend" (id), "text", "face" (-1: none), "priority", "nalada", "pohoda", "mood_all"}.
 func fire(event: String, present: Array[Dictionary], target: int = -1) -> Dictionary:
@@ -140,7 +141,7 @@ func fire(event: String, present: Array[Dictionary], target: int = -1) -> Dictio
 			speaker = _pick_by_talk(present)
 	if speaker.is_empty():
 		return {}
-	var text: String = _pick_line(entry["lines"], String(speaker.get("character", "")))
+	var text: String = _pick_line(entry["lines"], String(speaker.get("character", "")), speaker.get("lines", []))
 	if text.is_empty():
 		return {}
 	if float(entry["cooldown"]) > 0.0:
@@ -171,10 +172,14 @@ static func _talk_of(friend: Dictionary) -> float:
 	return float(TableTalk.CHARACTERS[character_id]["talk"]) if TableTalk.CHARACTERS.has(character_id) else 1.0
 
 
-## A line under "any" or the friend's character, not one said lately while another is left.
-func _pick_line(lines: Dictionary, character_id: String) -> String:
+## A line under "any" or the friend's character, not one said lately while another is left. The friend's own lines
+## for the event (`own`, from their sheet) take the place of those.
+func _pick_line(lines: Dictionary, character_id: String, own: Variant = []) -> String:
 	var choices: Array[String] = []
-	for key: String in ["any", character_id]:
+	for text: Variant in (own as Array) if own is Array else []:
+		if not choices.has(String(text)):
+			choices.append(String(text))
+	for key: String in ["any", character_id] if choices.is_empty() else []:
 		for text: String in lines.get(key, []):
 			if not choices.has(text):
 				choices.append(text)
