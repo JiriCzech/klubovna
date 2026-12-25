@@ -48,6 +48,10 @@ func _ready() -> void:
 		elif arg.begins_with("--shots="):
 			taking_shots = true
 	GameSettings.save_enabled = not testing and not taking_shots
+	# The buses and the routing are there under tests too (at full volume, whatever the player has set).
+	GameAudio.setup()
+	GameAudio.apply(testing or taking_shots)
+	get_tree().node_added.connect(GameAudio.route)
 	_build_overlay()
 	if testing:
 		return
@@ -136,6 +140,7 @@ func apply_settings() -> void:
 		if not taking_shots:
 			GameSettings.apply_window(get_window())
 		_fps.visible = GameSettings.show_fps()
+	GameAudio.apply(testing or taking_shots)
 	settings_changed.emit()
 
 

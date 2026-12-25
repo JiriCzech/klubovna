@@ -50,7 +50,7 @@ PROJECT = ROOT / "godot"
 DEFAULT_GODOT = ROOT.parent.parent / "Godot" / "Godot_v4.7.2-stable_win64_console.exe"
 WINDOW = ["--resolution", "1280x720"]
 # Side tests of the room that start the plain solo evening (tests/<name>_side.gd); the mode "room" runs them.
-ROOM_SIDES = ["throw", "box", "mug", "blackout_stand", "friend_way", "reactions", "heat", "serve"]
+ROOM_SIDES = ["throw", "box", "mug", "blackout_stand", "friend_way", "reactions", "heat", "serve", "volume"]
 
 # name: (timeout in seconds, Godot arguments after --path; "{out}" is the step's picture folder)
 STEPS: dict[str, tuple[int, list[str]]] = {

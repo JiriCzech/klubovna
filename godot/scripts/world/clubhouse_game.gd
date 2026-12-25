@@ -70,6 +70,8 @@ const SERVE_AIM_DEG: float = 16.0
 const SERVE_FIRST_SIP_SEC: float = 0.9
 const SERVE_NEXT_SIP_SEC: Vector2 = Vector2(14.0, 24.0)
 const SERVE_TEXT: String = "Podat čaj: %s"
+## Music at the knob's top step this long gets a word from a friend (and again by the event's cooldown).
+const LOUD_MUSIC_AFTER_SEC: float = 5.0
 ## For that sip the mug comes this far below the eyes and this far before the face.
 const TABLE_SIP_BELOW_EYE: float = 0.15
 const TABLE_SIP_BEFORE_MOUTH: float = 0.17
@@ -272,6 +274,7 @@ var _room_reactions: RoomReactions = null    # what the friends notice in the ro
 var _reaction_faces: Dictionary[int, float] = {}             # friend -> seconds until the face of a reaction relaxes
 var _climate: RoomClimate = null             # how warm the room is (solo: the friends feel it and say so)
 var _climate_check: float = 0.0              # seconds to the next look at the climate
+var _loud_for: float = 0.0                   # seconds the music has played with the volume knob at its top
 var _talk_names: PackedStringArray = PackedStringArray()     # card seat -> name
 var _talk_colors: Array[Color] = []                          # card seat -> colour of the name
 var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
@@ -1441,10 +1444,15 @@ func _tick_climate(delta: float) -> void:
 	if _climate_check > 0.0:
 		return
 	_climate_check = 1.0
+	# Music with the knob at its top for a while: somebody asks to turn it down.
+	var loud: bool = _state.turntable.playing() and _state.turntable.is_loud()
+	_loud_for = _loud_for + 1.0 if loud else 0.0
 	if _climate.hot:
 		room_event("too_hot")
 	elif _climate.is_draughty():
 		room_event("door_draught")
+	elif _loud_for >= LOUD_MUSIC_AFTER_SEC:
+		room_event("music_loud")
 
 
 ## Something happened in the room that the friends may notice: one of them says a line with a face, by

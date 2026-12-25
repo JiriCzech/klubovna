@@ -8,6 +8,9 @@ signal quality_changed(preset: int)
 
 const LABEL_WIDTH: float = 220.0
 const LEVEL_STEPS: PackedFloat32Array = [0.0, 0.5, 1.0]
+## The three volumes: the row's label and the setting it changes.
+const VOLUMES: Array[Array] = [["Hlasitost", GameSettings.KEY_VOLUME_MASTER], ["Hudba", GameSettings.KEY_VOLUME_MUSIC],
+		["Zvuky", GameSettings.KEY_VOLUME_SFX]]
 
 var _display_row: HBoxContainer = null
 var _fps_row: HBoxContainer = null
@@ -69,6 +72,9 @@ func _init() -> void:
 		GameSettings.set_value(GameSettings.KEY_MOUSE, value))
 	column.add_child(_row("Citlivost myši", mouse))
 
+	for volume: Array in VOLUMES:
+		column.add_child(_row(String(volume[0]), _volume_slider(String(volume[1]))))
+
 	_shake_row = UiKit.segmented(
 			PackedStringArray(["Vypnuto", "Jemné", "Plné"]), _level_index(GameSettings.screen_shake()),
 			func(index: int) -> void: _change(GameSettings.KEY_SHAKE, LEVEL_STEPS[index]))
@@ -107,6 +113,31 @@ func _row(text: String, control: Control) -> HBoxContainer:
 	row.add_child(label)
 	row.add_child(control)
 	return row
+
+
+## A slider from silence to full for one of the three volumes, with its per cent beside it. It is heard at once.
+func _volume_slider(key: String) -> HBoxContainer:
+	var box: HBoxContainer = HBoxContainer.new()
+	box.add_theme_constant_override("separation", 14)
+	var slider: HSlider = HSlider.new()
+	slider.name = "Slider"
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.05
+	slider.value = GameSettings.volume(key)
+	slider.custom_minimum_size = Vector2(360.0, 46.0)
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	box.add_child(slider)
+	var amount: Label = Label.new()
+	amount.custom_minimum_size.x = 64.0
+	amount.add_theme_color_override("font_color", UiKit.COL_TEXT_DIM)
+	amount.text = "%d %%" % roundi(slider.value * 100.0)
+	box.add_child(amount)
+	slider.value_changed.connect(func(value: float) -> void:
+		amount.text = "%d %%" % roundi(value * 100.0)
+		GameSettings.set_value(key, value)
+		GameAudio.apply(App.testing or App.taking_shots))
+	return box
 
 
 func _change(key: String, value: Variant) -> void:

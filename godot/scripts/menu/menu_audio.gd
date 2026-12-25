@@ -143,7 +143,7 @@ func _enter_tree() -> void:
 		AudioServer.add_bus()
 		var bus: int = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(bus, WIND_BUS)
-		AudioServer.set_bus_send(bus, &"Master")
+		AudioServer.set_bus_send(bus, GameAudio.BUS_SFX if AudioServer.get_bus_index(GameAudio.BUS_SFX) >= 0 else &"Master")
 		var filter: AudioEffectLowPassFilter = AudioEffectLowPassFilter.new()
 		filter.cutoff_hz = WIND_OPEN_HZ
 		filter.db = AudioEffectFilter.FILTER_24DB
@@ -162,7 +162,7 @@ func _exit_tree() -> void:
 func _ready() -> void:
 	_rng.randomize()
 	_wind = _make_player("Wind", WIND, SILENT_DB, WIND_BUS)
-	_tune = _make_player("Tune", TUNE, SILENT_DB, &"Master")
+	_tune = _make_player("Tune", TUNE, SILENT_DB, GameAudio.BUS_MUSIC if AudioServer.get_bus_index(GameAudio.BUS_MUSIC) >= 0 else &"Master")
 	_tune.finished.connect(_on_tune_finished)
 	_hum = AudioStreamPlayer3D.new()
 	_hum.name = "NeonHum"

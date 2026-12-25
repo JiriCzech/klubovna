@@ -10,6 +10,10 @@ const KEY_SHOW_FPS: String = "show_fps"
 const KEY_MOUSE: String = "mouse_sensitivity"
 const KEY_SHAKE: String = "screen_shake"
 const KEY_HIT_STOP: String = "hit_stop"
+## The three volumes (0..1), one per audio bus of `GameAudio`.
+const KEY_VOLUME_MASTER: String = "volume_master"
+const KEY_VOLUME_MUSIC: String = "volume_music"
+const KEY_VOLUME_SFX: String = "volume_sfx"
 const MOUSE_MIN: float = 0.2
 const MOUSE_MAX: float = 3.0
 const WINDOWED_SIZE: Vector2i = Vector2i(1600, 900)
@@ -29,6 +33,9 @@ static func defaults() -> Dictionary:
 		KEY_MOUSE: 1.0,
 		KEY_SHAKE: 1.0,
 		KEY_HIT_STOP: 1.0,
+		KEY_VOLUME_MASTER: 1.0,
+		KEY_VOLUME_MUSIC: 1.0,
+		KEY_VOLUME_SFX: 1.0,
 	}
 
 
@@ -54,6 +61,11 @@ static func screen_shake() -> float:
 
 static func hit_stop() -> float:
 	return clampf(float(_value(KEY_HIT_STOP)), 0.0, 1.0)
+
+
+## One of the three volumes (`KEY_VOLUME_*`), 0..1.
+static func volume(key: String) -> float:
+	return clampf(float(_value(key)), 0.0, 1.0)
 
 
 static func set_value(key: String, value: Variant) -> void:

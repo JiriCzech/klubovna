@@ -9,7 +9,7 @@ extends RefCounted
 ## radius), then down the run-out spiral into the locked groove, where it clicks once a turn. After
 ## RETURN_TURNS turns there the arm lifts, swings back to its rest and the motor stops (an automatic return).
 
-## Something happened that has a sound: needle_down, needle_up, scratch, motor_on, motor_off, speed, lid_open,
+## Something happened that has a sound: needle_down, needle_up, scratch, motor_on, motor_off, speed, volume, lid_open,
 ## lid_close, record_out, record_in, record_placed, record_lifted, flipped, runout_click, arm_return, arm_rest.
 signal sounded(kind: StringName)
 
@@ -27,6 +27,8 @@ const CUE_UP_SEC: float = 0.3                # ... and lifts it quickly
 const ARM_MIN_RADIUS: float = 0.030          # the arm stops this close to the spindle
 const DEFAULT_LENGTH_SEC: float = 180.0
 const PLAYING_SPEED: float = 0.05            # below this the music is silent (the platter has nearly stopped)
+const VOLUME_STEPS: int = 5                  # the volume knob's steps ...
+const VOLUME_START: int = 2                  # ... and where it stands at first
 
 ## Groove radii (m) and the record's radius; `rest_radius` is the needle's distance from the spindle with the
 ## arm on its rest. RecordPlayer sets them from room.json; the defaults are the room build's.
@@ -51,6 +53,8 @@ var powered: bool = true
 ## The start button: the motor turns while it is on and the plug is in.
 var motor_on: bool = false
 var speed_45: bool = false
+## The volume knob: 0 = quiet .. VOLUME_STEPS - 1 = very loud (`is_loud`). The gramophone starts in the middle.
+var volume_step: int = VOLUME_START
 ## The cue lever: true lowers the needle, false lifts it.
 var cue_down: bool = false
 ## 1 = the needle raised, 0 = down on the record (or on the rest); the cue lever moves it.
@@ -98,7 +102,7 @@ func snapshot() -> Dictionary:
 	return {"tray": tray.duplicate(), "in_hand": in_hand, "on_platter": on_platter, "side": side, "platter_side": _platter_side,
 			"lid_open": lid_open, "motor_on": motor_on, "speed_45": speed_45, "cue_down": cue_down, "needle_height": needle_height,
 			"arm_radius": arm_radius, "platter_speed": platter_speed, "platter_angle": platter_angle, "returning": returning,
-			"locked_turns": _locked_turns, "was_down": _was_down}
+			"locked_turns": _locked_turns, "was_down": _was_down, "volume_step": volume_step}
 
 
 func restore(saved: Dictionary) -> void:
@@ -118,6 +122,7 @@ func restore(saved: Dictionary) -> void:
 	returning = saved["returning"]
 	_locked_turns = saved["locked_turns"]
 	_was_down = saved["was_down"]
+	volume_step = int(saved.get("volume_step", volume_step))
 
 
 func set_lengths(record_id: int, side_a_sec: float, side_b_sec: float) -> void:
@@ -283,6 +288,21 @@ func toggle_speed() -> bool:
 	speed_45 = not speed_45
 	_sound(&"speed")
 	return true
+
+
+## Turns the volume knob to `step` (kept within its range). Returns whether it moved.
+func set_volume(step: int) -> bool:
+	var to: int = clampi(step, 0, VOLUME_STEPS - 1)
+	if to == volume_step:
+		return false
+	volume_step = to
+	_sound(&"volume")
+	return true
+
+
+## The knob is at its top: music this loud bothers the others in the room.
+func is_loud() -> bool:
+	return volume_step >= VOLUME_STEPS - 1
 
 
 func toggle_cue() -> bool:

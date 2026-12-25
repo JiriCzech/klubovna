@@ -79,13 +79,23 @@ const CRACKLE_SOUND: AudioStream = preload("res://assets/sounds/tt_crackle.wav")
 ## What the turntable's state reports -> the sound it makes.
 const SOUND_OF: Dictionary[StringName, StringName] = {
 	&"needle_down": &"tt_needle_drop", &"needle_up": &"tt_needle_lift", &"scratch": &"tt_scratch",
-	&"motor_on": &"tt_button", &"motor_off": &"tt_button", &"speed": &"tt_button", &"lid_open": &"tt_lid",
+	&"motor_on": &"tt_button", &"motor_off": &"tt_button", &"speed": &"tt_button", &"volume": &"tt_button", &"lid_open": &"tt_lid",
 	&"lid_close": &"tt_lid", &"record_out": &"sleeve_slide", &"record_in": &"sleeve_slide",
 	&"record_placed": &"record_place", &"record_lifted": &"record_place", &"flipped": &"record_flip",
 	&"runout_click": &"tt_runout_click", &"arm_return": &"tt_arm_return", &"arm_rest": &"tt_needle_lift",
 }
 const VOLUMES: Dictionary[StringName, float] = {&"tt_needle_drop": -4.0, &"tt_runout_click": -6.0, &"tt_arm_return": -2.0}
-const MUSIC_DB: float = -3.0
+## The music's level by the volume knob's step (`TurntableState.volume_step`). The top step is the level the music
+## had before there was a knob (play test with Eda: too loud); the gramophone starts in the middle. The record's
+## crackle goes with it.
+const VOLUME_DB: PackedFloat32Array = [-20.0, -14.0, -9.0, -4.0, 0.0]
+## The volume knob, a part of this node's own (the room's model has none): where it sits on the deck, as a share
+## of the way from the start button past the speed switch; its size; how far it turns from quiet to loud.
+const KNOB_ALONG: float = 1.9
+const KNOB_RADIUS: float = 0.011
+const KNOB_HEIGHT: float = 0.012
+const KNOB_TURN_DEG: float = 270.0
+const KNOB_GRAB: float = 0.008              # the pointer takes it from this far round it
 ## The music is put back on the groove when it drifts further than this (a frame hitch: game time stops, sound
 ## plays on) ...
 const MUSIC_DRIFT_SEC: float = 0.35
@@ -179,6 +189,9 @@ var _music_synced_ms: int = -MUSIC_SETTLE_MSEC          # when the music was las
 var music_resyncs: int = 0
 var _crackle: AudioStreamPlayer3D = null
 var _motor: AudioStreamPlayer3D = null
+var _knob: MeshInstance3D = null                        # the volume knob
+var _knob_at: Vector3 = Vector3.ZERO                    # its centre, turntable-local
+var _knob_turn: float = 0.0                             # how far it is turned now (radians)
 var _layer: CanvasLayer = null
 var _pointer_view: PointerView = null
 var _outline: ThingOutline = null           # around the thing under the pointer
@@ -235,6 +248,10 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 	_music = _make_speaker("Music", speaker, 3.0)
 	_crackle = _make_speaker("Crackle", speaker, 2.0)
 	_crackle.stream = _looped(CRACKLE_SOUND)
+	if AudioServer.get_bus_index(GameAudio.BUS_MUSIC) >= 0:
+		_music.bus = GameAudio.BUS_MUSIC
+		_crackle.bus = GameAudio.BUS_MUSIC
+	_build_volume_knob()
 	_motor = _make_speaker("Motor", _to_world(_platter_center), 1.0)
 	_motor.stream = _looped(MOTOR_SOUND)
 	_layer = CanvasLayer.new()
@@ -385,10 +402,15 @@ func mouse_button(event: InputEventMouseButton) -> void:
 			press()
 		else:
 			release()
-	elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-		browse(1)
-	elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-		browse(-1)
+	elif (event.button_index == MOUSE_BUTTON_WHEEL_DOWN or event.button_index == MOUSE_BUTTON_WHEEL_UP) and event.pressed:
+		var up: bool = event.button_index == MOUSE_BUTTON_WHEEL_UP
+		_update_hover()
+		if hover == "volume":
+			# Over the knob the wheel turns it: up is louder.
+			if state.set_volume(state.volume_step + (1 if up else -1)):
+				hint_changed.emit()
+		else:
+			browse(-1 if up else 1)
 
 
 ## A key at the gramophone (not Esc, which leaves). Returns whether it was used.
@@ -517,6 +539,8 @@ func hint() -> String:
 			return text if state.powered else T.GRAMO_UNPLUGGED % text
 		"speed":
 			return T.GRAMO_TO_33 if state.speed_45 else T.GRAMO_TO_45
+		"volume":
+			return T.GRAMO_VOLUME % [state.volume_step + 1, TurntableState.VOLUME_STEPS]
 		"lid":
 			return T.GRAMO_LID_SHUT if state.lid_open else T.GRAMO_LID_OPEN
 	return ""
@@ -540,6 +564,9 @@ func _nodes_of(part: String) -> Array[Node3D]:
 		var sleeve: MeshInstance3D = _sleeves.get(int(part.trim_prefix("sleeve:")))
 		if sleeve != null:
 			nodes.append(sleeve)
+	elif part == "volume":
+		if _knob != null:
+			nodes.append(_knob)
 	elif OUTLINED.has(part):
 		var mesh: MeshInstance3D = _devices.part(OUTLINED[part])
 		if mesh != null:
@@ -608,6 +635,9 @@ func press() -> void:
 			get_tree().create_timer(BUTTON_PRESS_SEC).timeout.connect(func() -> void: _devices.set_state("tt_button", "up", BUTTON_PRESS_SEC * 0.5))
 		"speed":
 			state.toggle_speed()
+		"volume":
+			# A click turns it up a step, and from the top round to the quietest.
+			state.set_volume((state.volume_step + 1) % TurntableState.VOLUME_STEPS)
 		"lid":
 			if not record_busy():
 				_toggle_lid()
@@ -920,6 +950,7 @@ func _update_visuals(delta: float) -> void:
 	var angle: float = _arm_rest if state.at_rest() else angle_of_radius(state.arm_radius)
 	_devices.set_part_transform("tonearm", _frame * Transform3D(Basis(Vector3.UP, angle), _pivot + Vector3.UP * _arm_drop()))
 	_sync_devices(0.2)
+	_show_volume_knob(delta)
 	_lid_open_now = state.lid_open and _devices.part_transform("lid").basis.is_equal_approx(_devices.pose("lid", "open").basis)
 	if _focused and camera_free:
 		_view_mix = move_toward(_view_mix, 1.0 if _handling() else 0.0, delta / VIEW_SEC)
@@ -1091,13 +1122,14 @@ func _update_audio() -> void:
 			_music_synced_ms = now
 			music_resyncs += 1
 		_music.pitch_scale = maxf(state.pitch(), 0.05)
+		_music.volume_db = VOLUME_DB[state.volume_step]
 	elif _music.playing:
 		_music.stop()
 	if state.sounding():
 		if not _crackle.playing:
 			_crackle.play()
 		_crackle.pitch_scale = maxf(state.pitch(), 0.05)
-		_crackle.volume_db = CRACKLE_DB + linear_to_db(maxf(VinylRecords.crackle(state.on_platter) / 0.22, 0.01))
+		_crackle.volume_db = CRACKLE_DB + VOLUME_DB[state.volume_step] + linear_to_db(maxf(VinylRecords.crackle(state.on_platter) / 0.22, 0.01))
 	elif _crackle.playing:
 		_crackle.stop()
 	if state.platter_speed > 0.02:
@@ -1176,6 +1208,11 @@ func _pick() -> String:
 		if distance >= 0.0 and distance < best_distance:
 			best = String(pair[0])
 			best_distance = distance
+	if _knob != null:
+		var knob_distance: float = _ray_box(_knob, origin, direction, KNOB_GRAB)
+		if knob_distance >= 0.0 and knob_distance < best_distance:
+			best = "volume"
+			best_distance = knob_distance
 	for record_id: int in _sleeves:
 		var sleeve: MeshInstance3D = _sleeves[record_id]
 		var distance: float = _ray_box(sleeve, origin, direction, 0.004)
@@ -1192,7 +1229,7 @@ func _pick() -> String:
 				best = "platter"
 				best_distance = distance
 	# A shut lid covers the whole deck.
-	if not state.lid_open and best in ["platter", "arm", "cue", "button", "speed"]:
+	if not state.lid_open and best in ["platter", "arm", "cue", "button", "speed", "volume"]:
 		best = "lid"
 	return best
 
@@ -1223,6 +1260,8 @@ func screen_point_of(target: String) -> Vector2:
 			"arm":
 				var angle: float = _arm_rest if state.at_rest() else angle_of_radius(state.arm_radius)
 				world = _to_world(_pivot + Vector3(cos(angle), 0.0, -sin(angle)) * (_arm_length - 0.02) + Vector3.UP * _arm_drop())
+			"volume":
+				world = _to_world(_knob_at + Vector3.UP * KNOB_HEIGHT * 0.5)
 			"cue", "button", "speed", "lid":
 				var part_id: String = {"cue": "tt_cue", "button": "tt_button", "speed": "tt_speed", "lid": "lid"}[target]
 				world = _devices.part_center(part_id)
@@ -1358,6 +1397,57 @@ static func _quad(tool: SurfaceTool, corners: Array[Vector3], normal: Vector3, r
 		tool.set_color(Color(shade, shade, shade))
 		tool.set_uv(uvs[index])
 		tool.add_vertex(corners[index])
+
+
+## The volume knob on the deck, in the row of the start button and the speed switch, in the button's own material;
+## a dark mark on its top shows where it stands.
+func _build_volume_knob() -> void:
+	var button: MeshInstance3D = _devices.part("tt_button")
+	var switch: MeshInstance3D = _devices.part("tt_speed")
+	if button == null or switch == null:
+		return
+	var from: Vector3 = _from_world(_devices.part_center("tt_button"))
+	var past: Vector3 = _from_world(_devices.part_center("tt_speed"))
+	var at: Vector3 = from + (past - from) * KNOB_ALONG
+	# The deck's top is where the switch stands: its lowest point.
+	var deck: float = INF
+	var box: AABB = switch.mesh.get_aabb()
+	for corner: int in range(8):
+		deck = minf(deck, _from_world(switch.global_transform * box.get_endpoint(corner)).y)
+	at.y = deck + KNOB_HEIGHT * 0.5
+	var body: CylinderMesh = CylinderMesh.new()
+	body.top_radius = KNOB_RADIUS * 0.9
+	body.bottom_radius = KNOB_RADIUS
+	body.height = KNOB_HEIGHT
+	body.radial_segments = 12
+	body.rings = 1
+	_knob = MeshInstance3D.new()
+	_knob.name = "VolumeKnob"
+	_knob.mesh = body
+	_knob.material_override = button.get_active_material(0)
+	add_child(_knob)
+	_knob_at = at
+	var mark: MeshInstance3D = MeshInstance3D.new()
+	var line: BoxMesh = BoxMesh.new()
+	line.size = Vector3(0.003, 0.0012, KNOB_RADIUS * 0.75)
+	mark.mesh = line
+	var dark: StandardMaterial3D = StandardMaterial3D.new()
+	dark.albedo_color = Color(0.07, 0.06, 0.05)
+	dark.roughness = 0.9
+	mark.material_override = dark
+	mark.position = Vector3(0.0, KNOB_HEIGHT * 0.5 + 0.0004, -KNOB_RADIUS * 0.45)
+	_knob.add_child(mark)
+	_show_volume_knob(0.0)
+
+
+## The knob turned to where the volume stands: over `delta` seconds of travel, at once with 0.
+func _show_volume_knob(delta: float) -> void:
+	if _knob == null:
+		return
+	var share: float = float(state.volume_step) / float(TurntableState.VOLUME_STEPS - 1)
+	var goal: float = deg_to_rad(KNOB_TURN_DEG) * (0.5 - share)
+	_knob_turn = goal if delta <= 0.0 else lerp_angle(_knob_turn, goal, clampf(delta * 14.0, 0.0, 1.0))
+	_knob.global_transform = Transform3D(_frame.basis * Basis(Vector3.UP, _knob_turn), _to_world(_knob_at))
 
 
 func _make_speaker(speaker_name: String, at: Vector3, unit: float) -> AudioStreamPlayer3D:
