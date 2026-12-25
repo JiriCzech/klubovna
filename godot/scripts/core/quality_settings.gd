@@ -6,6 +6,11 @@ enum Preset { SAVER, LOW, MEDIUM, HIGH }
 
 const DEFAULT_PRESET: Preset = Preset.MEDIUM
 const SETTINGS_PATH: String = "user://settings.json"
+const KEY_OFFERED: String = "quality_offered"
+const OFFERED_PRESET: Preset = Preset.LOW
+const OFFER_TEXT: String = "Bez samostatné grafické karty poběží hra plynuleji na kvalitě Nízká."
+const OFFER_TAKE: String = "Přepnout na Nízkou"
+const OFFER_KEEP: String = "Nechat, jak je"
 const LABELS: Dictionary[Preset, String] = {
 	Preset.SAVER: "Úsporná",
 	Preset.LOW: "Nízká",
@@ -91,12 +96,41 @@ static func load_preset() -> Preset:
 
 
 static func save_preset(preset: Preset) -> void:
-	var settings: Dictionary = {}
+	var settings: Dictionary = _stored()
+	settings["quality"] = Preset.find_key(preset)
+	_store(settings)
+
+
+## The lighter preset is offered once on a machine without a dedicated graphics card whose saved choice is heavier
+## than the recommended one (measured 2026-12-25 on Intel Iris Xe at Full HD: Střední 28 to 35 frames a second,
+## Nízká 41 to 45). An offer, never a silent change: the saved choice may be the player's own.
+static func offer_due() -> bool:
+	return offer_due_for(RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_DISCRETE_GPU, _stored())
+
+
+static func offer_due_for(dedicated_card: bool, settings: Dictionary) -> bool:
+	if dedicated_card or bool(settings.get(KEY_OFFERED, false)):
+		return false
+	var key: String = str(settings.get("quality", ""))
+	return Preset.has(key) and int(Preset[key]) > int(OFFERED_PRESET)
+
+
+## The offer was answered, either way: it does not come again.
+static func mark_offered() -> void:
+	var settings: Dictionary = _stored()
+	settings[KEY_OFFERED] = true
+	_store(settings)
+
+
+static func _stored() -> Dictionary:
 	if FileAccess.file_exists(SETTINGS_PATH):
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(SETTINGS_PATH))
 		if parsed is Dictionary:
-			settings = parsed
-	settings["quality"] = Preset.find_key(preset)
+			return parsed
+	return {}
+
+
+static func _store(settings: Dictionary) -> void:
 	var file: FileAccess = FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
 	if file != null:
 		file.store_string(JSON.stringify(settings, "\t"))

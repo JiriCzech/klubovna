@@ -58,6 +58,8 @@ var _credits_layer: Control = null
 var _credits: CreditsPanel = null
 var _lobby_layer: Control = null
 var _lobby: NetLobby = null
+var _offer_layer: Control = null
+var _offer_take: Button = null
 var _time: float = 0.0
 var _shots_dir: String = ""
 var _force_ruined: bool = false
@@ -92,6 +94,9 @@ func _ready() -> void:
 	_build_settings()
 	_build_credits()
 	_build_lobby()
+	_build_quality_offer()
+	if _shots_dir.is_empty() and not App.testing and QualitySettings.offer_due():
+		_show_quality_offer.call_deferred(true)
 	get_window().size_changed.connect(_fit_view)
 	_fit_view.call_deferred()
 	_first_item.grab_focus.call_deferred()
@@ -130,7 +135,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key_event: InputEventKey = event as InputEventKey
 		if key_event.pressed and not key_event.echo and key_event.keycode == KEY_TAB:
-			if not _arriving and _menu != null and _menu.visible and not _settings_layer.visible and not _credits_layer.visible and not _lobby_layer.visible:
+			if not _arriving and _menu != null and _menu.visible and not _settings_layer.visible and not _credits_layer.visible \
+					and not _lobby_layer.visible and not _offer_layer.visible:
 				toggle_dev_menu()
 				get_viewport().set_input_as_handled()
 
@@ -143,7 +149,10 @@ func toggle_dev_menu() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed(&"ui_cancel") and _settings_layer.visible:
+	if event.is_action_pressed(&"ui_cancel") and _offer_layer.visible:
+		_answer_quality_offer(false)
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed(&"ui_cancel") and _settings_layer.visible:
 		_show_settings(false)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed(&"ui_cancel") and _lobby_layer.visible:
@@ -319,6 +328,58 @@ func _build_settings() -> void:
 	_settings.closed.connect(func() -> void: _show_settings(false))
 	_settings.quality_changed.connect(_on_quality_changed)
 	center.add_child(_settings)
+
+
+## The one-time offer of the lighter picture on a machine without a dedicated graphics card (`QualitySettings.offer_due`).
+func _build_quality_offer() -> void:
+	_offer_layer = Control.new()
+	_offer_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_offer_layer.visible = false
+	add_child(_offer_layer)
+	_offer_layer.add_child(UiKit.blur_backdrop(0.5))
+	var center: CenterContainer = CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_offer_layer.add_child(center)
+	var panel: PanelContainer = PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UiKit.panel_style())
+	center.add_child(panel)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 22)
+	panel.add_child(column)
+	var text: Label = Label.new()
+	text.text = QualitySettings.OFFER_TEXT
+	text.add_theme_font_size_override("font_size", 24)
+	column.add_child(text)
+	var buttons: HBoxContainer = HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 16)
+	column.add_child(buttons)
+	var keep: Button = UiKit.button(QualitySettings.OFFER_KEEP, func() -> void: _answer_quality_offer(false))
+	keep.custom_minimum_size.x = 210.0
+	buttons.add_child(keep)
+	_offer_take = UiKit.button(QualitySettings.OFFER_TAKE, func() -> void: _answer_quality_offer(true), true)
+	_offer_take.custom_minimum_size.x = 260.0
+	buttons.add_child(_offer_take)
+
+
+func _show_quality_offer(open: bool) -> void:
+	_offer_layer.visible = open
+	_menu.visible = not open
+	if open:
+		_offer_take.grab_focus()
+	else:
+		_first_item.grab_focus()
+
+
+## Either answer ends the offer for good; "take" also saves and shows the lighter preset.
+func _answer_quality_offer(take: bool) -> void:
+	if _shots_dir.is_empty():
+		QualitySettings.mark_offered()
+		if take:
+			QualitySettings.save_preset(QualitySettings.OFFERED_PRESET)
+	if take:
+		_on_quality_changed(int(QualitySettings.OFFERED_PRESET))
+	_show_quality_offer(false)
 
 
 func _build_credits() -> void:
@@ -499,6 +560,28 @@ func _take_shots() -> void:
 	_show_settings(true)
 	await _save_shot("title_settings.png")
 	_show_settings(false)
+	# The one-time offer of the lighter picture: when it is due, how it looks, and that taking it shows that preset
+	# (nothing is saved in this mode).
+	var offer_problems: PackedStringArray = PackedStringArray()
+	for case: Array in [
+			[false, {"quality": "MEDIUM"}, true], [false, {"quality": "HIGH"}, true], [false, {"quality": "LOW"}, false],
+			[false, {"quality": "SAVER"}, false], [false, {}, false], [true, {"quality": "HIGH"}, false],
+			[false, {"quality": "MEDIUM", QualitySettings.KEY_OFFERED: true}, false]]:
+		if QualitySettings.offer_due_for(case[0], case[1]) != bool(case[2]):
+			offer_problems.append("card %s, settings %s: the offer is %s" % [case[0], case[1], not bool(case[2])])
+	_show_quality_offer(true)
+	await _save_shot("title_quality_offer.png")
+	if _menu.visible or not _offer_take.has_focus():
+		offer_problems.append("the offer does not take the menu's place and the focus")
+	QualitySettings.apply(QualitySettings.Preset.HIGH, _world, _room.environment)
+	_answer_quality_offer(true)
+	if _offer_layer.visible or not _menu.visible or _world.msaa_3d != Viewport.MSAA_DISABLED:
+		offer_problems.append("taking the offer does not close it and show the preset Nízká (msaa %d)" % _world.msaa_3d)
+	QualitySettings.apply(QualitySettings.load_preset(), _world, _room.environment)
+	if offer_problems.size() > 0:
+		print("TITLE_FAIL the quality offer: %s" % "; ".join(offer_problems))
+		get_tree().quit(1)
+		return
 	_show_lobby(true)
 	await _save_shot("title_net.png")
 	_lobby.host_game()
