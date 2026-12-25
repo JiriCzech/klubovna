@@ -55,12 +55,6 @@
 			"klidny": ["Hm. Poslední tah, dobře."],
 			"hecir": ["Bluf! Určitě bluf."]
 		},
-		"got_cold": {
-			"any": ["Brr, začíná tu být zima.", "Kamna už skoro nehřejí.", "Nepřiložíš do kamen?"]
-		},
-		"warm_again": {
-			"any": ["Ah, teplíčko.", "Konečně teplo.", "Kamna jedou, paráda."]
-		},
 		"idle": {
 			"soustredeny": ["Kdo je vlastně na tahu?", "Hm…", "Počkej, počítám.", "Ticho, přemýšlím."],
 			"nadseny": ["Dneska je super večer.", "Tohle je lepší než seriály.", "Budeme hrát ještě dlouho, ne?"],

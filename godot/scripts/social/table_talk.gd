@@ -14,6 +14,8 @@ extends RefCounted
 
 ## A friend says a line. `face` is the expression to show with it (`CharacterRig.ExpressionState`) or -1.
 signal spoke(seat: int, text: String, face: int)
+## A friend got cold, or warm again. What is said about it belongs to the room's reactions (`RoomReactions`).
+signal comfort_changed(seat: int, cold: bool)
 
 const DEFAULT_FILE: String = "res://data/social/lines.json"
 const MAX_LINE_CHARS: int = 70
@@ -27,8 +29,6 @@ const SITUATIONS: Dictionary[String, Dictionary] = {
 	"player_set_good": {"chance": 0.5, "priority": 1},
 	"player_set_bad": {"chance": 0.6, "priority": 1},
 	"player_call": {"chance": 0.4, "priority": 1},
-	"got_cold": {"chance": 1.0, "priority": 2},      # the cold is news: the stove needs a log
-	"warm_again": {"chance": 1.0, "priority": 1},
 	"idle": {"chance": 1.0, "priority": 0},
 	"round_best": {"chance": 0.9, "priority": 2},
 	"round_penalty": {"chance": 1.0, "priority": 2},
@@ -221,11 +221,10 @@ func tick(delta: float) -> void:
 		_moods[seat].tick(delta)
 		var now: StringName = _moods[seat].tag()
 		if now != _tags[seat]:
-			if now == FriendMood.TAG_ZMRZLY:
-				_offer(seat, "got_cold")
-			elif _tags[seat] == FriendMood.TAG_ZMRZLY:
-				_offer(seat, "warm_again")
+			var was: StringName = _tags[seat]
 			_tags[seat] = now
+			if now == FriendMood.TAG_ZMRZLY or was == FriendMood.TAG_ZMRZLY:
+				comfort_changed.emit(seat, now == FriendMood.TAG_ZMRZLY)
 	for seat: int in _speaker_rest.keys():
 		_speaker_rest[seat] -= delta
 		if _speaker_rest[seat] <= 0.0:
@@ -362,6 +361,34 @@ func react_cooldown_left() -> float:
 	return _react_cooldown
 
 
+## A friend says words that come from outside the card game (the room's reactions), by the same rules as its own
+## lines: one line at a time, `priority` decides whether it waits, cuts in or is dropped. `situation` names it in
+## `history`. False when the line was dropped.
+func say(seat: int, text: String, face: int, situation: String, priority: int) -> bool:
+	if not is_friend(seat) or text.is_empty():
+		return false
+	var line: Dictionary = {"seat": seat, "text": text, "face": face, "priority": priority, "situation": situation,
+			"wait": PENDING_SEC}
+	if _current.is_empty() or priority >= INTERRUPT_PRIORITY:
+		_say(line)
+		return true
+	if priority >= QUEUE_PRIORITY and (_pending.is_empty() or priority > int(_pending["priority"])):
+		_pending = line
+		return true
+	return false
+
+
+## Moves a friend's mood from outside the card game (a room reaction).
+func nudge(seat: int, by_nalada: float, by_pohoda: float = 0.0) -> void:
+	if is_friend(seat):
+		_moods[seat].nudge(by_nalada, by_pohoda)
+
+
+## How long a line stays up.
+static func line_seconds(text: String) -> float:
+	return clampf(LINE_LEAST_SEC + LINE_PER_CHAR_SEC * text.length(), LINE_LEAST_SEC, LINE_MOST_SEC)
+
+
 # --------------------------------------------------------------------------------------------
 
 func _on_round_result(event: Dictionary) -> void:
@@ -461,7 +488,7 @@ func _say(line: Dictionary) -> void:
 	var text: String = line["text"]
 	_current = line.duplicate()
 	_current.erase("wait")
-	_current["left"] = clampf(LINE_LEAST_SEC + LINE_PER_CHAR_SEC * text.length(), LINE_LEAST_SEC, LINE_MOST_SEC)
+	_current["left"] = line_seconds(text)
 	_since_end = 0.0
 	_speaker_rest[seat] = SPEAKER_REST_SEC
 	_last_speaker = seat

@@ -1,0 +1,21 @@
+{
+	"about": "What the friends notice in the room (RoomReactions, scripts/social/room_reactions.gd). who: any | first | target. face: '' | neutral | smile | shock | suspicious. Lines under 'any' are for everybody; a character (klidny, hecir, vesely) may have its own list beside them.",
+	"events": {
+		"box_lost": {
+			"who": "first", "face": "smile", "priority": 4,
+			"lines": {"any": ["Karty jsou pod stolem. Počkej, podám je."]}
+		},
+		"too_cold": {
+			"who": "any", "face": "suspicious", "cooldown": 120, "priority": 2,
+			"lines": {"any": ["Brr, začíná tu být zima.", "Kamna už skoro nehřejí.", "Nepřiložíš do kamen?"]}
+		},
+		"warm_again": {
+			"who": "any", "face": "smile", "cooldown": 120, "priority": 2,
+			"lines": {"any": ["Ah, teplíčko.", "Konečně teplo.", "Kamna jedou, paráda."]}
+		},
+		"vase_broke": {
+			"who": "any", "face": "shock", "cooldown": 20, "priority": 4, "nalada": -0.3,
+			"lines": {"any": ["Jejda, váza!", "No nazdar, střepy."]}
+		}
+	}
+}

@@ -34,6 +34,10 @@ func _init() -> void:
 	_test_idle()
 	_test_reactions()
 	_test_faces()
+	_test_say_from_outside()
+	_test_room_reactions_file()
+	_test_room_reactions_rules()
+	_test_room_reactions_bad_content()
 	if _failures.is_empty():
 		print("SOCIAL_LOGIC_OK %d checks" % _checks)
 	else:
@@ -471,6 +475,8 @@ func _test_cold_and_warm() -> void:
 	var talk: TableTalk = _talk(13)
 	var situations: Array[String] = []
 	var cold_idle: Array[int] = [0]
+	var comfort: Array[String] = []
+	talk.comfort_changed.connect(func(seat: int, cold: bool) -> void: comfort.append("%s %d" % ["cold" if cold else "warm", seat]))
 	talk.spoke.connect(func(seat: int, _text: String, _face: int) -> void:
 		situations.append(String(talk.current()["situation"]))
 		if talk.current()["situation"] == "idle" and talk.tag(seat) == FriendMood.TAG_ZMRZLY:
@@ -479,14 +485,18 @@ func _test_cold_and_warm() -> void:
 	_run(talk, 300.0, 0.5)
 	for seat: int in [1, 2, 3]:
 		_check(talk.tag(seat) == FriendMood.TAG_ZMRZLY, "friend %d is cold after 5 minutes by a cold stove (got %s)" % [seat, talk.tag(seat)])
-	_check(situations.has("got_cold"), "somebody says that it is getting cold (got %s)" % [situations])
+	_check(comfort == ["cold 1", "cold 2", "cold 3"], "the talk reports each friend getting cold (got %s)" % [comfort])
+	_check(not situations.has("got_cold"), "the talk itself says nothing about the cold: that is a room event")
+	comfort.clear()
 	talk.set_warmth(1.0)
 	_run(talk, 240.0, 0.5)
 	for seat: int in [1, 2, 3]:
 		_check(talk.tag(seat) != FriendMood.TAG_ZMRZLY, "friend %d is warm again after 4 minutes by a fire (got %s)" % [seat, talk.tag(seat)])
 		_check(talk.mood(seat).pohoda > 0.0, "friend %d's comfort is above 0 by a fire (got %.2f)" % [seat, talk.mood(seat).pohoda])
-	_check(situations.has("warm_again"), "somebody is glad of the warmth (got %s)" % [situations])
+	_check(comfort == ["warm 1", "warm 2", "warm 3"], "the talk reports each friend getting warm again (got %s)" % [comfort])
 	_release(talk)
+	for connection: Dictionary in talk.comfort_changed.get_connections():
+		talk.comfort_changed.disconnect(connection["callable"])
 	_check(cold_idle[0] >= 1, "a cold friend talks about it in the quiet (got %d idle lines while cold)" % cold_idle[0])
 
 
@@ -558,3 +568,136 @@ func _test_faces() -> void:
 	talk.mood(3).nudge(3.0)
 	_check(talk.resting_face(3) == CharacterRig.ExpressionState.SMILE, "the resting face follows the mood")
 	_check(talk.resting_face(PLAYER) == CharacterRig.ExpressionState.NEUTRAL, "the player's seat has no mood face")
+
+
+# --------------------------------------------------------------------------------------------
+# Words from outside the card game, and the room's reactions (`RoomReactions`)
+# --------------------------------------------------------------------------------------------
+
+func _test_say_from_outside() -> void:
+	var talk: TableTalk = _talk(21, 0.0)        # chance 0: the talk says nothing by itself
+	var said: Array[Dictionary] = []
+	talk.spoke.connect(func(seat: int, text: String, face: int) -> void: said.append({"seat": seat, "text": text, "face": face}))
+	_check(talk.say(1, "Je tu horko.", CharacterRig.ExpressionState.SUSPICIOUS, "too_hot", 2), "a line from outside is taken in silence")
+	_check(said.size() == 1 and said[0]["text"] == "Je tu horko." and int(said[0]["face"]) == CharacterRig.ExpressionState.SUSPICIOUS,
+			"it is said at once with its face (got %s)" % [said])
+	_check(String(talk.current().get("situation", "")) == "too_hot" and String(talk.history[talk.history.size() - 1]["situation"]) == "too_hot",
+			"the history names the event")
+	_check(not talk.say(2, "Slabé.", -1, "idle_remark", 1), "a line of low priority is dropped while another is said")
+	_check(talk.say(2, "Počkám si.", -1, "waits", 2) and said.size() == 1, "a line of priority 2 waits for the current one")
+	_check(talk.say(3, "Teď já!", -1, "cuts", TableTalk.INTERRUPT_PRIORITY) and said.size() == 2 and int(said[1]["seat"]) == 3,
+			"a line of the highest priority cuts in")
+	_run(talk, TableTalk.line_seconds("Teď já!") + 0.2)
+	_check(said.size() == 3 and said[2]["text"] == "Počkám si.", "the waiting line follows (got %s)" % [said])
+	_check(not talk.say(PLAYER, "Já?", -1, "x", 4) and not talk.say(1, "", -1, "x", 4), "the player's seat and empty words say nothing")
+	var before: float = talk.mood(1).nalada
+	talk.nudge(1, -0.5, 0.25)
+	_check(is_equal_approx(talk.mood(1).nalada, before - 0.5), "a mood can be moved from outside")
+	_check(is_equal_approx(TableTalk.line_seconds(""), TableTalk.LINE_LEAST_SEC) and is_equal_approx(TableTalk.line_seconds("x".repeat(200)), TableTalk.LINE_MOST_SEC),
+			"a line stays up between the least and the most time")
+	_release(talk)
+
+
+## The three friends as the game names them to the reactions.
+func _present() -> Array[Dictionary]:
+	return [{"id": 11, "character": "klidny"}, {"id": 12, "character": "hecir"}, {"id": 13, "character": "vesely"}]
+
+
+func _test_room_reactions_file() -> void:
+	var data: Dictionary = RoomReactions.read_file()
+	_check(not data.is_empty(), "reactions.json is read and is an object")
+	var reactions: RoomReactions = RoomReactions.new()
+	var problems: PackedStringArray = reactions.setup(data, 3)
+	_check(problems.is_empty(), "the real reactions have problems: %s" % "; ".join(problems))
+	for event: String in ["box_lost", "too_cold", "warm_again", "vase_broke"]:
+		_check(reactions.known(event), "the event %s is in the file" % event)
+	var gendered: RegEx = RegEx.create_from_string(GENDERED)
+	var talk_lines: Dictionary = TableTalk.read_file().get("lines", {})
+	var talk_texts: Array[String] = []
+	for situation: String in talk_lines:
+		for key: String in talk_lines[situation]:
+			for text: String in talk_lines[situation][key]:
+				talk_texts.append(text)
+	for event: String in reactions.events():
+		var lines: Dictionary = data["events"][event]["lines"]
+		for key: String in lines:
+			for text: String in lines[key]:
+				_check(gendered.search(text) == null, "'%s' (%s) gives away a gender" % [text, event])
+				_check(text == text.strip_edges(), "'%s' has spaces at an end" % text)
+		# Every event answers for every friend, alone in the room or not.
+		for friend: Dictionary in _present():
+			var fresh: RoomReactions = RoomReactions.new()
+			fresh.setup(data, 5)
+			var got: Dictionary = fresh.fire(event, [friend], int(friend["id"]))
+			_check(not got.is_empty() and not String(got["text"]).is_empty(), "%s has a line for %s" % [event, friend["character"]])
+
+
+func _test_room_reactions_rules() -> void:
+	var data: Dictionary = {"events": {
+		"first_one": {"who": "first", "face": "smile", "lines": {"any": ["A."]}},
+		"to_target": {"who": "target", "face": "shock", "priority": 4, "nalada": -0.5, "lines": {"any": ["B."], "hecir": ["Jen moje."]}},
+		"anybody": {"who": "any", "cooldown": 30, "pohoda": 0.2, "mood_all": true, "lines": {"any": ["C.", "D.", "E."]}},
+	}}
+	var reactions: RoomReactions = RoomReactions.new()
+	_check(reactions.setup(data, 9).is_empty(), "plain test events have no problems")
+	var got: Dictionary = reactions.fire("first_one", _present())
+	_check(int(got.get("friend", -1)) == 11 and int(got["face"]) == CharacterRig.ExpressionState.SMILE and int(got["priority"]) == RoomReactions.DEFAULT_PRIORITY,
+			"'first' is the first friend present, with the face and the default priority (got %s)" % got)
+	got = reactions.fire("to_target", _present(), 13)
+	_check(int(got.get("friend", -1)) == 13 and String(got["text"]) == "B." and int(got["face"]) == CharacterRig.ExpressionState.SHOCK
+			and is_equal_approx(float(got["nalada"]), -0.5) and int(got["priority"]) == 4, "'target' is the friend named (got %s)" % got)
+	_check(reactions.fire("to_target", _present()).is_empty() and reactions.fire("to_target", _present(), 99).is_empty(),
+			"'target' with nobody named, or somebody who is not there, says nothing")
+	var own: int = 0
+	for attempt: int in range(40):
+		own += int(String(reactions.fire("to_target", _present(), 12).get("text", "")) == "Jen moje.")
+	_check(own > 5 and own < 35, "a character's own line is said beside the shared one (%d of 40)" % own)
+	got = reactions.fire("anybody", _present())
+	_check(not got.is_empty() and bool(got["mood_all"]) and int(got["face"]) == -1, "'any' picks somebody, no face named means none (got %s)" % got)
+	_check(reactions.fire("anybody", _present()).is_empty() and reactions.cooldown_left("anybody") > 29.0, "the same event is not answered again within its cooldown")
+	reactions.tick(29.0)
+	_check(reactions.fire("anybody", _present()).is_empty(), "... not a second before it ends")
+	reactions.tick(1.5)
+	_check(not reactions.fire("anybody", _present()).is_empty(), "... and again after it")
+	_check(reactions.fire("nothing_like_it", _present()).is_empty() and reactions.fire("first_one", []).is_empty(),
+			"an unknown event, or nobody in the room, says nothing")
+	_check(reactions.history.size() >= 4 and String(reactions.history[0]["event"]) == "first_one", "the history keeps what was said")
+	# Who speaks: everybody over many events, the talkative one most; the same seed gives the same choices.
+	var counts: Dictionary[int, int] = {11: 0, 12: 0, 13: 0}
+	var runs: Array = []
+	for attempt: int in range(2):
+		var picker: RoomReactions = RoomReactions.new()
+		picker.setup({"events": {"e": {"who": "any", "lines": {"any": ["x", "y", "z"]}}}}, 77)
+		var picked: Array[int] = []
+		for step: int in range(300):
+			var friend: int = int(picker.fire("e", _present())["friend"])
+			picked.append(friend)
+			if attempt == 0:
+				counts[friend] += 1
+		runs.append(picked)
+	_check(counts[11] > 0 and counts[12] > 0 and counts[13] > 0 and counts[13] > counts[11], "everybody notices, the talkative friend most (got %s)" % counts)
+	_check(runs[0] == runs[1], "the same seed picks the same friends")
+	# Lines do not repeat while others are left.
+	var no_repeat: RoomReactions = RoomReactions.new()
+	no_repeat.setup({"events": {"e": {"who": "first", "lines": {"any": ["x", "y", "z"]}}}}, 5)
+	var texts: Array[String] = []
+	for step: int in range(3):
+		texts.append(String(no_repeat.fire("e", _present())["text"]))
+	texts.sort()
+	_check(texts == ["x", "y", "z"], "three answers to one event are three different lines (got %s)" % [texts])
+
+
+func _test_room_reactions_bad_content() -> void:
+	var reactions: RoomReactions = RoomReactions.new()
+	_check(" ".join(reactions.setup({}, 1)).contains("events is not an object"), "a file without events is reported")
+	var problems: PackedStringArray = reactions.setup({"events": {
+		"a": "text", "b": {"who": "nobody", "lines": {"any": ["x"]}}, "c": {"face": "grin", "lines": {"any": ["x"]}},
+		"d": {"who": "any"}, "e": {"lines": {"stranger": ["x"], "any": ["x"]}}, "f": {"lines": {"any": ["", 7, "x".repeat(TableTalk.MAX_LINE_CHARS + 1)]}},
+		"g": {"lines": {"klidny": ["jen klidný"]}}, "ok": {"lines": {"any": ["x"]}},
+	}}, 1)
+	var joined: String = " | ".join(problems)
+	for expected: String in ["event 'a' is not an object", "event 'b': unknown who 'nobody'", "event 'c': unknown face 'grin'", "event 'd' has no lines",
+			"event 'e' has an unknown key 'stranger'", "event 'f', key 'any' has an empty or non-text line",
+			"is longer than %d characters" % TableTalk.MAX_LINE_CHARS, "event 'g' has no line for the character hecir"]:
+		_check(joined.contains(expected), "bad reactions are reported: '%s' (got %s)" % [expected, joined])
+	_check(reactions.known("ok") and not reactions.known("b") and not joined.contains("event 'ok'"), "a good event beside bad ones still works")

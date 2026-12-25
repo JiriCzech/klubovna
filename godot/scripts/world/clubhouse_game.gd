@@ -27,6 +27,8 @@ extends Control
 ## A network game (`multiplayer_contract.md`): the host tells the others what happened, a joined player's computer
 ## tells the host what its player wants. In a solo game nobody listens.
 signal net_out(what: StringName, args: Array, except: int)
+## A friend noticed something in the room (`room_event`).
+signal room_event_noticed(event: String, friend: int)
 
 const TEST_SIZE: Vector2i = Vector2i(1920, 1080)
 const LOCAL_PARTICIPANT: int = 1
@@ -97,7 +99,6 @@ const BOX_LOST_REACH: float = 1.5
 const BOX_LOST_FELL_OUT: float = 1.5
 const BOX_LOST_SAY_SEC: float = 2.0
 const BOX_LOST_RETURN_SEC: float = 4.5
-const BOX_LOST_LINE: String = "Karty jsou pod stolem. Počkej, podám je."
 const BOX_LOST_NOTICE: String = "Karty jsou zpátky na stole"
 ## The lights the room starts without in `EveningStart.Mode.ARRIVAL` (the arcade's screen glows on its own).
 const DARK_START_LIGHTS: PackedStringArray = ["pendant", "fairy", "floor_lamp", "neon"]
@@ -259,6 +260,9 @@ var _phone: PhoneCarry = null
 var _notice: String = ""
 var _notice_left: float = 0.0
 var _talk: TableTalk = null                  # the friends' moods and lines while a card game is out
+var _talk_participants: PackedInt32Array = PackedInt32Array() # card seat -> participant
+var _room_reactions: RoomReactions = null    # what the friends notice in the room (solo; `room_event`)
+var _reaction_faces: Dictionary[int, float] = {}             # friend -> seconds until the face of a reaction relaxes
 var _talk_names: PackedStringArray = PackedStringArray()     # card seat -> name
 var _talk_colors: Array[Color] = []                          # card seat -> colour of the name
 var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
@@ -573,7 +577,10 @@ func _run_side_test() -> void:
 	await _seconds(1.0)
 	var test: RefCounted = (load(_side_test) as GDScript).new()
 	@warning_ignore("unsafe_method_access")
-	var problems: PackedStringArray = await test.run(self)
+	var result: Variant = await test.run(self)
+	# A test that stops on a script error returns nothing: that is a failure, not an empty list of problems.
+	var problems: PackedStringArray = result if result is PackedStringArray \
+			else PackedStringArray(["the test stopped on a script error before its end (see the log)"])
 	print("SIDE_OK %s" % _side_test.get_file() if problems.is_empty() else "SIDE_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
 
@@ -1271,6 +1278,61 @@ func _build_friends() -> void:
 		else:
 			_state.request_sit(participant, seats[index])
 	_point_friends_at_player()
+	_room_reactions = RoomReactions.new()
+	for problem: String in _room_reactions.setup(RoomReactions.read_file(), 2026 if not _autotest_dir.is_empty() else randi()):
+		push_error("RoomReactions: %s: %s" % [RoomReactions.DEFAULT_FILE, problem])
+
+
+## Something happened in the room that the friends may notice: one of them says a line with a face, by
+## `data/social/reactions.json` (`RoomReactions`). `target` names the friend it was done to. Anybody may call it,
+## a scripted evening too. Solo only: a network game has no friends of this kind. True when somebody reacted.
+func room_event(event: String, target: int = -1) -> bool:
+	if _room_reactions == null or mirror or _net != null or (_night != null and _night.is_running()) \
+			or (_fight != null and _fight.running):
+		return false
+	var present: Array[Dictionary] = []
+	for index: int in range(_friend_order.size()):
+		var participant: int = _friend_order[index]
+		if _outside.has(participant):
+			continue
+		var seat: int = _talk_participants.find(participant) if _talk != null else -1
+		present.append({"id": participant, "character": _talk.character(seat) if seat >= 0 \
+				else TableTalk.CHARACTER_ORDER[index % TableTalk.CHARACTER_ORDER.size()]})
+	var got: Dictionary = _room_reactions.fire(event, present, target)
+	if got.is_empty():
+		return false
+	var who: int = int(got["friend"])
+	var text: String = String(got["text"])
+	var face: int = int(got["face"])
+	var talk_seat: int = _talk_participants.find(who) if _talk != null else -1
+	if talk_seat >= 0:
+		# At the cards the friend speaks through the table's talk: one voice at a time, the face by the table.
+		for seat: int in range(_talk.seat_count()):
+			if seat == talk_seat or bool(got["mood_all"]):
+				_talk.nudge(seat, float(got["nalada"]), float(got["pohoda"]))
+		_talk.say(talk_seat, text, face, event, int(got["priority"]))
+	else:
+		_say_evening_line(who, text, TableTalk.line_seconds(text))
+		var friend: PlayerController = _participants.get(who)
+		if face >= 0 and friend != null and friend.rig != null:
+			friend.rig.set_expression(face as CharacterRig.ExpressionState)
+			_reaction_faces[who] = FACE_ANSWER_SEC
+	room_event_noticed.emit(event, who)
+	return true
+
+
+## The face a reaction put on a friend away from the cards relaxes after a moment.
+func _tick_reactions(delta: float) -> void:
+	if _room_reactions == null:
+		return
+	_room_reactions.tick(delta)
+	for who: int in _reaction_faces.keys():
+		_reaction_faces[who] -= delta
+		if _reaction_faces[who] <= 0.0:
+			_reaction_faces.erase(who)
+			var friend: PlayerController = _participants.get(who)
+			if friend != null and friend.rig != null and (_talk == null or not _talk_participants.has(who)):
+				friend.rig.set_expression(CharacterRig.ExpressionState.NEUTRAL)
 
 
 func _point_friends_at_player() -> void:
@@ -3674,6 +3736,7 @@ func _tick_evening(delta: float) -> void:
 				_arrival_log["all_seated_line"] = line
 				_say_evening_line(_friend_order[0], line, GREETING_SEC)
 	_tick_door(delta)
+	_tick_reactions(delta)
 	if not _evening_line.is_empty():
 		_evening_line["left"] = float(_evening_line["left"]) - delta
 		if float(_evening_line["left"]) <= 0.0:
@@ -4401,10 +4464,12 @@ func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
 	_talk = TableTalk.new()
 	var talk_seats: Array[Dictionary] = []
 	_talk_names = PackedStringArray()
+	_talk_participants = PackedInt32Array()
 	_talk_colors.clear()
 	for index: int in range(seats.size()):
 		var npc: bool = bool(seats[index]["npc"])
 		talk_seats.append({"npc": npc, "character": TableTalk.character_for(index)})
+		_talk_participants.append(int(seats[index]["participant"]))
 		_talk_names.append(String(seats[index]["name"]))
 		var friend_index: int = int(seats[index]["participant"]) - LOCAL_PARTICIPANT - 1
 		_talk_colors.append(FRIEND_COLORS[posmod(friend_index, FRIEND_COLORS.size())] if npc else UiKit.COL_TEXT)
@@ -4414,6 +4479,8 @@ func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
 	_talk.set_warmth(_state.stove_heat())
 	_card_rules.happened.connect(_talk.on_event)
 	_talk.spoke.connect(_on_friend_spoke)
+	# The cold is one of the room's events: whoever feels it first, one friend says so.
+	_talk.comfort_changed.connect(func(_seat: int, cold: bool) -> void: room_event("too_cold" if cold else "warm_again"))
 	_card_table.resting_face = _talk.resting_face
 	_talk_hud_seats = Vector2i(-1, -1)
 
@@ -4426,6 +4493,7 @@ func _stop_table_talk() -> void:
 	_talk.spoke.disconnect(_on_friend_spoke)
 	_card_table.resting_face = Callable()
 	_talk = null
+	_talk_participants = PackedInt32Array()
 	_update_talk_hud()
 
 
@@ -4878,8 +4946,8 @@ func _tick_lost_box(delta: float) -> void:
 		return
 	var before: float = _box_lost_for
 	_box_lost_for += delta
-	if before < BOX_LOST_SAY_SEC and _box_lost_for >= BOX_LOST_SAY_SEC and not _friend_order.is_empty():
-		_say_evening_line(_friend_order[0], BOX_LOST_LINE, GREETING_SEC)
+	if before < BOX_LOST_SAY_SEC and _box_lost_for >= BOX_LOST_SAY_SEC:
+		room_event("box_lost")
 	if _box_lost_for >= BOX_LOST_RETURN_SEC:
 		_box_lost_for = 0.0
 		box_returns += 1
@@ -4936,6 +5004,7 @@ func _on_prop_broke(prop_id: String) -> void:
 		_shards.append(shard)
 	if prop_id == "vase":
 		_spawn_vase_key(break_pos, break_vel)
+		room_event("vase_broke")
 	body.queue_free()
 
 
@@ -6690,7 +6759,7 @@ func _test_talk_moods(out: Dictionary) -> PackedStringArray:
 	var said_cold: bool = false
 	var new_lines: int = mini(_talk.lines_said - said_before, _talk.history.size())
 	for line: Dictionary in _talk.history.slice(_talk.history.size() - new_lines):
-		said_cold = said_cold or String(line["situation"]) == "got_cold"
+		said_cold = said_cold or String(line["situation"]) == "too_cold"
 	out["talk_cold"] = {"pohoda_before": snappedf(comfort[seat], 0.01), "expected_s": expected_at, "cold_after_s": cold_at, "said_cold": said_cold}
 	for index: int in expected_at:
 		if not cold_at.has(index):
