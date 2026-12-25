@@ -70,6 +70,16 @@ const VERB_FOCUS: StringName = &"focus"
 const VERB_INFO: StringName = &"info"
 const VERB_KEYS: Dictionary[StringName, String] = {VERB_INTERACT: "E", VERB_PRIMARY: "LTM", VERB_SECONDARY: "PTM", VERB_FOCUS: "F"}
 const CARD_BOX_ID: String = "card_game"
+## The card box on the floor under or beside the table cannot be taken (the table top and the chairs are in the way
+## of the reach, and nobody crouches): this far under the table top, within this far of the table's middle. After
+## `BOX_LOST_SAY_SEC` at rest there a friend says so, after `BOX_LOST_RETURN_SEC` the box is back on the table.
+const BOX_LOST_UNDER: float = 0.25
+const BOX_LOST_REACH: float = 1.5
+const BOX_LOST_FELL_OUT: float = 1.5
+const BOX_LOST_SAY_SEC: float = 2.0
+const BOX_LOST_RETURN_SEC: float = 4.5
+const BOX_LOST_LINE: String = "Karty jsou pod stolem. Počkej, podám je."
+const BOX_LOST_NOTICE: String = "Karty jsou zpátky na stole"
 ## The lights the room starts without in `EveningStart.Mode.ARRIVAL` (the arcade's screen glows on its own).
 const DARK_START_LIGHTS: PackedStringArray = ["pendant", "fairy", "floor_lamp", "neon"]
 ## The room's own sound (made by `tools/build_arrival_audio.py`): the neon's hum, which plays while the neon gives
@@ -311,6 +321,8 @@ var _friend_pending_move: Dictionary[int, Dictionary] = {} # participant -> {del
 var _friend_spot_idx: Dictionary[int, int] = {}         # participant -> last used hangout spot index
 var _stretch_due: float = -1.0                          # delay before a friend stands up when the player leaves table
 var _box_rallied: bool = false                          # true once Kabo box on table called browsing friends to sit
+var _box_lost_for: float = 0.0                          # seconds the card box has lain where nobody can take it
+var box_returns: int = 0                                # times the lost card box was put back on the table (tests)
 var _life_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _night: NightTurn = null                 # the turn of the evening: message, blackout, window, figures, banging
 var _yard: NightYard = null                  # the yard of that night (the arena, the figures, the sparks)
@@ -3862,6 +3874,7 @@ func _process(delta: float) -> void:
 	if _pc != null:
 		_pc.tick(delta)
 	_tick_drinks(delta)
+	_tick_lost_box(delta)
 	# The neon hums while it gives light, with its flicker (the room's level follows its plug and its rocker).
 	var neon_level: float = _room.get_light_level("neon")
 	if neon_level > NEON_HUM_MIN_LEVEL:
@@ -4609,6 +4622,37 @@ func _tidy_tea() -> void:
 			body.set_down(_tea_station.home_of(prop_id), true)
 			if body.kind == ClubhouseState.KIND_KETTLE:
 				_state.tea.kettle_spot = TeaState.SPOT_COUNTER
+
+
+## Whether the card box lies where no hand reaches it: at rest on the floor under or right beside the table, or
+## fallen out of the room altogether.
+func _box_is_lost(box: PropBody) -> bool:
+	if not _state.prop_exists(CARD_BOX_ID) or _state.holder_of(CARD_BOX_ID) != 0 or _card_table.owns_box():
+		return false
+	var offset: Vector3 = box.global_position - _room.table_center()
+	if offset.y < -BOX_LOST_FELL_OUT:
+		return true
+	return offset.y < -BOX_LOST_UNDER and Vector2(offset.x, offset.z).length() < BOX_LOST_REACH \
+			and box.linear_velocity.length() < 0.15
+
+
+## Host: a lost card box never ends the evening. A friend who is in the room says it lies under the table, and a
+## moment later it stands on the table again (with nobody there to say it, a notice tells the player).
+func _tick_lost_box(delta: float) -> void:
+	var box: PropBody = _props.get(CARD_BOX_ID)
+	if mirror or _card_table == null or box == null or (_night != null and _night.is_running()) or not _box_is_lost(box):
+		_box_lost_for = 0.0
+		return
+	var before: float = _box_lost_for
+	_box_lost_for += delta
+	if before < BOX_LOST_SAY_SEC and _box_lost_for >= BOX_LOST_SAY_SEC and not _friend_order.is_empty():
+		_say_evening_line(_friend_order[0], BOX_LOST_LINE, GREETING_SEC)
+	if _box_lost_for >= BOX_LOST_RETURN_SEC:
+		_box_lost_for = 0.0
+		box_returns += 1
+		box.put_on(_room.table_center(), box.rotation.y)
+		if _friend_order.is_empty():
+			_show_notice(BOX_LOST_NOTICE)
 
 
 func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
