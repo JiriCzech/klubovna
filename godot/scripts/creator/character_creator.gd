@@ -67,6 +67,7 @@ var _autotest_dir: String = ""
 ## `-- --name-probe`: prints every key event and every change of the name field, to find out why a letter typed with
 ## a dead key ("ň" on a Czech keyboard) does not arrive (play test with Eda, F12c). Off in a normal run.
 var _name_probe: bool = false
+const NAME_PROBE_LOG: String = "user://name_probe.log"
 
 
 func _ready() -> void:
@@ -121,8 +122,19 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if _name_probe and event is InputEventKey:
 		var key: InputEventKey = event
-		print("NAME_PROBE key pressed=%s echo=%s keycode=%d physical=%d label=%d unicode=%d location=%d" % [
+		_probe_say("key pressed=%s echo=%s keycode=%d physical=%d label=%d unicode=%d location=%d" % [
 				key.pressed, key.echo, key.keycode, key.physical_keycode, key.key_label, key.unicode, key.location])
+
+
+## The name probe's line goes to the console and to `user://name_probe.log`, so that nothing has to be copied
+## from a window.
+func _probe_say(text: String) -> void:
+	print("NAME_PROBE %s" % text)
+	var file: FileAccess = FileAccess.open(NAME_PROBE_LOG, FileAccess.READ_WRITE if FileAccess.file_exists(NAME_PROBE_LOG) else FileAccess.WRITE)
+	if file != null:
+		file.seek_end()
+		file.store_line(text)
+		file.close()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -545,7 +557,7 @@ func _set_choice(prop: String, value: Variant) -> void:
 
 func _on_name_typed(text: String) -> void:
 	if _name_probe:
-		print("NAME_PROBE text '%s' codes %s" % [text, text.to_utf32_buffer().to_int32_array()])
+		_probe_say("text '%s' codes %s" % [text, text.to_utf32_buffer().to_int32_array()])
 	_look.display_name = text.strip_edges()
 	_name_typed = not _look.display_name.is_empty()
 
