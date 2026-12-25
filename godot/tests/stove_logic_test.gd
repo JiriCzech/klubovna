@@ -21,6 +21,7 @@ func _initialize() -> void:
 	_test_feeding()
 	_test_cold_and_prepare()
 	_test_state()
+	_test_climate()
 	if _failures.is_empty():
 		print("STOVE_LOGIC_OK %d checks" % _checks)
 		quit(0)
@@ -138,16 +139,33 @@ func _test_feeding() -> void:
 	var fire: StoveFire = _fire()
 	fire.light()
 	_run(fire, StoveFire.CATCH_SEC + 10.0)
+	_check(is_equal_approx(fire.power(), 1.0) and absf(fire.output() - fire.heat()) < 0.001, "the fire as laid (two pieces) does not burn at power 1")
 	_check(fire.can_add_piece() and fire.free_slot() == 2 and fire.add_piece() == 2, "the third piece does not go to slot C")
-	_check(not fire.can_add_piece() and fire.add_piece() == -1 and fire.piece_count() == 3, "a fourth piece fits")
 	_check(not fire.piece(2)["lit"] and float(fire.piece(2)["catching"]) > 0.9, "a piece laid on the fire burns at once")
 	_run(fire, StoveFire.PIECE_CATCH_FIRE_SEC + STEP)
 	_check(fire.piece(2)["lit"] and _events.has(&"piece_caught"), "a piece laid on the fire did not catch")
-	# Three pieces: the fire lasts three pieces' time in all.
-	_run(fire, 3.0 * StoveFire.PIECE_BURN_SEC - 10.0 - StoveFire.PIECE_CATCH_FIRE_SEC - 30.0)
+	# Three pieces burn 1.3 times as hard: hotter, and the wood lasts 3 / 1.3 pieces' time instead of 3.
+	_check(is_equal_approx(fire.power(), 1.3) and fire.output() > 1.25 and fire.heat() <= 1.0, "three burning pieces do not burn harder than two (power %.2f, output %.2f)" % [fire.power(), fire.output()])
+	var lasts: float = fire.fuel_sec() / 1.3
+	_run(fire, lasts - 40.0)
 	_check(fire.stage == StoveFire.Stage.BURNING, "three pieces burnt down too soon")
-	_run(fire, 45.0)
-	_check(fire.stage == StoveFire.Stage.EMBERS, "three pieces burn longer than three pieces' time")
+	_run(fire, 80.0)
+	_check(fire.stage == StoveFire.Stage.EMBERS, "three pieces burn longer than their wood at power 1.3 lasts")
+	# Five pieces fit: C across A and B, D and E on top; a sixth does not. Full, the fire burns twice as hard.
+	var full: StoveFire = _fire()
+	full.light()
+	_run(full, StoveFire.CATCH_SEC + 10.0)
+	_check(full.add_piece() == 2 and full.add_piece() == 3 and full.add_piece() == 4, "the fourth and the fifth piece do not go to slots D and E")
+	_check(not full.can_add_piece() and full.add_piece() == -1 and full.piece_count() == 5, "a sixth piece fits")
+	_run(full, StoveFire.PIECE_CATCH_FIRE_SEC + STEP)
+	_check(is_equal_approx(full.power(), 2.0) and full.output() > 1.9, "a full firebox does not burn twice as hard (power %.2f, output %.2f)" % [full.power(), full.output()])
+	_check(is_equal_approx(StoveFire.POWER[4], 1.6) and StoveFire.POWER[3] < RoomClimate.HOT_AT and StoveFire.POWER[4] > RoomClimate.HOT_AT,
+			"three pieces must stay under the heat that is too much, four must go over it")
+	lasts = full.fuel_sec() / 2.0
+	_run(full, lasts - 60.0)
+	_check(full.stage == StoveFire.Stage.BURNING and full.piece_count() >= 3, "a full firebox burnt down too soon")
+	_run(full, 240.0)
+	_check(full.stage == StoveFire.Stage.EMBERS, "a full firebox burns longer than its wood lasts")
 	# On coals: the piece smokes, then burns, and the fire rises again.
 	_run(fire, 60.0)
 	_events.clear()
@@ -185,6 +203,69 @@ func _test_cold_and_prepare() -> void:
 	fire.make_cold()
 	fire.restore(saved)
 	_check(fire.stage == StoveFire.Stage.BURNING and is_equal_approx(fire.fire_level(), level) and fire.piece_count() == 1, "restore does not bring the fire back")
+
+
+## Runs the room's climate for `seconds` with a steady stove and door.
+func _air(climate: RoomClimate, seconds: float, output: float, door: float = 0.0, left_open: bool = false) -> void:
+	var left: float = seconds
+	while left > 0.0001:
+		climate.tick(minf(STEP, left), output, door, left_open)
+		left -= STEP
+
+
+## The room's temperature (`RoomClimate`): it follows the stove with a delay, too much wood makes it too hot, the
+## open door cools it, a door left open in a room that is not warm is a draught.
+func _test_climate() -> void:
+	_check(is_equal_approx(RoomClimate.goal(1.0, 0.0), 1.0) and is_equal_approx(RoomClimate.goal(1.6, 1.0), 1.6 * RoomClimate.DOOR_KEEPS)
+			and RoomClimate.goal(-1.0, 0.0) == 0.0, "the temperature does not head for the stove's output, less with the door open")
+	var climate: RoomClimate = RoomClimate.new()
+	var told: Array[String] = []
+	climate.got_hot.connect(func() -> void: told.append("hot"))
+	climate.cooled_down.connect(func() -> void: told.append("cooled"))
+	_check(climate.temp == 0.0 and climate.warmth() == 0.0 and not climate.hot, "a new room is not cold")
+	# The fire as laid: warm in about a minute, never too hot.
+	_air(climate, 20.0, 1.0)
+	_check(climate.temp > 0.3 and climate.temp < 0.6, "the room warms too fast or too slowly (%.2f after 20 s)" % climate.temp)
+	_air(climate, 60.0, 1.0)
+	_check(climate.temp > 0.85 and climate.warmth() > 0.85, "the room is not warm 80 s after a full fire (%.2f)" % climate.temp)
+	_air(climate, 600.0, 1.3)
+	_check(not climate.hot and told.is_empty() and climate.temp < RoomClimate.HOT_AT and is_equal_approx(climate.warmth(), 1.0),
+			"three burning pieces make the room too hot (%.2f)" % climate.temp)
+	# Four pieces: too hot within a minute, and it stays so.
+	climate.settle(1.0)
+	_air(climate, 20.0, 1.6)
+	_check(not climate.hot, "four pieces make the room too hot within 20 s (%.2f)" % climate.temp)
+	_air(climate, 40.0, 1.6)
+	_check(climate.hot and told == ["hot"], "four pieces do not make the room too hot within a minute (%.2f, told %s)" % [climate.temp, told])
+	_air(climate, 300.0, 1.6)
+	_check(climate.hot and told == ["hot"] and climate.temp > 1.55, "the room does not stay hot, or says so twice (%s)" % [told])
+	# The open door: fine again within half a minute; with the door open the full fire is bearable.
+	_air(climate, 8.0, 1.6, 1.0, true)
+	_check(climate.hot, "the open door cools the room in 8 s (%.2f)" % climate.temp)
+	_air(climate, 22.0, 1.6, 1.0, true)
+	_check(not climate.hot and told == ["hot", "cooled"], "the open door does not cool the room within half a minute (%.2f, told %s)" % [climate.temp, told])
+	_air(climate, 300.0, 1.6, 1.0, true)
+	_check(absf(climate.temp - 0.8) < 0.01 and not climate.is_draughty(), "four pieces with the door open do not settle at a bearable 0.8 (%.2f)" % climate.temp)
+	_air(climate, 300.0, 2.0, 1.0, true)
+	_check(absf(climate.temp - 1.0) < 0.01 and not climate.hot, "a full firebox with the door open is still too hot (%.2f)" % climate.temp)
+	# The door shut again on four pieces: too hot again.
+	_air(climate, 90.0, 1.6)
+	_check(climate.hot and told == ["hot", "cooled", "hot"], "shutting the door on four pieces does not bring the heat back (%s)" % [told])
+	# A draught: the door left open in a room that is not warm, after a while; a door that only swings is none.
+	climate.settle(1.0)
+	_check(not climate.hot and told.size() == 3, "settling tells somebody")
+	_air(climate, RoomClimate.DRAUGHT_AFTER_SEC - 1.0, 1.0, 1.0, true)
+	_check(not climate.is_draughty(), "a draught before the door stood open long enough")
+	_air(climate, 2.0, 1.0, 1.0, true)
+	_check(climate.is_draughty() and climate.temp < RoomClimate.DRAUGHT_AT, "the door left open on the fire as laid is no draught (%.2f)" % climate.temp)
+	_air(climate, 1.0, 1.0, 0.0, false)
+	_check(not climate.is_draughty(), "the draught goes on after the door is shut")
+	_air(climate, 60.0, 0.0, 1.0, false)
+	_check(not climate.is_draughty(), "a door that swings for a friend counts as left open")
+	# The room cools slowly when the fire dies.
+	climate.settle(1.0)
+	_air(climate, 60.0, 0.0)
+	_check(climate.temp > 0.4 and climate.temp < 0.6, "the room does not cool slowly by a dead stove (%.2f after a minute)" % climate.temp)
 
 
 ## The game's state passes the rules on: props of kind "log" feed the stove, the old names still answer.

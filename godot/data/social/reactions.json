@@ -13,6 +13,18 @@
 			"who": "any", "face": "smile", "cooldown": 120, "priority": 2,
 			"lines": {"any": ["Ah, teplíčko.", "Konečně teplo.", "Kamna jedou, paráda."]}
 		},
+		"too_hot": {
+			"who": "any", "face": "suspicious", "cooldown": 40, "priority": 2, "pohoda": -0.3, "mood_all": true,
+			"lines": {"any": ["Uf, tady je vedro. Otevři na chvíli dveře.", "To je jak v sauně. Vyvětráme?", "Už nepřikládej, je tu k zalknutí."]}
+		},
+		"cooled_down": {
+			"who": "any", "face": "smile", "cooldown": 20, "priority": 2, "pohoda": 0.3, "mood_all": true,
+			"lines": {"any": ["Tak, to je lepší.", "Už se tu dá dýchat."]}
+		},
+		"door_draught": {
+			"who": "any", "face": "suspicious", "cooldown": 45, "priority": 2,
+			"lines": {"any": ["Táhne sem. Zavřeš dveře?", "Brr, zavři ty dveře."]}
+		},
 		"vase_broke": {
 			"who": "any", "face": "shock", "cooldown": 20, "priority": 4, "nalada": -0.3,
 			"lines": {"any": ["Jejda, váza!", "No nazdar, střepy."]}

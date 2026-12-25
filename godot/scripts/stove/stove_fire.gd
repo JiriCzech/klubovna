@@ -10,7 +10,8 @@ extends RefCounted
 ##   EMBERS    the wood is gone, the coals glow for EMBERS_SEC; a piece laid on them catches by itself
 ##   COLD      only ash; wood laid in does not burn until the fire is laid again (`prepare()`) and lit
 ##
-## Up to three pieces lie in the firebox, in the slots A (back), B (front) and C (across the two).
+## Up to five pieces lie in the firebox: in the slots A (back), B (front), C (across the two), and D and E on top
+## of those (above A and above B). More burning pieces make a hotter fire that eats its wood faster (`POWER`).
 
 ## The stage or what lies in the firebox changed.
 signal changed
@@ -20,9 +21,13 @@ signal event(id: StringName)
 
 enum Stage { LAID, CATCHING, BURNING, EMBERS, COLD }
 
-const SLOTS: int = 3
+const SLOTS: int = 5
 ## One piece of wood burns this long (alone; two pieces burning together share the time, so they last twice as long).
 const PIECE_BURN_SEC: float = 240.0
+## How hard the fire burns by the number of burning pieces (index): up to two pieces it is the fire as laid; every
+## further piece makes it hotter and eats the wood faster by the same factor (`power`). Three pieces lie under the
+## heat a room stands for long (`RoomClimate.HOT_AT`), four and five go over it.
+const POWER: PackedFloat32Array = [0.0, 1.0, 1.0, 1.3, 1.6, 2.0]
 ## Paper and kindling need this long to light the wood with the door shut.
 const CATCH_SEC: float = 12.0
 ## With the door open the fire does not draw: catching goes at this share of the pace.
@@ -132,7 +137,7 @@ func _burn(delta: float) -> void:
 			lit += 1
 	if lit > 0:
 		_burnt_sec += delta
-		var share: float = delta / float(lit) / PIECE_BURN_SEC
+		var share: float = delta * POWER[mini(lit, POWER.size() - 1)] / float(lit) / PIECE_BURN_SEC
 		for wood: Dictionary in _pieces:
 			if wood["present"] and wood["lit"]:
 				wood["burnt"] = float(wood["burnt"]) + share
@@ -229,6 +234,16 @@ func ember_level() -> float:
 ## Warmth the stove gives to the room: a full fire 1, glowing coals up to EMBER_HEAT, a cold stove 0.
 func heat() -> float:
 	return maxf(fire_level(), EMBER_HEAT * ember_level())
+
+
+## How hard the fire burns: 1 = the fire as laid (one or two pieces), up to 2 with the firebox full (`POWER`).
+func power() -> float:
+	return POWER[mini(_lit_count(), POWER.size() - 1)]
+
+
+## Heat the stove puts into the room, where 1 is the fire as laid: `heat()` times how hard the fire burns.
+func output() -> float:
+	return heat() * maxf(power(), 1.0)
 
 
 ## The fire burns (flames, not only coals).

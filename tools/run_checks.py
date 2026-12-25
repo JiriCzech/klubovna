@@ -20,6 +20,9 @@ fails on any GDScript warning; the windowed autotests do not show warnings. Then
     finale    the zombie finale logic test and the finale autotest (window)
     window    card hold look-check, game autotest, room look-check, wardrobe line-up, creator autotest,
               finale autotest (window)
+    room      the friends' talk and the stove logic tests, then the side tests of the plain solo evening
+              (ROOM_SIDES: throwing, the card box, a mug, standing up in the blackout, the friends' way, the
+              room's reactions, the stove's heat; window, about 2 minutes each), none of them in "all"
     all       headless and window (default)
     fight     what the shooting and the dead depend on, none of it in "all": the finale logic and fight voices
               tests, then the range, the turn of the evening, the crate and the policeman, the night's props (window)
@@ -46,6 +49,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "godot"
 DEFAULT_GODOT = ROOT.parent.parent / "Godot" / "Godot_v4.7.2-stable_win64_console.exe"
 WINDOW = ["--resolution", "1280x720"]
+# Side tests of the room that start the plain solo evening (tests/<name>_side.gd); the mode "room" runs them.
+ROOM_SIDES = ["throw", "box", "mug", "blackout_stand", "friend_way", "reactions", "heat"]
 
 # name: (timeout in seconds, Godot arguments after --path; "{out}" is the step's picture folder)
 STEPS: dict[str, tuple[int, list[str]]] = {
@@ -61,6 +66,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "characters": (170, ["--headless", "--script", "res://tests/character_generator_test.gd"]),
     "arcade_logic": (170, ["--headless", "--script", "res://tests/arcade_logic_test.gd"]),
     "gramophone_logic": (170, ["--headless", "--script", "res://tests/gramophone_logic_test.gd"]),
+    "stove_logic": (100, ["--headless", "--script", "res://tests/stove_logic_test.gd"]),
     "finale_logic": (170, ["--headless", "--script", "res://tests/finale_logic_test.gd"]),
     "intro_logic": (170, ["--headless", "--script", "res://tests/intro_logic_test.gd"]),
     "fight_audio": (170, ["--headless", "--script", "res://tests/fight_audio_test.gd"]),
@@ -93,6 +99,8 @@ STEPS: dict[str, tuple[int, list[str]]] = {
     "side_camera_mode": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/camera_mode_side.gd", "--side-out={out}"]),
     "side_car": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/car_side.gd", "--side-out={out}", "--start=turn"]),
     "side_night_mist": (170, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/night_mist_side.gd", "--side-out={out}", "--start=turn"]),
+    **{"side_%s" % name: (240, ["res://scenes/game/clubhouse.tscn", *WINDOW, "--", "--side-test=res://tests/%s_side.gd" % name, "--side-out={out}"])
+       for name in ROOM_SIDES},
     "outside": (400, [*WINDOW, "--script", "res://tests/outside_evening_look.gd", "--", "--out={out}"]),
     "front_window": (300, [*WINDOW, "--script", "res://tests/front_window_outside_look.gd", "--", "--out={out}"]),
     "title": (300, [*WINDOW, "--script", "res://tests/title_look.gd", "--", "--out={out}"]),
@@ -100,7 +108,7 @@ STEPS: dict[str, tuple[int, list[str]]] = {
 MODES: dict[str, list[str]] = {
     "warnings": ["warnings"],
     "headless": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-                 "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters"],
+                 "stove_logic", "finale_logic", "intro_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters"],
     "game": ["warnings", "auto"],
     "phone": ["warnings", "phone_logic", "phone_net", "phone"],
     "window": ["warnings", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
@@ -110,8 +118,9 @@ MODES: dict[str, list[str]] = {
     "stations": ["warnings", "arcade_logic", "stations"],
     "devices": ["warnings", "gramophone_logic", "devices"],
     "finale": ["warnings", "finale_logic", "finale"],
+    "room": ["warnings", "social_logic", "stove_logic", *["side_%s" % name for name in ROOM_SIDES]],
     "all": ["warnings", "rules", "art", "invariants", "phone_logic", "phone_net", "social_logic", "evening_logic", "arcade_logic", "gramophone_logic",
-            "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
+            "stove_logic", "finale_logic", "intro_logic", "fight_table", "fight_weight", "fight_waves", "card_mirror", "night_mirror", "fight_mirror", "characters", "hold", "auto", "lookdev", "wardrobe", "creator", "finale"],
     "fight": ["warnings", "finale_logic", "fight_audio", "fight_table", "fight_weight", "fight_waves", "night_mirror", "fight_mirror", "range", "threat", "grab", "turn", "police", "night_props", "finale"],
     "sides": ["warnings", "side_tea", "side_tea_close", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist"],
     "building": ["warnings", "evening_logic", "arcade_logic", "arrival", "stations", "turn", "police", "night_props", "lookdev",
@@ -119,11 +128,12 @@ MODES: dict[str, list[str]] = {
 }
 WITH_PICTURES = {"hold", "auto", "lookdev", "wardrobe", "phone", "creator", "stations", "devices", "finale", "range", "threat", "grab", "turn",
                  "police", "night_props", "outside", "front_window", "title",
-                 "side_tea", "side_tea_close", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist"}
+                 "side_tea", "side_tea_close", "side_records", "side_seat", "side_camera_mode", "side_car", "side_night_mist",
+                 *["side_%s" % name for name in ROOM_SIDES]}
 RESULT_LINE = re.compile(
     r"SCRIPT_WARNINGS_OK|CARD_TESTS_OK|CARD_ART_OK|CARD_HOLD_OK|CARD_INVARIANTS_OK|GAME_OK|LOOKDEV_OK"
     r"|WARDROBE_OK|PHONE_LOGIC_OK|PHONE_NET_OK|PHONE_OK|SOCIAL_LOGIC_OK|EVENING_LOGIC_OK|ARRIVAL_OK|CHARACTER_GEN_OK|CREATOR_AUTOTEST_OK"
-    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
+    r"|ARCADE_LOGIC_OK|STATION_OK|GRAMOPHONE_LOGIC_OK|STOVE_LOGIC_OK|DEVICES_OK|FINALE_LOGIC_OK|FINALE_OK|INTRO_LOGIC_OK"
     r"|FIGHT_VOICES_OK|FIGHT_TABLE_OK|FIGHT_WEIGHT_OK|FIGHT_WAVES_OK|CARD_MIRROR_OK|NIGHT_MIRROR_OK|FIGHT_MIRROR_OK|RANGE_OK|THREAT_OK|GRAB_OK|EVENING_FIGHT_OK|TURN_OK|POLICE_OK|NIGHT_PROPS_OK|OUTSIDE_EVENING_OK|FRONT_WINDOW_OUTSIDE_LOOK_OK|TITLE_LOOK_OK|SIDE_OK"
     r"|_FAIL|FAILED|SCRIPT ERROR|^ERROR|^  (warning|error) res://")
 FAULT_LINE = re.compile(r"_FAIL|FAILED|SCRIPT ERROR|^ERROR")

@@ -263,6 +263,8 @@ var _talk: TableTalk = null                  # the friends' moods and lines whil
 var _talk_participants: PackedInt32Array = PackedInt32Array() # card seat -> participant
 var _room_reactions: RoomReactions = null    # what the friends notice in the room (solo; `room_event`)
 var _reaction_faces: Dictionary[int, float] = {}             # friend -> seconds until the face of a reaction relaxes
+var _climate: RoomClimate = null             # how warm the room is (solo: the friends feel it and say so)
+var _climate_check: float = 0.0              # seconds to the next look at the climate
 var _talk_names: PackedStringArray = PackedStringArray()     # card seat -> name
 var _talk_colors: Array[Color] = []                          # card seat -> colour of the name
 var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
@@ -571,16 +573,38 @@ func _ready() -> void:
 
 ## A test in a file of its own (`tests/*_side.gd`): `run(game)` plays and returns what is wrong, one line per fault. It
 ## hands its key presses to `_unhandled_input` itself; the real mouse and keyboard over the window do not play along.
+## Counts the script errors of a side test's run. A test that stops on one returns nothing, or with a typed
+## return an empty list, which would read as "no problems".
+class ScriptErrorCounter extends Logger:
+	var first: String = ""
+	var count: int = 0
+	var _lock: Mutex = Mutex.new()
+
+	func _log_error(_function: String, file: String, line: int, code: String, rationale: String,
+			_editor_notify: bool, error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		if error_type != Logger.ERROR_TYPE_SCRIPT:
+			return
+		_lock.lock()
+		count += 1
+		if first.is_empty():
+			first = "%s:%d %s" % [file, line, rationale if not rationale.is_empty() else code]
+		_lock.unlock()
+
+
 func _run_side_test() -> void:
 	set_process_unhandled_input(false)
 	DirAccess.make_dir_recursive_absolute(_autotest_dir)
 	await _seconds(1.0)
 	var test: RefCounted = (load(_side_test) as GDScript).new()
+	var errors: ScriptErrorCounter = ScriptErrorCounter.new()
+	OS.add_logger(errors)
 	@warning_ignore("unsafe_method_access")
 	var result: Variant = await test.run(self)
-	# A test that stops on a script error returns nothing: that is a failure, not an empty list of problems.
+	OS.remove_logger(errors)
 	var problems: PackedStringArray = result if result is PackedStringArray \
 			else PackedStringArray(["the test stopped on a script error before its end (see the log)"])
+	if errors.count > 0:
+		problems.append("%d script errors during the test, the first: %s" % [errors.count, errors.first])
 	print("SIDE_OK %s" % _side_test.get_file() if problems.is_empty() else "SIDE_FAIL %s" % "; ".join(problems))
 	get_tree().quit(0 if problems.is_empty() else 1)
 
@@ -1281,6 +1305,31 @@ func _build_friends() -> void:
 	_room_reactions = RoomReactions.new()
 	for problem: String in _room_reactions.setup(RoomReactions.read_file(), 2026 if not _autotest_dir.is_empty() else randi()):
 		push_error("RoomReactions: %s: %s" % [RoomReactions.DEFAULT_FILE, problem])
+	_climate = RoomClimate.new()
+	_climate.settle(_state.stove.output())
+	_climate.cooled_down.connect(func() -> void: room_event("cooled_down"))
+
+
+## The friends' warmth: the room's (it follows the stove with a delay and the open door lets it out), or the
+## stove's own where nobody keeps the room's climate (a network game).
+func _room_warmth() -> float:
+	return _climate.warmth() if _climate != null else _state.stove_heat()
+
+
+## The room warms and cools; once a second: is it too hot, or does the open door make a draught? A friend says so
+## (how often is the event's cooldown in `reactions.json`).
+func _tick_climate(delta: float) -> void:
+	if _climate == null:
+		return
+	_climate.tick(delta, _state.stove.output(), _room.get_door_open(), _door_user_open)
+	_climate_check -= delta
+	if _climate_check > 0.0:
+		return
+	_climate_check = 1.0
+	if _climate.hot:
+		room_event("too_hot")
+	elif _climate.is_draughty():
+		room_event("door_draught")
 
 
 ## Something happened in the room that the friends may notice: one of them says a line with a face, by
@@ -4188,8 +4237,9 @@ func _process(delta: float) -> void:
 		# blend to the station has ended.
 		_record_player.camera_free = not _player.focus_blending()
 		_player.nudge_focus(_record_player.focus_view(), _record_player.focus_fov())
+	_tick_climate(delta)
 	if _talk != null:
-		_talk.set_warmth(_state.stove_heat())
+		_talk.set_warmth(_room_warmth())
 		_talk.tick(delta)
 	_tick_evening(delta)
 	_tick_night(delta)
@@ -4476,7 +4526,7 @@ func _start_table_talk(seats: Array[Dictionary], testing: bool) -> void:
 	var problems: PackedStringArray = _talk.setup(TableTalk.read_file(), talk_seats, 2026 if testing else randi())
 	for problem: String in problems:
 		push_error("TableTalk: %s: %s" % [TableTalk.DEFAULT_FILE, problem])
-	_talk.set_warmth(_state.stove_heat())
+	_talk.set_warmth(_room_warmth())
 	_card_rules.happened.connect(_talk.on_event)
 	_talk.spoke.connect(_on_friend_spoke)
 	# The cold is one of the room's events: whoever feels it first, one friend says so.
@@ -6737,6 +6787,8 @@ func _test_talk_moods(out: Dictionary) -> PackedStringArray:
 	for index: int in range(_talk.seat_count()):
 		comfort.append(_talk.mood(index).pohoda if _talk.is_friend(index) else 0.0)
 	_state.stove.make_cold()
+	if _climate != null:
+		_climate.settle(0.0)        # the test is about the friends' comfort, not about how slowly the room cools
 	await get_tree().process_frame
 	await get_tree().process_frame
 	if _state.fire_level() > 0.0 or _talk.mood(seat).warmth > 0.0:
@@ -6770,6 +6822,8 @@ func _test_talk_moods(out: Dictionary) -> PackedStringArray:
 		problems.append("nobody said that it got cold when the stove went out")
 	# Put the room and the moods back.
 	_state.stove.restore(fire_before)
+	if _climate != null:
+		_climate.settle(_state.stove.output())
 	for index: int in range(_talk.seat_count()):
 		if _talk.is_friend(index):
 			_talk.mood(index).pohoda = comfort[index]

@@ -19,6 +19,13 @@ const EMBERS: String = "stove_embers"
 const PAPER: String = "stove_paper"
 const KINDLING: String = "stove_kindling"
 const PIECES: PackedStringArray = ["stove_piecea", "stove_pieceb", "stove_piecec"]
+## Pieces D and E (slots 3 and 4) lie above A and B: which piece each is a copy of, how far it is turned on the
+## pile (degrees) and how far it is moved towards the middle of the firebox (metres).
+const EXTRA_OVER: PackedInt32Array = [0, 1]
+const EXTRA_TURN_DEG: PackedFloat32Array = [9.0, -12.0]
+const EXTRA_INWARD: float = 0.02
+const EXTRA_SINK: float = 0.006           # how far a piece on top sinks into the pile, so no gap shows under it
+const EXTRA_SETTLE: float = 0.12          # share of the way a piece sinks each frame when wood under it burns away
 const MATCHBOX: String = "matchbox"
 const MATCH: String = "match"
 
@@ -77,6 +84,9 @@ var _paper_flame_mat: ShaderMaterial = null
 var _smoke: CPUParticles3D = null
 var _piece_c_pose: String = "top"
 var _laid: bool = true                                    # pieces A and B lie on the stack of kindling
+var _extra: Array[MeshInstance3D] = []                    # pieces D and E (slots 3 and 4)
+var _extra_wood: Array[ShaderMaterial] = []
+var _extra_placed: Array[bool] = [false, false]           # D and E were put in their place since they came
 
 
 func setup(room: ClubhouseRoom) -> void:
@@ -98,6 +108,21 @@ func setup(room: ClubhouseRoom) -> void:
 				mat.set_shader_parameter(&"grain", 60.0)
 		_wood[id] = mat
 		_dress(id, mat)
+	# The fourth and the fifth piece (D above A, E above B) are copies of A and B with wood of their own.
+	for index: int in range(EXTRA_OVER.size()):
+		var source: MeshInstance3D = _room.devices.part(PIECES[EXTRA_OVER[index]])
+		if source == null:
+			continue
+		var copy: MeshInstance3D = source.duplicate() as MeshInstance3D
+		copy.name = "StovePieceExtra%d" % index
+		copy.visible = false
+		var mat: ShaderMaterial = _wood[PIECES[EXTRA_OVER[index]]].duplicate() as ShaderMaterial
+		for surface: int in range(copy.mesh.get_surface_count()):
+			copy.set_surface_override_material(surface, mat)
+		source.get_parent().add_child(copy)
+		_extra.append(copy)
+		_extra_wood.append(mat)
+		_wood["stove_piece_extra%d" % index] = mat        # so it gets the fire's time and the room's light with the rest
 	_embers = ShaderMaterial.new()
 	_embers.shader = EMBERS_SHADER
 	_dress(EMBERS, _embers)
@@ -379,6 +404,13 @@ func show_fire(fire: StoveFire) -> void:
 	if fire.piece(2)["present"] and pose != _piece_c_pose:
 		_piece_c_pose = pose
 		_room.devices.set_state(PIECES[2], pose, 1.2 if pose == "top" else 0.5)
+	for index: int in range(_extra.size()):
+		var lies: bool = fire.piece(PIECES.size() + index)["present"]
+		if lies:
+			var place: Transform3D = extra_place(fire, index)
+			_extra[index].global_transform = _extra[index].global_transform.interpolate_with(place, EXTRA_SETTLE) \
+					if _extra_placed[index] else place
+		_extra_placed[index] = lies
 	_show_coals(fire.coals, ember, level)
 	# The paper under a match: it chars round the match and its own small flame grows there; once it burns by
 	# itself that flame spreads and gives way to the young fire's sheets.
@@ -441,10 +473,50 @@ func _lay_pieces(stacked: bool, seconds: float) -> void:
 		_room.devices.set_state(PIECES[slot], "laid" if stacked else "rest", seconds)
 
 
+## The mesh of the piece in `slot` (0 to 2 are the room's parts, 3 and 4 the copies above them), or null.
+func piece_node(slot: int) -> MeshInstance3D:
+	if slot < PIECES.size():
+		return _room.devices.part(PIECES[slot])
+	return _extra[slot - PIECES.size()] if slot - PIECES.size() < _extra.size() else null
+
+
+## Where piece D (`index` 0) or E (1) lies now: above the place of the piece it copies, on top of that piece and of
+## the piece across (C) when they lie there, a little turned and moved towards the middle.
+func extra_place(fire: StoveFire, index: int) -> Transform3D:
+	var under: MeshInstance3D = _room.devices.part(PIECES[EXTRA_OVER[index]])
+	var base: Transform3D = under.global_transform
+	var span: Vector2 = _height_span(under)
+	# It lies on the highest thing under it: the piece it copies, or the piece across (C) on top of that.
+	var top: float = span.x
+	if fire.piece(EXTRA_OVER[index])["present"]:
+		top = span.y
+	if fire.piece(2)["present"]:
+		top = maxf(top, _height_span(_room.devices.part(PIECES[2])).y)
+	var middle: Vector3 = _frame.origin - base.origin
+	middle.y = 0.0
+	var inward: Vector3 = middle.normalized() * EXTRA_INWARD if middle.length() > 0.001 else Vector3.ZERO
+	return Transform3D(Basis(Vector3.UP, deg_to_rad(EXTRA_TURN_DEG[index])) * base.basis,
+			base.origin + Vector3.UP * (top - span.x - EXTRA_SINK) + inward)
+
+
+## The lowest and the highest point of a piece of wood as it lies now (world height, metres).
+func _height_span(piece: MeshInstance3D) -> Vector2:
+	var box: AABB = piece.mesh.get_aabb()
+	var low: float = INF
+	var high: float = -INF
+	for corner: int in range(8):
+		var height: float = (piece.global_transform * box.get_endpoint(corner)).y
+		low = minf(low, height)
+		high = maxf(high, height)
+	return Vector2(low, high)
+
+
 func _show_piece(slot: int, present: bool, burnt: float, heat: float, vanish: float, flame: float) -> void:
-	var id: String = PIECES[slot]
-	_room.devices.part(id).visible = present
-	var mat: ShaderMaterial = _wood[id]
+	var node: MeshInstance3D = piece_node(slot)
+	if node == null:
+		return
+	node.visible = present
+	var mat: ShaderMaterial = _wood[PIECES[slot]] if slot < PIECES.size() else _extra_wood[slot - PIECES.size()]
 	mat.set_shader_parameter(&"burnt", burnt)
 	mat.set_shader_parameter(&"heat", heat)
 	mat.set_shader_parameter(&"vanish", vanish)

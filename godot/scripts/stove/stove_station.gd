@@ -807,12 +807,16 @@ func _lay_piece() -> void:
 		_drop_piece()
 		done.emit()
 		return
-	var place: MeshInstance3D = _devices.part(StoveView.PIECES[fire.free_slot()])
+	var slot: int = fire.free_slot()
+	var place: MeshInstance3D = _view.piece_node(slot)
+	# Pieces D and E have no place of their own in the room: the view says where on the pile they come to lie.
+	var place_at: Transform3D = place.global_transform if slot < StoveView.PIECES.size() \
+			else _view.extra_place(fire, slot - StoveView.PIECES.size())
 	var box: AABB = place.mesh.get_aabb()
 	var long_side: Vector3 = Vector3.ZERO
 	long_side[box.size.max_axis_index()] = 1.0
 	_lay_from = _piece.global_transform
-	_lay_to = _piece_pose(place.global_transform * box.get_center(), place.global_transform.basis * long_side)
+	_lay_to = _piece_pose(place_at * box.get_center(), place_at.basis * long_side)
 	_lay_left = LAY_SEC
 
 
