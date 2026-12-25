@@ -64,12 +64,17 @@ var _toast: Label = null
 var _toast_time: float = 0.0
 
 var _autotest_dir: String = ""
+## `-- --name-probe`: prints every key event and every change of the name field, to find out why a letter typed with
+## a dead key ("ň" on a Czech keyboard) does not arrive (play test with Eda, F12c). Off in a normal run.
+var _name_probe: bool = false
 
 
 func _ready() -> void:
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			_autotest_dir = arg.trim_prefix("--autotest=")
+		elif arg == "--name-probe":
+			_name_probe = true
 
 	var window: Window = get_window()
 	window.content_scale_size = UI_SIZE
@@ -111,6 +116,13 @@ func _process(delta: float) -> void:
 	if _toast != null and _toast_time > 0.0:
 		_toast_time -= delta
 		_toast.modulate.a = clampf(_toast_time / 0.4, 0.0, 1.0)
+
+
+func _input(event: InputEvent) -> void:
+	if _name_probe and event is InputEventKey:
+		var key: InputEventKey = event
+		print("NAME_PROBE key pressed=%s echo=%s keycode=%d physical=%d label=%d unicode=%d location=%d" % [
+				key.pressed, key.echo, key.keycode, key.physical_keycode, key.key_label, key.unicode, key.location])
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -532,6 +544,8 @@ func _set_choice(prop: String, value: Variant) -> void:
 
 
 func _on_name_typed(text: String) -> void:
+	if _name_probe:
+		print("NAME_PROBE text '%s' codes %s" % [text, text.to_utf32_buffer().to_int32_array()])
 	_look.display_name = text.strip_edges()
 	_name_typed = not _look.display_name.is_empty()
 

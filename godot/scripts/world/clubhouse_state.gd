@@ -424,6 +424,22 @@ func request_tea_sip(participant: int) -> bool:
 	return true
 
 
+## A seated participant drinks from a mug that stands on the table (nobody holds it): whether there is tea in it.
+func can_table_sip(participant: int, mug: String) -> bool:
+	return not seat_of(participant).is_empty() and prop_exists(mug) and int(_props[mug]["holder"]) == 0 and tea.can_sip(mug)
+
+
+func request_table_sip(participant: int, mug: String) -> bool:
+	if _asks_host(&"request_table_sip", [participant, mug]):
+		return can_table_sip(participant, mug)
+	if not can_table_sip(participant, mug) and not mirror:
+		return false
+	_tell(&"request_table_sip", [participant, mug])
+	tea.sip(mug)
+	tea_sipped.emit(participant, mug)
+	return true
+
+
 ## Physics event from whoever simulates the thing: it lies on its side.
 func report_spilled(prop_id: String) -> bool:
 	if mirror and not _repeating:

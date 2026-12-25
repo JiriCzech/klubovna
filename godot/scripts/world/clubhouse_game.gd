@@ -48,6 +48,17 @@ const THROW_SPEED: float = 6.5
 ## A kettle or a mug set down on foot: the room it needs (radius, height), and how far round the spot a free one is
 ## looked for (steps of a ring, eight a ring). A kettle put down this near to the hot plate stands on it.
 const STAND_ROOM: Dictionary[String, Vector2] = {"kettle": Vector2(0.098, 0.15), "mug": Vector2(0.045, 0.085)}
+## Places for a mug or the kettle on the card table (play test with Eda, F10a: a mug stood in the cards): this far
+## from the table's middle, at these angles from a seat's axis. The rows of cards reach 0.51 m out and 0.30 m to each
+## side of a seat's axis, so every place is clear of them; the kettle is wider and takes only the diagonals.
+const TABLE_VESSEL_RING: float = 0.63
+const TABLE_VESSEL_ANGLES: PackedFloat32Array = [45.0, 25.0, 65.0]
+const TABLE_TOP_NEAR: float = 0.06
+## A seated player's reach for their mug on the table, from the seat.
+const TABLE_SIP_REACH: float = 1.1
+## For that sip the mug comes this far below the eyes and this far before the face.
+const TABLE_SIP_BELOW_EYE: float = 0.15
+const TABLE_SIP_BEFORE_MOUTH: float = 0.17
 const STAND_TRIES: int = 16
 const STAND_STEP: float = 0.09
 const KETTLE_NEAR_PLATE: float = 0.22
@@ -390,6 +401,7 @@ var _record_player: RecordPlayer = null
 var _tea_view: TeaView = null
 var _tea_station: TeaStation = null          # making tea at the kitchen worktop
 var _drinks: Dictionary[int, float] = {}     # who drinks from the mug in their hand -> seconds since they began
+var _table_sips: Dictionary[String, Dictionary] = {}    # mug on the table somebody drinks from -> {who, time, home, stay}
 var _stove_station: StoveStation = null      # lighting and feeding the stove by hand
 var _stove_audio: StoveAudio = null
 var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
@@ -1077,7 +1089,57 @@ func _drink_option(who: int, mug: String, out: Dictionary[StringName, Dictionary
 		out[VERB_INTERACT] = {"text": "Vytáhnout pytlík", "run": func() -> void: _state.request_tea_bag(who, mug, false)}
 
 
+## The mug on the table that the seated local player points at and can drink from, or "": under the pointer in the
+## card view, under the crosshair when looking round from the chair.
+func _table_mug_under_pointer() -> String:
+	if _tea_view == null or _state.seat_of(_me).is_empty():
+		return ""
+	var camera: Camera3D = _player.active_camera()
+	var point: Vector2 = _container.get_local_mouse_position() if _player.is_focused() else _container.size * 0.5
+	var from: Vector3 = camera.project_ray_origin(point)
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from, from + camera.project_ray_normal(point) * 3.0,
+			ClubhouseRoom.PHYSICS_WORLD | ClubhouseRoom.PHYSICS_PROPS, [_player.get_rid()])
+	var body: PropBody = _player.get_world_3d().direct_space_state.intersect_ray(query).get("collider") as PropBody
+	if body == null or body.kind != ClubhouseState.KIND_MUG or _table_sips.has(body.prop_id) or not _state.can_table_sip(_me, body.prop_id):
+		return ""
+	var away: Vector3 = body.global_position - _player.global_position
+	return body.prop_id if Vector2(away.x, away.z).length() <= TABLE_SIP_REACH else ""
+
+
+## A sip from a mug that stands on the table: the mug goes up to the mouth of whoever drinks and back to its place.
+## Whoever simulates the things moves it; the others see it follow.
+func _tick_table_sips(delta: float) -> void:
+	for mug: String in _table_sips.keys():
+		var sip: Dictionary = _table_sips[mug]
+		var body: PropBody = _props.get(mug)
+		var drinker: PlayerController = _participants.get(int(sip["who"]))
+		var before: float = sip["time"]
+		var time: float = before + delta
+		sip["time"] = time
+		var whole: float = SIP_UP_SEC + SIP_DRINK_SEC + SIP_DOWN_SEC
+		if body == null or drinker == null or body.is_carried():
+			_table_sips.erase(mug)
+			continue
+		var home: Transform3D = sip["home"]
+		if time >= whole:
+			body.set_down(home, bool(sip["stay"]))
+			_table_sips.erase(mug)
+			continue
+		if before < SIP_UP_SEC and time >= SIP_UP_SEC and _tea_view != null:
+			_tea_view.play(&"sip", drinker.eye_position() - Vector3.UP * 0.08)
+		var up: float = smoothstep(0.0, SIP_UP_SEC, time) * (1.0 - smoothstep(SIP_UP_SEC + SIP_DRINK_SEC, whole, time))
+		var toward: Vector3 = (drinker.eye_position() - home.origin).slide(Vector3.UP).normalized()
+		var mouth: Vector3 = drinker.eye_position() - Vector3.UP * TABLE_SIP_BELOW_EYE - toward * TABLE_SIP_BEFORE_MOUTH
+		var lean: float = up * lerpf(SIP_LEAN.y, SIP_LEAN.x, _tea_view.shown_level(mug) if _tea_view != null else 0.5)
+		body.global_transform = Transform3D(Basis(Vector3.UP.cross(toward).normalized(), lean) * home.basis, home.origin.lerp(mouth, up))
+
+
 func _on_tea_sipped(participant: int, mug: String) -> void:
+	if _state.holder_of(mug) == 0 and not mirror and _props.has(mug) and not _table_sips.has(mug):
+		var body: PropBody = _props[mug]
+		_table_sips[mug] = {"who": participant, "time": 0.0, "home": body.global_transform, "stay": body.freeze}
+		body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		body.freeze = true
 	_drinks[participant] = 0.0
 	if _tea_view != null:
 		_tea_view.hold_level(mug, SIP_UP_SEC + 0.1)
@@ -3884,6 +3946,7 @@ func _process(delta: float) -> void:
 	if _pc != null:
 		_pc.tick(delta)
 	_tick_drinks(delta)
+	_tick_table_sips(delta)
 	_tick_lost_box(delta)
 	# The neon hums while it gives light, with its flicker (the room's level follows its plug and its rocker).
 	var neon_level: float = _room.get_light_level("neon")
@@ -4118,6 +4181,11 @@ func _focus_click(button: MouseButton) -> void:
 			var point: Vector2 = _container.get_local_mouse_position()
 			_card_table.drag_start(camera.project_ray_origin(point), camera.project_ray_normal(point))
 			return
+		if _card_table.hovered().is_empty():
+			var table_mug: String = _table_mug_under_pointer()
+			if not table_mug.is_empty():
+				_state.request_table_sip(_me, table_mug)
+				return
 		_card_table.click()
 		_repeat_left = DEAL_REPEAT_SEC * 3.0
 	elif button == MOUSE_BUTTON_RIGHT:
@@ -4135,6 +4203,8 @@ func _focus_prompt() -> String:
 		parts.append("[LTM] %s" % hovered["text"])
 		if hovered.has("alt_text"):
 			parts.append("[PTM] %s" % hovered["alt_text"])
+	elif not _table_mug_under_pointer().is_empty():
+		parts.append("[LTM] Napít se")
 	if _card_table.can_skip():
 		parts.append("[PTM] Nepoužít sílu")
 	parts.append("[Kolečko] Přiblížit")
@@ -4320,6 +4390,10 @@ func _aimed_options(player: PlayerController) -> Dictionary[StringName, Dictiona
 				out[VERB_FOCUS] = {"text": "Ke kartám", "run": _enter_focus}
 			else:
 				out[VERB_INFO] = {"text": "Na stole chybí krabička s kartami"}
+		if player == _player:
+			var table_mug: String = _table_mug_under_pointer()
+			if not table_mug.is_empty():
+				out[VERB_PRIMARY] = {"text": "Napít se", "run": func() -> void: _state.request_table_sip(who, table_mug)}
 		return out
 	var target: Node = player.aim_target()
 	var zone: InteractZone = target as InteractZone
@@ -4597,8 +4671,29 @@ func _stand_vessel(body: PropBody, player: PlayerController, aimed: Dictionary) 
 		if not found.is_empty() and absf((found["position"] as Vector3).y - (under["position"] as Vector3).y) < 0.03 and _has_room(body, found["position"], player):
 			at = found["position"]
 			break
+	at = _table_vessel_place(body, at, player)
 	var towards_player: Vector3 = -player.view_direction()
 	body.put_on(at, atan2(towards_player.x, towards_player.z), under["collider"] is StaticBody3D)
+
+
+## A mug or the kettle put on the card table goes to the nearest free place outside the cards: on the diagonals
+## between the seats and, for a mug, a little to each side of them. Elsewhere `at` stays as it is.
+func _table_vessel_place(body: PropBody, at: Vector3, player: PlayerController) -> Vector3:
+	var center: Vector3 = _room.table_center()
+	if absf(at.y - center.y) > TABLE_TOP_NEAR or Vector2(at.x - center.x, at.z - center.z).length() > float(_room.data["table"]["radius"]):
+		return at
+	var best: Vector3 = at
+	var best_distance: float = INF
+	var angles: int = 1 if body.kind == ClubhouseState.KIND_KETTLE else TABLE_VESSEL_ANGLES.size()
+	for quarter: int in range(4):
+		for index: int in range(angles):
+			var angle: float = quarter * TAU / 4.0 + deg_to_rad(TABLE_VESSEL_ANGLES[index])
+			var spot: Vector3 = center + Vector3(sin(angle), 0.0, cos(angle)) * TABLE_VESSEL_RING
+			var distance: float = Vector2(spot.x - at.x, spot.z - at.z).length()
+			if distance < best_distance and _has_room(body, spot, player):
+				best = spot
+				best_distance = distance
+	return best
 
 
 func _surface_below(from: Vector3, player: PlayerController, body: PropBody) -> Dictionary:
