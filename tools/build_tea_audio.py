@@ -136,6 +136,17 @@ def build():
         "box_put": level(add(0.22, (0.0, knock(0.12, 140, 1300, 45))), -11),
         "sip": level(sip(), -8),
         "spill": level(add(0.7, (0.0, band(int(0.5 * RATE), 300, 3600, 0.7) * np.exp(-t_of(0.5) * 8)), (0.05, 0.7 * bubbles(0.55, 60, 350, 1300, 0.03, False))), -9),
+        # Added after the others, so the files above keep their bytes (one random stream for the whole build).
+        # The kettle dropped or thrown: the iron rings long, with a second knock as it bounces.
+        "kettle_clang": level(add(1.0, (0.0, ring(0.95, [(f, a, d * 0.5, p) for f, a, d, p in iron])), (0.0, 0.9 * knock(0.10, 200, 3200, 45)),
+                                  (0.11, 0.45 * ring(0.6, [(f * 1.07, a, d * 0.7, p) for f, a, d, p in iron])), (0.11, 0.3 * knock(0.06, 300, 2400, 60))), -4),
+        # A mug breaks: the china rings once, then its pieces ring apart, each at its own pitch, over a short crunch.
+        "mug_break": level(add(0.8, (0.0, 0.9 * knock(0.09, 500, 9000, 38)), (0.0, ring(0.3, china)),
+                               (0.025, 0.7 * ring(0.24, [(f * 1.31, a, d * 1.3, p) for f, a, d, p in china])),
+                               (0.06, 0.55 * ring(0.22, [(f * 0.83, a, d * 1.2, p) for f, a, d, p in china])),
+                               (0.11, 0.45 * ring(0.28, [(f * 1.62, a, d * 1.1, p) for f, a, d, p in china])),
+                               (0.19, 0.3 * ring(0.3, [(f * 1.17, a, d, p) for f, a, d, p in china])),
+                               (0.05, 0.4 * knock(0.4, 1800, 9000, 12))), -5),
     }
     return loops, {name: edges(x) for name, x in shots.items()}
 

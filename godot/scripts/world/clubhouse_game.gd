@@ -145,6 +145,9 @@ const SOUND_MIX_FLOOR_DB: float = -30.0   # the loudest moment after the first c
 const POWER_TEST_RANKS: Array[int] = [8, 10, 12]
 const RELEASE_DROP: StringName = &"drop"
 const SHARD_MASS: float = 0.05
+## How loud a mug breaks, and the kettle's clang from the softest knock that counts to a hard throw (dB).
+const MUG_BREAK_DB: float = 2.0
+const KETTLE_CLANG_DB: Vector2 = Vector2(-10.0, 2.0)
 ## The turn of the evening (`NightTurn`): it comes this long into the third card round; from the menu's "Konec
 ## večera" this long after the start.
 const THIRD_ROUND_TURN_SEC: float = 20.0
@@ -232,6 +235,8 @@ var _participants: Dictionary[int, PlayerController] = {}
 var _props: Dictionary[String, PropBody] = {}
 var _prop_holder: Node3D = null
 var _shards: Array[RigidBody3D] = []
+var _mug_shards: Dictionary[int, Array] = {}                 # mug number -> the meshes of its pieces (`MugShards`), loaded at the first break
+var kettle_clangs: int = 0                                   # how often the kettle clanged (the tests read it)
 var _curtain_amount: float = 0.0
 var _front_curtain_amount: float = 0.0
 var _card_table: CardTable = null
@@ -701,6 +706,7 @@ func _build_play() -> void:
 	_state.prop_picked.connect(_on_prop_picked)
 	_state.prop_released.connect(_on_prop_released)
 	_state.prop_broke.connect(_on_prop_broke)
+	_state.prop_knocked.connect(_on_prop_knocked)
 	_state.seat_taken.connect(_on_seat_taken)
 	_state.seat_left.connect(_on_seat_left)
 
@@ -711,6 +717,7 @@ func _build_play() -> void:
 		var body: PropBody = PropBody.create(definition, _room)
 		_prop_holder.add_child(body)
 		body.broke.connect(_on_body_broke)
+		body.knocked.connect(_on_body_knocked)
 		body.pulled_away.connect(_on_body_pulled_away)
 		_props[body.prop_id] = body
 		_state.register_prop(body.prop_id, body.kind)
@@ -5134,6 +5141,10 @@ func _on_body_broke(body: PropBody, _impact_speed: float) -> void:
 	_state.report_broken(body.prop_id)
 
 
+func _on_body_knocked(body: PropBody, impact_speed: float) -> void:
+	_state.report_knocked(body.prop_id, impact_speed)
+
+
 func _on_body_pulled_away(body: PropBody) -> void:
 	if mirror:
 		return
@@ -5147,15 +5158,17 @@ func _on_prop_broke(prop_id: String) -> void:
 	if body == null:
 		return
 	_props.erase(prop_id)
-	var break_pos: Vector3 = body.global_position + Vector3.UP * 0.08
+	var is_mug: bool = body.kind == ClubhouseState.KIND_MUG
+	var break_pos: Vector3 = body.global_position + Vector3.UP * (0.04 if is_mug else 0.08)
 	var break_vel: Vector3 = body.linear_velocity
-	_play_vase_break(break_pos)
+	if is_mug and _tea_view != null:
+		_tea_view.play(&"mug_break", break_pos, MUG_BREAK_DB)
+		_tea_view.forget(prop_id)
+	else:
+		_play_vase_break(break_pos)
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = hash(prop_id)
-	for mesh_name: String in body.mesh_names:
-		var visual: MeshInstance3D = _room.make_prop_visual(mesh_name)
-		if visual == null:
-			continue
+	for visual: MeshInstance3D in _shard_visuals(body):
 		var shard: RigidBody3D = RigidBody3D.new()
 		shard.name = "%s_shard_%d" % [prop_id, _shards.size()]
 		shard.mass = SHARD_MASS
@@ -5179,7 +5192,36 @@ func _on_prop_broke(prop_id: String) -> void:
 	if prop_id == "vase":
 		_spawn_vase_key(break_pos, break_vel)
 		room_event("vase_broke")
+	elif is_mug:
+		room_event("mug_broke")
 	body.queue_free()
+
+
+## The pieces a breaking thing falls into, each with its look: the vase's are meshes of the room's model, a mug's
+## come from their own small model (`MugShards`).
+func _shard_visuals(body: PropBody) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if body.kind == ClubhouseState.KIND_MUG:
+		if _mug_shards.is_empty():
+			_mug_shards = MugShards.load_all()
+		var pieces: Array = _mug_shards.get(MugShards.mug_number(body.mesh_names[0]), [])
+		for index: int in range(pieces.size()):
+			out.append(_room.make_visual(pieces[index] as Mesh, "%s_piece_%d" % [body.prop_id, index]))
+		return out
+	for mesh_name: String in body.mesh_names:
+		var visual: MeshInstance3D = _room.make_prop_visual(mesh_name)
+		if visual != null:
+			out.append(visual)
+	return out
+
+
+## The kettle hit something hard: it clangs, louder the harder it hit, and stays whole.
+func _on_prop_knocked(prop_id: String, speed: float) -> void:
+	var body: PropBody = _props.get(prop_id)
+	if body == null or _tea_view == null:
+		return
+	kettle_clangs += 1
+	_tea_view.play(&"kettle_clang", body.global_position, lerpf(KETTLE_CLANG_DB.x, KETTLE_CLANG_DB.y, clampf((speed - PropBody.KNOCK_SPEED) / 4.0, 0.0, 1.0)))
 
 
 func _play_vase_break(at: Vector3) -> void:

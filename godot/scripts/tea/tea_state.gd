@@ -166,6 +166,12 @@ func sip(mug: String) -> bool:
 	return true
 
 
+## The mug broke: nothing is in it any more, the bag neither.
+func lose_mug(mug: String) -> void:
+	if mugs.has(mug):
+		mugs[mug] = {"level": 0.0, "bag": false, "steep": 0.0, "heat": 0.0}
+
+
 ## What was in it is on the floor (a kettle or a mug that fell over).
 func spill(thing: String) -> bool:
 	if mugs.has(thing):

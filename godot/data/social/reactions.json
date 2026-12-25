@@ -25,6 +25,10 @@
 			"who": "any", "face": "suspicious", "cooldown": 45, "priority": 2,
 			"lines": {"any": ["Táhne sem. Zavřeš dveře?", "Brr, zavři ty dveře."]}
 		},
+		"mug_broke": {
+			"who": "any", "face": "shock", "cooldown": 6, "priority": 4, "pohoda": -0.3, "mood_all": true,
+			"lines": {"any": ["Hrnek! No to ne.", "A z čeho teď budeme pít?", "Střepy prej nosí štěstí. Tak snad.", "Pozor na ty střepy."]}
+		},
 		"music_loud": {
 			"who": "any", "face": "suspicious", "cooldown": 45, "priority": 3, "pohoda": -0.2, "mood_all": true,
 			"lines": {"any": ["Ztlum to trochu, není slyšet vlastního slova.", "To řve! Stáhni to.", "Hele, trochu tišejc, jo?"]}

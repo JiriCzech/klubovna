@@ -326,8 +326,14 @@ func make_prop_visual(mesh_name: String) -> MeshInstance3D:
 	if mesh == null:
 		push_warning("ClubhouseRoom: no prop mesh '%s'." % mesh_name)
 		return null
+	return make_visual(mesh, mesh_name.trim_prefix(RoomLook.PROP_PREFIX))
+
+
+## A mesh instance of a loose thing whose mesh is not the room model's own (the pieces of a broken mug), with the
+## room's materials by the names of the mesh's own.
+func make_visual(mesh: Mesh, visual_name: String) -> MeshInstance3D:
 	var visual: MeshInstance3D = MeshInstance3D.new()
-	visual.name = mesh_name.trim_prefix(RoomLook.PROP_PREFIX)
+	visual.name = visual_name
 	visual.mesh = mesh
 	visual.layers = LAYER_STATIC | LAYER_DYNAMIC
 	for surface: int in range(mesh.get_surface_count()):

@@ -7,11 +7,22 @@ extends RigidBody3D
 
 ## The body hit something hard enough to break (only when `breakable`). Emitted once.
 signal broke(prop: PropBody, impact_speed: float)
+## The body hit something hard and stays whole (only kinds in `KNOCK_KINDS`): for its sound. Not more often than
+## `KNOCK_GAP_MSEC`.
+signal knocked(prop: PropBody, impact_speed: float)
 ## The carried body got stuck too far from the hands of its carrier.
 signal pulled_away(prop: PropBody)
 
 ## Speed along the contact normal at which a breakable prop breaks (a fall of about 45 cm).
 const BREAK_SPEED: float = 3.0
+## Kinds that break without shards of their own in the room's model, and the speed at which they do: a mug stands a
+## little more than the vase (a fall of about 60 cm), so one knocked over on a shelf stays whole and one that falls
+## off the table or is thrown breaks.
+const BREAK_SPEED_OF: Dictionary[String, float] = {"mug": 3.4}
+## Kinds that stay whole and say when they hit something this fast (the kettle clangs).
+const KNOCK_KINDS: PackedStringArray = ["kettle"]
+const KNOCK_SPEED: float = 2.0
+const KNOCK_GAP_MSEC: int = 300
 const CARRY_GAIN: float = 18.0
 const CARRY_MAX_SPEED: float = 8.0
 const CARRY_TURN_GAIN: float = 12.0
@@ -44,6 +55,7 @@ const MASSES: Dictionary[String, float] = {"log": 0.9, "vase": 0.8, "card_box": 
 var prop_id: String = ""
 var kind: String = ""
 var breakable: bool = false
+var break_speed: float = BREAK_SPEED
 ## Distance from the origin down to the surface the prop stands on when put down upright.
 var rest_offset: float = 0.0
 ## Turn from "upright" (local Y up) to how the prop rests: a flat game box rests on its local -Z face.
@@ -68,6 +80,8 @@ var _carrier: PhysicsBody3D = null
 var _previous_velocity: Vector3 = Vector3.ZERO
 var _carry_time: float = 0.0
 var _broken: bool = false
+var _knocks: bool = false
+var _knocked_at: int = -KNOCK_GAP_MSEC
 
 
 ## Builds the body from a prop definition of the room (`ClubhouseRoom.prop_definitions()`).
@@ -76,7 +90,9 @@ static func create(definition: Dictionary, room: ClubhouseRoom) -> PropBody:
 	body.prop_id = String(definition["id"])
 	body.kind = String(definition["kind"])
 	body.name = body.prop_id
-	body.breakable = definition.has("shards")
+	body.breakable = definition.has("shards") or BREAK_SPEED_OF.has(body.kind)
+	body.break_speed = BREAK_SPEED_OF.get(body.kind, BREAK_SPEED)
+	body._knocks = body.kind in KNOCK_KINDS
 	body.mesh_names = room.prop_mesh_names(definition)
 	body.mass = MASSES.get(body.kind, 0.5)
 	body.collision_layer = ClubhouseRoom.PHYSICS_PROPS
@@ -283,14 +299,17 @@ func _physics_process(delta: float) -> void:
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var velocity: Vector3 = state.linear_velocity
-	if breakable and not _broken and _hold_point == null and not mirror:
+	if (breakable or _knocks) and not _broken and _hold_point == null and not mirror:
 		# How fast the body ran into what it now touches: its speed before the step, along the contact
 		# normal. (The change of its own velocity is no measure: a vase landing on its rim mostly starts
 		# to spin.) Resting, rolling and sliding have no speed along the normal.
 		var impact: float = 0.0
 		for index: int in state.get_contact_count():
 			impact = maxf(impact, absf(_previous_velocity.dot(state.get_contact_local_normal(index))))
-		if impact > BREAK_SPEED:
+		if breakable and impact > break_speed:
 			_broken = true
 			broke.emit.call_deferred(self, impact)
+		elif _knocks and impact > KNOCK_SPEED and Time.get_ticks_msec() - _knocked_at >= KNOCK_GAP_MSEC:
+			_knocked_at = Time.get_ticks_msec()
+			knocked.emit.call_deferred(self, impact)
 	_previous_velocity = velocity

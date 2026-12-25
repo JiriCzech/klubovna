@@ -46,6 +46,8 @@ const SOUNDS: Dictionary[StringName, AudioStream] = {
 	&"kettle_put": preload("res://assets/sounds/tea/kettle_put.wav"),
 	&"kettle_take": preload("res://assets/sounds/tea/kettle_take.wav"),
 	&"mug_put": preload("res://assets/sounds/tea/mug_put.wav"),
+	&"mug_break": preload("res://assets/sounds/tea/mug_break.wav"),
+	&"kettle_clang": preload("res://assets/sounds/tea/kettle_clang.wav"),
 	&"bag_in": preload("res://assets/sounds/tea/bag_in.wav"),
 	&"bag_out": preload("res://assets/sounds/tea/bag_out.wav"),
 	&"box_open": preload("res://assets/sounds/tea/box_open.wav"),
@@ -160,6 +162,15 @@ func kettle_id() -> String:
 
 func mug_ids() -> Array[String]:
 	return _cups.keys()
+
+
+## The mug broke: its steam goes, and it is no mug of the worktop any more (its look goes with its body).
+func forget(prop_id: String) -> void:
+	if _cups.has(prop_id):
+		(_cups[prop_id]["steam"] as CPUParticles3D).queue_free()
+		_cups.erase(prop_id)
+	_looks.erase(prop_id)
+	_bodies.erase(prop_id)
 
 
 ## The tea in this mug goes down only after `seconds` (the sip gets to the mouth first).

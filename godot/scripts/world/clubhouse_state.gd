@@ -26,6 +26,7 @@ signal prop_picked(prop_id: String, participant: int)
 ## `how` is RELEASE_THROW, RELEASE_PUT, RELEASE_SET (at `set_down_at`) or RELEASE_BURN.
 signal prop_released(prop_id: String, participant: int, how: StringName)
 signal prop_broke(prop_id: String)
+signal prop_knocked(prop_id: String, speed: float)
 ## The game in this box was laid out on the table / went back into its box.
 signal table_game_opened(prop_id: String, participant: int)
 signal table_game_packed(prop_id: String, participant: int)
@@ -313,8 +314,24 @@ func report_broken(prop_id: String) -> bool:
 	if not prop_exists(prop_id) or int(_props[prop_id]["holder"]) != 0:
 		return false
 	_tell(&"report_broken", [prop_id])
+	# A mug's tea goes with it (the spill is heard while the mug is still there), and so does its bag.
+	if tea.mugs.has(prop_id):
+		if tea.spill(prop_id):
+			tea_spilled.emit(prop_id)
+		tea.lose_mug(prop_id)
 	_props[prop_id]["gone"] = true
 	prop_broke.emit(prop_id)
+	return true
+
+
+## Physics event from whoever simulates the prop: it hit something hard and stays whole (the kettle).
+func report_knocked(prop_id: String, speed: float) -> bool:
+	if mirror and not _repeating:
+		return false
+	if not prop_exists(prop_id):
+		return false
+	_tell(&"report_knocked", [prop_id, speed])
+	prop_knocked.emit(prop_id, speed)
 	return true
 
 

@@ -180,16 +180,16 @@ def _card_box(kit: Kit) -> None:
     kit.paint("Prop_CardBox", mk.box(w - 0.03, 0.003, h * 0.42, 0.0), place((0.0, -d * 0.5 - 0.001, -h * 0.2)), L.CREAM)
 
 
-def _shard(profile: Sequence[Tuple[float, float]], glaze: Sequence[Color], angle0: float, angle1: float, steps: int
-           ) -> Tuple[bmesh.types.BMesh, List[Color]]:
-    """A piece of the vase wall between two angles, closed on all sides. Returns the mesh and a colour per face."""
+def _shard(profile: Sequence[Tuple[float, float]], glaze: Sequence[Color], angle0: float, angle1: float, steps: int,
+           wall: float = VASE_WALL, inside: Color = (0.30, 0.27, 0.23)) -> Tuple[bmesh.types.BMesh, List[Color]]:
+    """A piece of a round wall (the vase's, a mug's) between two angles, closed on all sides. Returns the mesh and a
+    colour per face."""
     bm = bmesh.new()
     bm.loops.layers.uv.new(mk.UV_NAME)
     angles = [angle0 + (angle1 - angle0) * j / steps for j in range(steps + 1)]
     outer = [[bm.verts.new((r * math.cos(a), r * math.sin(a), z)) for a in angles] for r, z in profile]
-    inner = [[bm.verts.new((max(r - VASE_WALL, 0.004) * math.cos(a), max(r - VASE_WALL, 0.004) * math.sin(a), z)) for a in angles] for r, z in profile]
+    inner = [[bm.verts.new((max(r - wall, 0.004) * math.cos(a), max(r - wall, 0.004) * math.sin(a), z)) for a in angles] for r, z in profile]
     colors: List[Color] = []
-    inside = (0.30, 0.27, 0.23)
     edge = (0.74, 0.70, 0.62)        # the raw ceramic of a broken edge
     rows = len(profile) - 1
     for i in range(rows):
@@ -451,6 +451,34 @@ def _boarding_kit(kit: Kit) -> None:
 
 
 MUG_COLORS = [(0.80, 0.78, 0.70), (0.80, 0.78, 0.70), (0.14, 0.26, 0.48), (0.78, 0.42, 0.12)]
+# A mug: its outline turned round its axis (radius, height; origin in the middle of its base) and its handle on +X.
+# The shards of a broken mug are cut from the same shape (`build_mug_shards`, their own small model).
+MUG_PROFILE = [(0.0, 0.0), (0.034, 0.0), (0.038, 0.008), (0.040, 0.085), (0.035, 0.085), (0.033, 0.014), (0.0, 0.014)]
+MUG_HANDLE = [(0.038, 0.0, 0.068), (0.060, 0.0, 0.062), (0.066, 0.0, 0.044), (0.058, 0.0, 0.026), (0.038, 0.0, 0.022)]
+MUG_HANDLE_RADIUS = 0.005
+MUG_WALL = 0.005
+MUG_SHARD_BANDS = [[(0.0382, 0.014), (0.0391, 0.050)], [(0.0391, 0.050), (0.040, 0.085)]]       # wall rings, bottom up
+MUG_SHARD_SECTORS = 3
+MUG_SHARD_STEPS = 6
+
+
+def build_mug_shards(kit: Kit, index: int) -> int:
+    """Mug `index` as pieces that fit together: two rings of wall pieces, the base and the handle, each an object of
+    its own (`MugShard<index>_<nn>`). Local origin = middle of the base, as the mug's. Returns the piece count."""
+    color = MUG_COLORS[index]
+    count = 0
+    for ring, profile in enumerate(MUG_SHARD_BANDS):
+        cuts = [2.0 * math.pi * (k + 0.41 * ring) / MUG_SHARD_SECTORS + kit.rng.uniform(-0.25, 0.25) for k in range(MUG_SHARD_SECTORS)]
+        cuts.append(cuts[0] + 2.0 * math.pi)
+        for k in range(MUG_SHARD_SECTORS):
+            bm, colors = _shard(profile, [color], cuts[k], cuts[k + 1], MUG_SHARD_STEPS, MUG_WALL, color)
+            obj = kit.add("MugShard%d_%02d" % (index, count), bm, IDENTITY, "M_Gloss", color, smooth=False)
+            _paint_faces(obj, colors)
+            count += 1
+    base = [(0.0, 0.0), (0.034, 0.0), (0.038, 0.008), (0.0382, 0.014), (0.0, 0.014)]
+    kit.add("MugShard%d_%02d" % (index, count), mk.lathe(base, 18), IDENTITY, "M_Gloss", color, smooth=False)
+    kit.add("MugShard%d_%02d" % (index, count + 1), mk.tube(MUG_HANDLE, MUG_HANDLE_RADIUS, 6), IDENTITY, "M_Gloss", color, smooth=False)
+    return count + 2
 TEA_BOX = (0.135, 0.072, 0.078)          # width, depth, height
 
 
@@ -482,12 +510,10 @@ def build_tea_things(kit: Kit) -> List[Dict[str, Any]]:
     things: List[Dict[str, Any]] = [
         {"id": "kettle", "kind": "kettle", "mesh": "Room_Prop_Kettle", "matrix": top @ place((x, y, z + 0.001), rot_z_deg=180.0),
          "shape": {"type": "cylinder_y", "radius": 0.090, "length": 0.150, "center_y": 0.075}}]
-    profile = [(0.0, 0.0), (0.034, 0.0), (0.038, 0.008), (0.040, 0.085), (0.035, 0.085), (0.033, 0.014), (0.0, 0.014)]
     for index, color in enumerate(MUG_COLORS):
         group = "Prop_TeaMug%d" % index
-        kit.paint(group, mk.lathe(profile, 18), IDENTITY, color, "M_Gloss")
-        kit.paint(group, mk.tube([(0.038, 0.0, 0.068), (0.060, 0.0, 0.062), (0.066, 0.0, 0.044), (0.058, 0.0, 0.026), (0.038, 0.0, 0.022)], 0.005, 6),
-                  IDENTITY, color, "M_Gloss")
+        kit.paint(group, mk.lathe(MUG_PROFILE, 18), IDENTITY, color, "M_Gloss")
+        kit.paint(group, mk.tube(MUG_HANDLE, MUG_HANDLE_RADIUS, 6), IDENTITY, color, "M_Gloss")
         mx, my, mz, turn = L.TEA["mugs"][index]
         things.append({"id": "mug_%d" % index, "kind": "mug", "mesh": "Room_" + group, "matrix": top @ place((mx, my, mz + 0.001), rot_z_deg=turn),
                        "shape": {"type": "cylinder_y", "radius": 0.040, "length": 0.085, "center_y": 0.0425}})
