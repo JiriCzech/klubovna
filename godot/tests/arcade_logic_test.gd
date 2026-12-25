@@ -27,6 +27,7 @@ func _init() -> void:
 	_test_screen_flow()
 	_test_screen_power()
 	_test_font_covers_texts()
+	_test_os_content()
 	_test_os_boot()
 	_test_os_windows()
 	_test_os_programs()
@@ -426,6 +427,24 @@ func _test_os_windows() -> void:
 	os.click_at(os.start_item_center("paint"))
 	_check(not os.window_of("paint").is_empty() and not os.start_open, "a start menu item opens its program")
 	os.free()
+
+
+## The PC's texts come from the data file: it reads without a problem, holds what the screens need, and a file
+## that is not there is reported and leaves the texts empty instead of stopping the game.
+func _test_os_content() -> void:
+	_check(WoknaContent.problems().is_empty(), "the PC's data file has no problems: %s" % [WoknaContent.problems()])
+	var names: PackedStringArray = PackedStringArray()
+	for document: Dictionary in WoknaContent.DOCUMENTS:
+		names.append(String(document["name"]))
+	_check(names == PackedStringArray(["tajny_plan.txt", "nakup.txt", "ukol_z_matiky.txt"]), "the three documents are in the data file (%s)" % [names])
+	_check(WoknaContent.DOCUMENTS_STATUS == "Objektů: 3" and WoknaContent.SYSTEM_NAME == "Wokna" and WoknaContent.APPS.size() == 6
+			and WoknaContent.ICONS.size() == 6 and WoknaContent.START_ITEMS.size() == 5 and WoknaContent.DRIVES.size() == 3
+			and WoknaContent.BIOS_LINES.size() == 13 and WoknaContent.BSOD_LINES.size() == 20 and WoknaContent.INTERNET_LINES.size() == 6,
+			"the data file holds the texts of every screen")
+	_check((WoknaContent.APPS["paint"]["size"] as Array)[0] is int, "a window's size is whole pixels")
+	var missing: PackedStringArray = WoknaContent.read_texts("res://data/pc/no_such_file.json")
+	_check(not missing.is_empty() and WoknaContent.DOCUMENTS.is_empty() and WoknaContent.SYSTEM_NAME.is_empty(), "a missing data file is reported and shows empty")
+	_check(WoknaContent.read_texts().is_empty() and WoknaContent.DOCUMENTS.size() == 3, "the data file reads again")
 
 
 func _test_os_programs() -> void:

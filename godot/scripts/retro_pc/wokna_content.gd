@@ -2,119 +2,153 @@ class_name WoknaContent
 extends RefCounted
 ## What the clubhouse PC's "Wokna XP" shows, in Czech: the BIOS lines, the desktop icons, the programs,
 ## the documents and the blue screen. A parody with names of its own (no real product's names or logos).
-## `WoknaOs` reads it; change the texts here, not in the drawing code.
+##
+## The texts live in a data file a person can edit, `res://data/pc/wokna.json` (play test with Eda, F12d); this
+## class reads it once, when it is first used, and `WoknaOs` draws what it holds. `problems()` says what is wrong
+## with the file (the arcade/PC logic test fails on any); a missing or broken entry is shown empty.
 
-const SYSTEM_NAME: String = "Wokna"
-const SYSTEM_EDITION: String = "XP"
-const SYSTEM_TAGLINE: String = "Klubová edice"
-const USER_NAME: String = "Klubovna"
-
-## The BIOS screen, one line every BIOS_LINE_SEC; "{mem}" counts the memory test up.
-const BIOS_LINES: Array[String] = [
-	"Klubovna BIOS v1.07   (C) 1998 Klubovna a spol.",
-	"",
-	"Procesor: Kometa 486DX2, 66 MHz",
-	"Test paměti: {mem} KB OK",
-	"",
-	"Pevný disk: KLUB-DISK 2 GB",
-	"Disketová jednotka A: 1,44 MB",
-	"Mechanika CD-ROM: 24x",
-	"",
-	"Myš: nalezena (kulička trochu drhne)",
-	"Klávesnice: nalezena",
-	"",
-	"Spouštím Wokna XP...",
-]
+const FILE: String = "res://data/pc/wokna.json"
 const BIOS_MEMORY_KB: int = 65536
 
-## Desktop icons, top to bottom: the program each opens.
-const ICONS: Array[Dictionary] = [
-	{"app": "computer", "label": "Tento počítač", "icon": "computer"},
-	{"app": "documents", "label": "Dokumenty", "icon": "folder"},
-	{"app": "internet", "label": "Internet", "icon": "globe"},
-	{"app": "notepad", "label": "Poznámkový blok", "icon": "notepad"},
-	{"app": "paint", "label": "Malování", "icon": "paint"},
-	{"app": "trash", "label": "Koš", "icon": "trash"},
-]
-
-## Programs: window title, window size (px) and icon.
-const APPS: Dictionary[String, Dictionary] = {
-	"computer": {"title": "Tento počítač", "size": [430, 290], "icon": "computer"},
-	"documents": {"title": "Dokumenty", "size": [430, 290], "icon": "folder"},
-	"internet": {"title": "Internetový prohlížeč", "size": [520, 360], "icon": "globe"},
-	"notepad": {"title": "Poznámkový blok", "size": [450, 330], "icon": "notepad"},
-	"paint": {"title": "Malování", "size": [490, 380], "icon": "paint"},
-	"trash": {"title": "Koš", "size": [360, 240], "icon": "trash"},
-}
-const UNTITLED: String = "Bez názvu"
-
-## The start menu, top to bottom; "Vypnout počítač" sits in the menu's bottom bar.
-const START_ITEMS: Array[Dictionary] = [
-	{"app": "internet", "label": "Internet"},
-	{"app": "notepad", "label": "Poznámkový blok"},
-	{"app": "paint", "label": "Malování"},
-	{"app": "documents", "label": "Dokumenty"},
-	{"app": "computer", "label": "Tento počítač"},
-]
-const SHUTDOWN_LABEL: String = "Vypnout počítač"
-
-const NOTEPAD_MENU: String = "Soubor   Úpravy   Formát   Zobrazit   Nápověda"
-const PAINT_MENU: String = "Soubor   Úpravy   Zobrazit   Obrázek   Barvy   Nápověda"
-
-## Files in "Dokumenty": a double click opens one in the notepad.
-const DOCUMENTS: Array[Dictionary] = [
-	{"name": "tajny_plan.txt", "text": "TAJNÝ PLÁN KLUBOVNY\n\n1. Nakoupit sušenky.\n2. Překonat rekord ve Vesmírné hlídce.\n3. Nikomu neříkat heslo do klubovny.\n   (Je to KAKAO.)"},
-	{"name": "nakup.txt", "text": "Nákup:\n- dřevo do kamen\n- baterky do ovladače\n- 3x párek v rohlíku\n- větší květináč pro kytku"},
-	{"name": "ukol_z_matiky.txt", "text": "Úkol z matiky\n\n12 x 7 = 84\n144 : 12 = 12\n\nPozn.: zeptat se, jestli se smí počítat na kalkulačce v mobilu."},
-]
-const DOCUMENTS_STATUS: String = "Objektů: 3"
-
-## Drives in "Tento počítač": a click shows the line in the status bar.
-const DRIVES: Array[Dictionary] = [
-	{"label": "Disketa (A:)", "icon": "floppy", "info": "V jednotce A: není disketa."},
-	{"label": "Místní disk (C:)", "icon": "drive", "info": "Volné místo: 12 MB z 2 GB. Zbytek zabírají fotky koček."},
-	{"label": "Jednotka CD (D:)", "icon": "cd", "info": "V jednotce je CD „Nejlepší koledy 1998“."},
-]
-const COMPUTER_STATUS: String = "Vyberte jednotku."
-
-const TRASH_TEXT: String = "Koš je prázdný.\nNěkdo ho vysypal i se svačinou."
-
-const INTERNET_ADDRESS: String = "http://www.klubovna.cz/"
-const INTERNET_DIALING: String = "Vytáčím připojení"
-const INTERNET_TITLE: String = "Stránku nelze zobrazit"
-const INTERNET_LINES: Array[String] = [
-	"Modem se nemůže připojit, protože někdo zrovna volá z pevné linky.",
-	"",
-	"Zkuste toto:",
-	"•  Požádejte babičku, ať zavěsí.",
-	"•  Zkontrolujte, zda je kabel v zásuvce (ne v kamnech).",
-	"•  Zahrajte si mezitím Vesmírnou hlídku na automatu.",
-]
-
-const WELCOME_TEXT: String = "Vítejte"
-const WELCOME_WAIT: String = "Načítám vaše nastavení..."
-const SHUTDOWN_TEXT: String = "Ukončuji Wokna..."
-
+static var SYSTEM_NAME: String = ""
+static var SYSTEM_EDITION: String = ""
+static var SYSTEM_TAGLINE: String = ""
+static var USER_NAME: String = ""
+## The BIOS screen, one line every BIOS_LINE_SEC; "{mem}" counts the memory test up.
+static var BIOS_LINES: Array[String] = []
+## Desktop icons, top to bottom: {"app", "label", "icon"}, the program each opens.
+static var ICONS: Array[Dictionary] = []
+## Programs: id -> {"title", "size": [w, h] (px), "icon"}.
+static var APPS: Dictionary[String, Dictionary] = {}
+static var UNTITLED: String = ""
+## The start menu, top to bottom: {"app", "label"}; the shutdown label sits in the menu's bottom bar.
+static var START_ITEMS: Array[Dictionary] = []
+static var SHUTDOWN_LABEL: String = ""
+static var NOTEPAD_MENU: String = ""
+static var PAINT_MENU: String = ""
+## Files in "Dokumenty": {"name", "text"}; a double click opens one in the notepad.
+static var DOCUMENTS: Array[Dictionary] = []
+static var DOCUMENTS_STATUS: String = ""
+## Drives in "Tento počítač": {"label", "icon", "info"}; a click shows the info in the status bar.
+static var DRIVES: Array[Dictionary] = []
+static var COMPUTER_STATUS: String = ""
+static var TRASH_TEXT: String = ""
+static var INTERNET_ADDRESS: String = ""
+static var INTERNET_DIALING: String = ""
+static var INTERNET_TITLE: String = ""
+static var INTERNET_LINES: Array[String] = []
+static var WELCOME_TEXT: String = ""
+static var WELCOME_WAIT: String = ""
+static var SHUTDOWN_TEXT: String = ""
 ## The blue screen. The first line is printed inverted, "{dump}" counts the memory dump up to 100.
-const BSOD_LINES: Array[String] = [
-	" Wokna ",
-	"",
-	"Byl zjištěn problém a Wokna byla ukončena, aby nedošlo k poškození klubovny.",
-	"",
-	"PŘÍLIŠ_MNOHO_PRÁCE_V_KLUBOVNĚ",
-	"",
-	"Pokud tuto chybovou obrazovku vidíte poprvé, restartujte počítač.",
-	"Pokud ji vidíte znovu, nechte počítač počítačem a jděte si zahrát Vesmírnou hlídku.",
-	"",
-	"Zkontrolujte, zda je v kamnech zatopeno a zda nikdo nesedí na kabelu od myši.",
-	"",
-	"Technické informace:",
-	"",
-	"*** STOP: 0x0000DEAD (0xC0FFEE00, 0x00000042, 0xBADF00D0, 0x00000000)",
-	"",
-	"***  KLUBOVNA.SYS - adresa F00D1234, základ DEADBEEF",
-	"",
-	"Ukládám obsah paměti na disketu: {dump} %",
-	"",
-	"Stiskněte libovolnou klávesu pro restart.",
-]
+static var BSOD_LINES: Array[String] = []
+
+static var _problems: PackedStringArray = PackedStringArray()
+
+
+static func _static_init() -> void:
+	read_texts()
+
+
+## What is wrong with the data file (empty when it is fine).
+static func problems() -> PackedStringArray:
+	return _problems
+
+
+## Reads the texts anew. Returns the problems found. (Not `reload`: every script has a method of that name.)
+static func read_texts(path: String = FILE) -> PackedStringArray:
+	_problems = PackedStringArray()
+	var data: Dictionary = {}
+	if not FileAccess.file_exists(path):
+		_problems.append("%s is missing" % path)
+	else:
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if parsed is Dictionary:
+			data = parsed
+		else:
+			_problems.append("%s is not a JSON object" % path)
+	SYSTEM_NAME = _text(data, "system_name")
+	SYSTEM_EDITION = _text(data, "system_edition")
+	SYSTEM_TAGLINE = _text(data, "system_tagline")
+	USER_NAME = _text(data, "user_name")
+	BIOS_LINES = _lines(data, "bios_lines")
+	ICONS = _rows(data, "icons", ["app", "label", "icon"])
+	APPS = _apps(data)
+	UNTITLED = _text(data, "untitled")
+	START_ITEMS = _rows(data, "start_items", ["app", "label"])
+	SHUTDOWN_LABEL = _text(data, "shutdown_label")
+	NOTEPAD_MENU = _text(data, "notepad_menu")
+	PAINT_MENU = _text(data, "paint_menu")
+	DOCUMENTS = _rows(data, "documents", ["name", "text"])
+	DOCUMENTS_STATUS = _text(data, "documents_status").replace("{count}", str(DOCUMENTS.size()))
+	DRIVES = _rows(data, "drives", ["label", "icon", "info"])
+	COMPUTER_STATUS = _text(data, "computer_status")
+	TRASH_TEXT = _text(data, "trash_text")
+	INTERNET_ADDRESS = _text(data, "internet_address")
+	INTERNET_DIALING = _text(data, "internet_dialing")
+	INTERNET_TITLE = _text(data, "internet_title")
+	INTERNET_LINES = _lines(data, "internet_lines")
+	WELCOME_TEXT = _text(data, "welcome_text")
+	WELCOME_WAIT = _text(data, "welcome_wait")
+	SHUTDOWN_TEXT = _text(data, "shutdown_text")
+	BSOD_LINES = _lines(data, "bsod_lines")
+	# Every icon and menu item opens a program that exists.
+	for row: Dictionary in ICONS + START_ITEMS:
+		if not APPS.has(String(row["app"])):
+			_problems.append("'%s' opens the program '%s', which 'apps' does not have" % [row["label"], row["app"]])
+	return _problems
+
+
+static func _text(data: Dictionary, key: String) -> String:
+	if not data.get(key) is String:
+		_problems.append("'%s' is missing or no text" % key)
+		return ""
+	return data[key]
+
+
+static func _lines(data: Dictionary, key: String) -> Array[String]:
+	var out: Array[String] = []
+	if not data.get(key) is Array:
+		_problems.append("'%s' is missing or no list" % key)
+		return out
+	for line: Variant in data[key] as Array:
+		if line is String:
+			out.append(line)
+		else:
+			_problems.append("'%s' has a line that is no text" % key)
+	return out
+
+
+## A list of rows, each with the texts `needed`.
+static func _rows(data: Dictionary, key: String, needed: PackedStringArray) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not data.get(key) is Array:
+		_problems.append("'%s' is missing or no list" % key)
+		return out
+	for entry: Variant in data[key] as Array:
+		var row: Dictionary = entry if entry is Dictionary else {}
+		var whole: bool = true
+		for field: String in needed:
+			if not row.get(field) is String:
+				whole = false
+		if whole:
+			out.append(row)
+		else:
+			_problems.append("an entry of '%s' lacks one of %s" % [key, ", ".join(needed)])
+	return out
+
+
+static func _apps(data: Dictionary) -> Dictionary[String, Dictionary]:
+	var out: Dictionary[String, Dictionary] = {}
+	if not data.get("apps") is Dictionary:
+		_problems.append("'apps' is missing or no object")
+		return out
+	var apps: Dictionary = data["apps"]
+	for app: Variant in apps:
+		var info: Dictionary = apps[app] if apps[app] is Dictionary else {}
+		var window: Array = info["size"] if info.get("size") is Array else []
+		if not info.get("title") is String or not info.get("icon") is String or window.size() != 2:
+			_problems.append("the program '%s' lacks its title, icon or size [w, h]" % app)
+			continue
+		out[String(app)] = {"title": info["title"], "size": [int(window[0]), int(window[1])], "icon": info["icon"]}
+	return out

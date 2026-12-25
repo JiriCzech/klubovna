@@ -1,0 +1,98 @@
+{
+	"about": "Texts of the clubhouse PC's 'Wokna XP' (WoknaContent, scripts/retro_pc/wokna_content.gd reads this file; WoknaOs draws it). Change the texts here. Keep the keys, the 'app' and 'icon' ids and the window sizes. In a text \\n is a new line. '{mem}' in bios_lines counts the memory test up, '{dump}' in bsod_lines counts to 100; the first bsod line is printed inverted.",
+	"system_name": "Wokna",
+	"system_edition": "XP",
+	"system_tagline": "Klubová edice",
+	"user_name": "Klubovna",
+	"bios_lines": [
+		"Klubovna BIOS v1.07   (C) 1998 Klubovna a spol.",
+		"",
+		"Procesor: Kometa 486DX2, 66 MHz",
+		"Test paměti: {mem} KB OK",
+		"",
+		"Pevný disk: KLUB-DISK 2 GB",
+		"Disketová jednotka A: 1,44 MB",
+		"Mechanika CD-ROM: 24x",
+		"",
+		"Myš: nalezena (kulička trochu drhne)",
+		"Klávesnice: nalezena",
+		"",
+		"Spouštím Wokna XP..."
+	],
+	"icons": [
+		{"app": "computer", "label": "Tento počítač", "icon": "computer"},
+		{"app": "documents", "label": "Dokumenty", "icon": "folder"},
+		{"app": "internet", "label": "Internet", "icon": "globe"},
+		{"app": "notepad", "label": "Poznámkový blok", "icon": "notepad"},
+		{"app": "paint", "label": "Malování", "icon": "paint"},
+		{"app": "trash", "label": "Koš", "icon": "trash"}
+	],
+	"apps": {
+		"computer": {"title": "Tento počítač", "size": [430, 290], "icon": "computer"},
+		"documents": {"title": "Dokumenty", "size": [430, 290], "icon": "folder"},
+		"internet": {"title": "Internetový prohlížeč", "size": [520, 360], "icon": "globe"},
+		"notepad": {"title": "Poznámkový blok", "size": [450, 330], "icon": "notepad"},
+		"paint": {"title": "Malování", "size": [490, 380], "icon": "paint"},
+		"trash": {"title": "Koš", "size": [360, 240], "icon": "trash"}
+	},
+	"untitled": "Bez názvu",
+	"start_items": [
+		{"app": "internet", "label": "Internet"},
+		{"app": "notepad", "label": "Poznámkový blok"},
+		{"app": "paint", "label": "Malování"},
+		{"app": "documents", "label": "Dokumenty"},
+		{"app": "computer", "label": "Tento počítač"}
+	],
+	"shutdown_label": "Vypnout počítač",
+	"notepad_menu": "Soubor   Úpravy   Formát   Zobrazit   Nápověda",
+	"paint_menu": "Soubor   Úpravy   Zobrazit   Obrázek   Barvy   Nápověda",
+	"documents": [
+		{"name": "tajny_plan.txt", "text": "TAJNÝ PLÁN KLUBOVNY\n\n1. Nakoupit sušenky.\n2. Překonat rekord ve Vesmírné hlídce.\n3. Nikomu neříkat heslo do klubovny.\n   (Je to KAKAO.)"},
+		{"name": "nakup.txt", "text": "Nákup:\n- dřevo do kamen\n- baterky do ovladače\n- 3x párek v rohlíku\n- větší květináč pro kytku"},
+		{"name": "ukol_z_matiky.txt", "text": "Úkol z matiky\n\n12 x 7 = 84\n144 : 12 = 12\n\nPozn.: zeptat se, jestli se smí počítat na kalkulačce v mobilu."}
+	],
+	"documents_status": "Objektů: {count}",
+	"drives": [
+		{"label": "Disketa (A:)", "icon": "floppy", "info": "V jednotce A: není disketa."},
+		{"label": "Místní disk (C:)", "icon": "drive", "info": "Volné místo: 12 MB z 2 GB. Zbytek zabírají fotky koček."},
+		{"label": "Jednotka CD (D:)", "icon": "cd", "info": "V jednotce je CD „Nejlepší koledy 1998“."}
+	],
+	"computer_status": "Vyberte jednotku.",
+	"trash_text": "Koš je prázdný.\nNěkdo ho vysypal i se svačinou.",
+	"internet_address": "http://www.klubovna.cz/",
+	"internet_dialing": "Vytáčím připojení",
+	"internet_title": "Stránku nelze zobrazit",
+	"internet_lines": [
+		"Modem se nemůže připojit, protože někdo zrovna volá z pevné linky.",
+		"",
+		"Zkuste toto:",
+		"•  Požádejte babičku, ať zavěsí.",
+		"•  Zkontrolujte, zda je kabel v zásuvce (ne v kamnech).",
+		"•  Zahrajte si mezitím Vesmírnou hlídku na automatu."
+	],
+	"welcome_text": "Vítejte",
+	"welcome_wait": "Načítám vaše nastavení...",
+	"shutdown_text": "Ukončuji Wokna...",
+	"bsod_lines": [
+		" Wokna ",
+		"",
+		"Byl zjištěn problém a Wokna byla ukončena, aby nedošlo k poškození klubovny.",
+		"",
+		"PŘÍLIŠ_MNOHO_PRÁCE_V_KLUBOVNĚ",
+		"",
+		"Pokud tuto chybovou obrazovku vidíte poprvé, restartujte počítač.",
+		"Pokud ji vidíte znovu, nechte počítač počítačem a jděte si zahrát Vesmírnou hlídku.",
+		"",
+		"Zkontrolujte, zda je v kamnech zatopeno a zda nikdo nesedí na kabelu od myši.",
+		"",
+		"Technické informace:",
+		"",
+		"*** STOP: 0x0000DEAD (0xC0FFEE00, 0x00000042, 0xBADF00D0, 0x00000000)",
+		"",
+		"***  KLUBOVNA.SYS - adresa F00D1234, základ DEADBEEF",
+		"",
+		"Ukládám obsah paměti na disketu: {dump} %",
+		"",
+		"Stiskněte libovolnou klávesu pro restart."
+	]
+}
