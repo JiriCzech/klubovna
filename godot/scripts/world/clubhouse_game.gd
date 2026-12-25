@@ -73,6 +73,9 @@ const CARD_BOX_ID: String = "card_game"
 ## The card box on the floor under or beside the table cannot be taken (the table top and the chairs are in the way
 ## of the reach, and nobody crouches): this far under the table top, within this far of the table's middle. After
 ## `BOX_LOST_SAY_SEC` at rest there a friend says so, after `BOX_LOST_RETURN_SEC` the box is back on the table.
+## The light dies while the player sits at the cards: after this beat the player's character gets up by itself, as the
+## friends do, so the first thing to do in the dark is to walk, not to look for the key that stands up.
+const BLACKOUT_STAND_SEC: float = 0.9
 const BOX_LOST_UNDER: float = 0.25
 const BOX_LOST_REACH: float = 1.5
 const BOX_LOST_FELL_OUT: float = 1.5
@@ -321,6 +324,7 @@ var _friend_pending_move: Dictionary[int, Dictionary] = {} # participant -> {del
 var _friend_spot_idx: Dictionary[int, int] = {}         # participant -> last used hangout spot index
 var _stretch_due: float = -1.0                          # delay before a friend stands up when the player leaves table
 var _box_rallied: bool = false                          # true once Kabo box on table called browsing friends to sit
+var _blackout_stand_left: float = -1.0                  # seconds until the seated player gets up after the light died
 var _box_lost_for: float = 0.0                          # seconds the card box has lain where nobody can take it
 var box_returns: int = 0                                # times the lost card box was put back on the table (tests)
 var _life_rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -1457,6 +1461,10 @@ func _tick_night(delta: float) -> void:
 		_turn_due -= delta
 		if _turn_due < 0.0:
 			start_turn()
+	if _blackout_stand_left >= 0.0:
+		_blackout_stand_left -= delta
+		if _blackout_stand_left < 0.0 and not _state.seat_of(_me).is_empty() and _station == null:
+			_get_up()
 	var read: bool = _mum_posted and _phone.device.os.messages.unread(_night_thread) == 0
 	_night.tick(delta, read, looking_out_front() if mirror else _anybody_looks_out(), _yard.at_door())
 	# Organic distant police siren: begins from far down the lane as soon as the player approaches grandpa's crate.
@@ -1591,6 +1599,8 @@ func _on_night_stage(stage: NightTurn.Stage) -> void:
 			_state.set_power(false)
 			if _player.is_focused() and _station == null:
 				_leave_focus()
+			if not _state.seat_of(_me).is_empty():
+				_blackout_stand_left = BLACKOUT_STAND_SEC
 			_yard.go_dark(_state.stove_lit)
 			_direct_friends_for_crisis(stage)
 		NightTurn.Stage.SEEN:
