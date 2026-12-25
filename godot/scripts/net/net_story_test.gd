@@ -260,6 +260,35 @@ func tea() -> void:
 	t.check(off < 0.01 and mug.uprightness() > 0.99, "the mug stands in a place on the worktop (%.3f m off)" % off)
 	await t.shot("tea_done")
 
+	# A sip from the chair (play test with Eda, A5): the mug stands on the table, the cook sits down and drinks from
+	# it without taking it; everybody sees the mug go up and back.
+	var worktop: Transform3D = mug.global_transform
+	var table: Vector3 = (g.get("_room") as ClubhouseRoom).table_center()
+	var on_table: Vector3 = table + Vector3(0.45, 0.0, 0.45)
+	if me == 1:
+		mug.put_on(on_table, 0.0, true)
+	await t.until("the mug stands on the table", func() -> bool: return Vector2(mug.global_position.x - on_table.x, mug.global_position.z - on_table.z).length() < 0.03)
+	if at_work:
+		state().request_sit(me, "south")
+	await t.until("the cook sits", func() -> bool: return state().seat_of(cook) == "south")
+	await t.together("cook seated")
+	var stood: Vector3 = mug.global_position
+	if at_work:
+		state().request_table_sip(me, "mug_2")
+	await t.until("everybody sees the sip from the chair", func() -> bool: return sips[0] == 2)
+	await t.wait(0.9)
+	print("NET the mug on the table rose %.2f m for the sip" % (mug.global_position.y - stood.y))
+	t.check(mug.global_position.y - stood.y > 0.15, "the mug on the table goes up for the sip (%.2f m)" % (mug.global_position.y - stood.y))
+	await t.shot("tea_table_sip")
+	await t.wait(1.6)
+	t.check(mug.global_position.distance_to(stood) < 0.02, "after the sip the mug is back at its place on the table (%.3f m off)" % mug.global_position.distance_to(stood))
+	if at_work:
+		state().request_stand(me)
+	if me == 1:
+		mug.set_down(worktop, true)
+	await t.until("the cook is up and the mug back on the worktop", func() -> bool: return state().seat_of(cook).is_empty() and mug.global_position.distance_to(worktop.origin) < 0.03)
+	await t.together("table sip")
+
 
 ## The box goes to the table, all sit down, the last player pulls the lid off, and a whole round is played with
 ## a brain for each player. Nobody may learn another player's cards.
