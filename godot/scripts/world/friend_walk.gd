@@ -27,9 +27,29 @@ const TURN_SPEED: float = 6.0          # rad/s
 const TURN_IN_PLACE: float = 1.2
 const STUCK_SEC: float = 3.0
 const PROGRESS: float = 0.15           # metres nearer to the next point that count as progress
+## Giving way (play test with Eda, F12b: friends walked through each other). Bodies still do not collide; a friend
+## keeps clear by itself. Behind a body that goes first and walks the same way it slows down from QUEUE_GAP and stops
+## at KEEP_CLEAR; round any body nearer than KEEP_CLEAR it steps aside (fully at SIDE_FULL), to its right when the
+## body is dead ahead, as people do. A friend that has waited WAIT_MAX_SEC walks on for PUSH_ON_SEC regardless, so two
+## of them can never wait for each other for good.
+const QUEUE_GAP: float = 1.05
+const KEEP_CLEAR: float = 0.72
+const SIDE_FULL: float = 0.46
+const SIDE_STEP: float = 0.85          # share of the walking intent that goes sideways
+const AHEAD: float = 0.3               # a body counts as ahead when this share of its distance lies in the way
+const MOVING: float = 0.25             # m/s: a body slower than this stands, and is only walked round
+const WAIT_MAX_SEC: float = 2.5
+const PUSH_ON_SEC: float = 1.5
 
 var body: PlayerController = null
 var path: PackedVector3Array = PackedVector3Array()
+## Everybody else on foot in the room, and those of them who go first (the player, friends earlier in the order).
+## The game sets both before each step.
+var others: Array[PlayerController] = []
+var goes_first: Array[PlayerController] = []
+## Seconds spent slowed down or stepping aside, and the nearest any other body came (tests read them).
+var gave_way: float = 0.0
+var nearest_other: float = INF
 ## How often the body had to be put on its next point.
 var rescues: int = 0
 ## Seconds spent walking so far.
@@ -39,6 +59,8 @@ var _next: int = 0
 var _stuck_left: float = STUCK_SEC
 var _nearest: float = INF
 var _pace: float = 1.0                 # older friends walk slower (`CharacterAge.walk_share`)
+var _waited: float = 0.0               # seconds waited in a row behind somebody
+var _push_on_left: float = 0.0         # walking on regardless for this long
 
 
 ## The floor points from `door_inside` to the place behind the chair `seat` (its floor point, +Z
@@ -137,7 +159,11 @@ func step(delta: float) -> bool:
 	var off: float = wrapf(atan2(-to.x, -to.z) - body.rotation.y, -PI, PI)
 	body.add_look(clampf(off, -TURN_SPEED * delta, TURN_SPEED * delta), 0.0)
 	var forward: float = 0.0 if absf(off) > TURN_IN_PLACE else WALK_SHARE * _pace * (1.0 - 0.5 * absf(off) / TURN_IN_PLACE)
-	body.set_move(Vector2(0.0, forward))
+	var way: Vector2 = _give_way(delta)
+	body.set_move(Vector2(way.x * WALK_SHARE * _pace, forward * way.y))
+	if way.y < 0.5:
+		# Waiting behind somebody is no reason to be put on the next point.
+		_stuck_left = maxf(_stuck_left, STUCK_SEC * 0.5)
 	if distance < _nearest - PROGRESS:
 		_nearest = distance
 		_stuck_left = STUCK_SEC
@@ -148,6 +174,48 @@ func step(delta: float) -> bool:
 			body.place_at(path[_next], to.normalized())
 			_advance()
 	return false
+
+
+## How the other bodies change this step: x = share of a step to the side (right positive), y = share of the walk
+## forward that is left (1 = nobody in the way).
+func _give_way(delta: float) -> Vector2:
+	var forward_dir: Vector3 = -body.global_transform.basis.z
+	var right_dir: Vector3 = body.global_transform.basis.x
+	var side: float = 0.0
+	var keep: float = 1.0
+	_push_on_left = maxf(_push_on_left - delta, 0.0)
+	for other: PlayerController in others:
+		if other == body or not is_instance_valid(other):
+			continue
+		var to_other: Vector3 = other.global_position - body.global_position
+		to_other.y = 0.0
+		var gap: float = to_other.length()
+		nearest_other = minf(nearest_other, gap)
+		if gap >= QUEUE_GAP or gap < 0.001:
+			continue
+		var ahead: float = to_other.dot(forward_dir) / gap
+		if ahead < -AHEAD:
+			continue
+		var moving: bool = Vector2(other.velocity.x, other.velocity.z).length() > MOVING
+		if ahead > AHEAD and moving and goes_first.has(other) and _push_on_left <= 0.0:
+			keep = minf(keep, clampf((gap - KEEP_CLEAR) / (QUEUE_GAP - KEEP_CLEAR), 0.0, 1.0))
+		if gap < KEEP_CLEAR:
+			var on_right: float = to_other.dot(right_dir)
+			var strength: float = clampf((KEEP_CLEAR - gap) / (KEEP_CLEAR - SIDE_FULL), 0.0, 1.0)
+			# Dead ahead (within a hand's width): to the right, so two who meet pass each other.
+			side += (-1.0 if on_right > 0.05 else 1.0) * SIDE_STEP * strength
+			if ahead > AHEAD:
+				keep = minf(keep, lerpf(1.0, 0.35, strength))
+	if keep < 0.5:
+		_waited += delta
+		if _waited >= WAIT_MAX_SEC:
+			_waited = 0.0
+			_push_on_left = PUSH_ON_SEC
+	else:
+		_waited = maxf(_waited - delta, 0.0)
+	if keep < 0.99 or absf(side) > 0.01:
+		gave_way += delta
+	return Vector2(clampf(side, -SIDE_STEP, SIDE_STEP), keep)
 
 
 func _advance() -> void:

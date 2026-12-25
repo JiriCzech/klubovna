@@ -192,6 +192,7 @@ const DOOR_CLEAR_MARGIN: float = 0.45         # the door shuts once the friend i
 const DOOR_SHUT_LATEST_SEC: float = 6.0       # ... or this long after the friend stepped in
 const GREETING_SEC: float = 3.2               # a greeting stays this long as a subtitle
 const ALL_SEATED_DELAY_SEC: float = 1.2       # after the last friend sits, somebody says so
+const RALLY_STEP_SEC: float = 0.8             # called to the table, the friends set off this far apart
 const OUTSIDE: Vector3 = Vector3(0.0, -20.0, 0.0)    # where friends wait before they come (out of sight)
 const NOT_SEATED_NOTICE: String = "Kamarádi ještě nesedí u stolu."
 const AIM_PROMPT: String = "[LTM] Vyfotit    [Kolečko] Přiblížit    [PTM] Zpět    [Tab] Schovat mobil"
@@ -328,6 +329,11 @@ const FRIEND_CRISIS_SPOTS: Dictionary[int, Array] = {
 }
 
 var _walks: Dictionary[int, FriendWalk] = {} # friends on their way to a chair or indoor spot
+## Of the walks that ended: seconds friends spent giving way, and the nearest two bodies came (tests read them).
+var walk_gave_way: float = 0.0
+var walk_nearest: float = INF
+var friends_give_way: bool = true            # a test turns it off to see what the walks look like without it
+var _rally_due: Dictionary[int, float] = {}  # friend -> seconds until it sets off for its chair (one after another)
 var _friend_look: Dictionary[int, Vector3] = {}         # participant -> world point a standing friend faces
 var _friend_hangout_left: Dictionary[int, float] = {}   # participant -> seconds before heading to table seat
 var _friend_crisis_left: Dictionary[int, float] = {}    # participant -> seconds before shifting crisis lookout
@@ -3391,10 +3397,27 @@ func _free_seat_for(participant: int) -> String:
 ## One physics step of every friend on its way. A friend at its chair sits down; when somebody has
 ## taken that chair meanwhile, the friend walks on to another one.
 func _tick_walks(delta: float) -> void:
+	# Who is on foot in the room, for giving way: the players go first, then the friends in their order.
+	var on_foot: Array[PlayerController] = []
+	var first: Array[PlayerController] = []
+	for participant: int in _participants:
+		var somebody: PlayerController = _participants[participant]
+		if friends_give_way and somebody.visible and _state.seat_of(participant).is_empty() and not _outside.has(participant):
+			on_foot.append(somebody)
+			if not _friend_order.has(participant):
+				first.append(somebody)
+	for participant: int in _friend_order:
+		if not _walks.has(participant):
+			continue
+		_walks[participant].others = on_foot
+		_walks[participant].goes_first = first.duplicate()
+		first.append(_walks[participant].body)
 	for participant: int in _walks.keys():
 		var walk: FriendWalk = _walks[participant]
 		if not walk.step(delta):
 			continue
+		walk_gave_way += walk.gave_way
+		walk_nearest = minf(walk_nearest, walk.nearest_other)
 		if not _seat_goal.has(participant):
 			# Reached an indoor hangout or crisis lookout spot: stay standing and face the spot's point of interest.
 			_walks.erase(participant)
@@ -3465,10 +3488,23 @@ func _send_friend_to_seat(participant: int) -> void:
 func _rally_friends_to_seats() -> void:
 	if _night != null and _night.is_running():
 		return
+	# One after another, not all in one step (play test with Eda, F12b).
+	var wait: float = 0.0
 	for pid: int in _friend_order:
 		if _outside.has(pid):
 			continue
-		if _state.seat_of(pid).is_empty() and not _seat_goal.has(pid):
+		if _state.seat_of(pid).is_empty() and not _seat_goal.has(pid) and not _rally_due.has(pid):
+			_rally_due[pid] = wait
+			wait += RALLY_STEP_SEC
+
+
+func _tick_rally(delta: float) -> void:
+	for pid: int in _rally_due.keys():
+		_rally_due[pid] -= delta
+		if _rally_due[pid] > 0.0:
+			continue
+		_rally_due.erase(pid)
+		if (_night == null or not _night.is_running()) and not _outside.has(pid) and _state.seat_of(pid).is_empty() and not _seat_goal.has(pid):
 			_send_friend_to_seat(pid)
 
 
@@ -3496,6 +3532,7 @@ func _direct_friends_for_crisis(stage: NightTurn.Stage) -> void:
 
 func _clear_indoor_friend_life() -> void:
 	_walks.clear()
+	_rally_due.clear()
 	_seat_goal.clear()
 	_friend_look.clear()
 	_friend_hangout_left.clear()
@@ -3653,6 +3690,8 @@ func _physics_process(delta: float) -> void:
 	for participant: int in _name_tags:
 		var fallen: bool = _fight.running and (_fight.is_escaping() or _fight.state.life_of(participant) == FinaleState.Life.DEAD)
 		_name_tags[participant].seen_from(_player.eye_position(), _player.view_direction(), fallen or _player.is_focused(), delta)
+	if not _rally_due.is_empty():
+		_tick_rally(delta)
 	if not _walks.is_empty():
 		_tick_walks(delta)
 	_tick_friend_life(delta)
