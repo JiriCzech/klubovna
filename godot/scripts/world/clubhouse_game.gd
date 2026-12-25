@@ -45,6 +45,11 @@ const START_STEPS: Array[Vector2] = [Vector2(0.8, 0.0), Vector2(-0.8, 0.0), Vect
 const ARCADE_PLAY: String = "Hrát Vesmírnou hlídku"
 const LOOK_SPEED: float = 0.0024
 const THROW_SPEED: float = 6.5
+## The left button held this long with a thing in the hand throws it when let go; a shorter press puts it down.
+## Wound up, the hand draws the thing back by THROW_DRAW (right, up, towards the body).
+const THROW_HOLD_SEC: float = 0.35
+const THROW_DRAW: Vector3 = Vector3(0.10, 0.12, 0.22)
+const THROW_READY_PROMPT: String = "[Pusť LTM] Hodit    [PTM] Nechat v ruce"
 ## A kettle or a mug set down on foot: the room it needs (radius, height), and how far round the spot a free one is
 ## looked for (steps of a ring, eight a ring). A kettle put down this near to the hot plate stands on it.
 const STAND_ROOM: Dictionary[String, Vector2] = {"kettle": Vector2(0.098, 0.15), "mug": Vector2(0.045, 0.085)}
@@ -408,6 +413,7 @@ var _tea_view: TeaView = null
 var _tea_station: TeaStation = null          # making tea at the kitchen worktop
 var _drinks: Dictionary[int, float] = {}     # who drinks from the mug in their hand -> seconds since they began
 var _table_sips: Dictionary[String, Dictionary] = {}    # mug on the table somebody drinks from -> {who, time, home, stay}
+var _throw_press: float = -1.0               # seconds the left button is down with a throwable thing in the hand; -1 = it is not
 var _stove_station: StoveStation = null      # lighting and feeding the stove by hand
 var _stove_audio: StoveAudio = null
 var _devices_only: bool = false              # --devices-test: only the room's controls and the gramophone
@@ -1063,12 +1069,13 @@ func _is_vessel(prop_id: String) -> bool:
 func _vessel_options(player: PlayerController, held: String, out: Dictionary[StringName, Dictionary]) -> void:
 	var who: int = player.participant_id
 	var put: Callable = func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)
-	out[VERB_SECONDARY] = {"text": "Postavit", "run": put}
 	var full: bool = _state.tea.level(held) > 0.0 if _state.tea.mugs.has(held) else _state.tea.water > 0.0
 	var hit: Dictionary = player.aim_hit(false)
-	if full or (not hit.is_empty() and (hit["normal"] as Vector3).y > 0.7):
-		out[VERB_PRIMARY] = {"text": "Postavit", "run": put}
-		out.erase(VERB_SECONDARY)
+	var thrown: Dictionary = out.get(VERB_PRIMARY, {})
+	out[VERB_PRIMARY] = {"text": "Postavit", "run": put}
+	if not full and (hit.is_empty() or (hit["normal"] as Vector3).y <= 0.7) and thrown.has("hold"):
+		out[VERB_PRIMARY]["hold_text"] = thrown["hold_text"]
+		out[VERB_PRIMARY]["hold"] = thrown["hold"]
 
 
 ## The kettle in the hand at the stove: onto the hot plate.
@@ -1170,6 +1177,8 @@ func _tick_drinks(delta: float) -> void:
 			_drinks.erase(participant)
 			var kettle: bool = _state.prop_kind(mug) == ClubhouseState.KIND_KETTLE
 			player.hold_at = PlayerController.HOLD_KETTLE if kettle else PlayerController.HOLD_POINT
+			if player == _player:
+				player.hold_at += THROW_DRAW * throw_wind_up()
 			player.hold_upright = 1.0 if kettle else 0.0
 			player.hold_tilt = 0.0
 			continue
@@ -3971,9 +3980,36 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var button: MouseButton = (event as InputEventMouseButton).button_index
 		if button == MOUSE_BUTTON_LEFT:
-			primary_click()
+			if _options(_player).get(VERB_PRIMARY, {}).has("hold"):
+				# A thing that can be thrown: what the button does is known when it is let go.
+				_throw_press = 0.0
+			else:
+				primary_click()
 		elif button == MOUSE_BUTTON_RIGHT:
-			_act(_player, VERB_SECONDARY)
+			if _throw_press >= THROW_HOLD_SEC:
+				_throw_press = -1.0         # the throw is called off, the thing stays in the hand
+			else:
+				_throw_press = -1.0
+				_act(_player, VERB_SECONDARY)
+	elif event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT and _throw_press >= 0.0:
+		left_released()
+
+
+## The left button is let go with a throwable thing in the hand: a click puts it down, a hold throws it.
+func left_released() -> void:
+	var held_for: float = _throw_press
+	_throw_press = -1.0
+	var option: Dictionary = _options(_player).get(VERB_PRIMARY, {})
+	if held_for >= THROW_HOLD_SEC:
+		if option.has("hold"):
+			(option["hold"] as Callable).call()
+	elif held_for >= 0.0 and option.has("run"):
+		(option["run"] as Callable).call()
+
+
+## How far the throw is wound up (0..1), for the hand and the prompt.
+func throw_wind_up() -> float:
+	return smoothstep(THROW_HOLD_SEC * 0.4, THROW_HOLD_SEC, _throw_press) if _throw_press > 0.0 else 0.0
 
 
 func _process(delta: float) -> void:
@@ -3984,6 +4020,8 @@ func _process(delta: float) -> void:
 		_arcade.tick(delta)
 	if _pc != null:
 		_pc.tick(delta)
+	if _throw_press >= 0.0:
+		_throw_press = _throw_press + delta if not _state.held_prop(_me).is_empty() and _station == null and not _menu.visible else -1.0
 	_tick_drinks(delta)
 	_tick_table_sips(delta)
 	_tick_lost_box(delta)
@@ -4068,6 +4106,8 @@ func _process(delta: float) -> void:
 		_prompt.text = ""
 	else:
 		_prompt.text = _focus_prompt() if _player.is_focused() else _prompt_text(_options(_player))
+		if _throw_press >= THROW_HOLD_SEC and not _player.is_focused():
+			_prompt.text = THROW_READY_PROMPT
 	if _notice_left > 0.0 and not _phone.is_up() and not (_fight != null and (_fight.is_player_grabbed() or _fight.is_player_dead())):
 		# A notice stands above the keys and does not hide them.
 		_prompt.text = _notice if _prompt.text.is_empty() else "%s\n%s" % [_notice, _prompt.text]
@@ -4438,8 +4478,12 @@ func _aimed_options(player: PlayerController) -> Dictionary[StringName, Dictiona
 	var zone: InteractZone = target as InteractZone
 	var held: String = _state.held_prop(who)
 	if not held.is_empty():
-		out[VERB_PRIMARY] = {"text": "Hodit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_THROW)}
-		out[VERB_SECONDARY] = {"text": "Položit", "run": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)}
+		# A click puts the thing down; only the button held and let go throws it (play test with Eda, F6a and F7a: a
+		# thrown card box and thrown wood were accidents). The right button still puts down, without a word in the prompt.
+		var put_down: Callable = func() -> void: _state.request_release(who, ClubhouseState.RELEASE_PUT)
+		out[VERB_PRIMARY] = {"text": "Položit", "run": put_down, "hold_text": "Hodit",
+				"hold": func() -> void: _state.request_release(who, ClubhouseState.RELEASE_THROW)}
+		out[VERB_SECONDARY] = {"text": "Položit", "run": put_down, "quiet": true}
 		if player == _player and zone != null and zone.kind == InteractZone.KIND_KEY and not _has_crate_key:
 			out[VERB_INTERACT] = {"text": "Vzít klíč", "run": take_crate_key}
 		if player == _player and zone != null and zone.kind == InteractZone.KIND_CRATE and _crate != null and _night != null:
@@ -4620,6 +4664,8 @@ static func _prompt_text(options: Dictionary[StringName, Dictionary]) -> String:
 	for verb: StringName in [VERB_INTERACT, VERB_PRIMARY, VERB_SECONDARY, VERB_FOCUS]:
 		if options.has(verb) and not options[verb].get("quiet", false):
 			parts.append("[%s] %s" % [VERB_KEYS[verb], options[verb]["text"]])
+			if options[verb].has("hold_text"):
+				parts.append("[Podrž %s] %s" % [VERB_KEYS[verb], options[verb]["hold_text"]])
 	if options.has(VERB_INFO):
 		parts.append(String(options[VERB_INFO]["text"]))
 	return "    ".join(parts)
@@ -8877,7 +8923,12 @@ func _run_autotest() -> void:
 			problems.append("the vase broke while it was carried")
 		_player.look_at_point(_player.eye_position() + Vector3(0.6, -0.55, -1.0))
 		await _physics_frames(3)
-		_act(_player, VERB_PRIMARY)
+		var with_vase: String = _prompt_text(_options(_player))
+		if with_vase != "[LTM] Položit    [Podrž LTM] Hodit":
+			problems.append("with the vase in the hand the prompt is '%s'" % with_vase)
+		# The button held and let go throws.
+		_throw_press = THROW_HOLD_SEC + 0.1
+		left_released()
 		await _seconds(1.6)
 		report["shards"] = _shards.size()
 		if _state.prop_exists("vase") or _shards.size() != shard_count:
