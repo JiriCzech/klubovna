@@ -171,7 +171,10 @@ const REACTION_KEYS: Dictionary[int, StringName] = {KEY_1: &"squint", KEY_2: &"l
 ## The friends' colours in subtitles, by their order in FRIEND_SEATS.
 const FRIEND_COLORS: Array[Color] = [Color(1.0, 0.78, 0.40), Color(0.56, 0.85, 1.0), Color(0.76, 0.95, 0.52)]
 const SUBTITLE_ABOVE_PROMPT: float = 40.0     # px from the prompt's bottom edge up to the subtitle's
-const REACTIONS_ABOVE_PROMPT: float = 34.0    # ... to the reaction keys (the subtitle then goes above them)
+const REACTIONS_ABOVE_PROMPT: float = 38.0    # ... to the plate with the reaction keys (the subtitle then goes above it)
+const REACTIONS_PLATE_HEIGHT: float = 50.0    # the plate and a little air: the subtitle stands this far above its bottom
+const REACTIONS_FONT: int = 20
+const REACTIONS_WAIT_ALPHA: float = 0.4       # the plate while the last reaction still holds the next one back
 const PROMPT_LINE: float = 28.0               # every further line of the prompt pushes them up this much
 const FACE_ANSWER_SEC: float = 2.4            # a friend's face while it answers a reaction
 ## The start of the evening (G3 slice B, `EveningPlan`): the autotest lets everything come this many times sooner.
@@ -260,6 +263,7 @@ var _talk_names: PackedStringArray = PackedStringArray()     # card seat -> name
 var _talk_colors: Array[Color] = []                          # card seat -> colour of the name
 var _subtitle: HBoxContainer = null          # "Name: line", the name in the friend's colour
 var _reactions: HBoxContainer = null         # "Name  [1] Přimhouřit oči  …" while a reaction is possible
+var _reactions_plate: PanelContainer = null  # the dark plate the row stands on
 var _talk_hud_seats: Vector2i = Vector2i(-1, -1)    # the seats the two rows show (x subtitle, y reactions)
 var _subtitle_who: String = ""               # the name the subtitle shows (its colour is set when it changes)
 var _menu_shots: bool = false                # --shots: the menu pictures (the friends sit from the start)
@@ -3761,11 +3765,7 @@ func _build_hud() -> void:
 
 	_subtitle = _make_talk_row(22, "")
 	add_child(_subtitle)
-	var keys: PackedStringArray = PackedStringArray()
-	for key: int in REACTION_KEYS:
-		keys.append("[%s] %s" % [OS.get_keycode_string(key as Key), TableTalk.REACTIONS[REACTION_KEYS[key]]["label"]])
-	_reactions = _make_talk_row(16, "   ".join(keys))
-	add_child(_reactions)
+	_build_reactions_row()
 
 	_objective_hud = ObjectiveHud.new()
 	_objective_hud.name = "ObjectiveHud"
@@ -3832,6 +3832,42 @@ func _make_label(font_size: int) -> Label:
 	label.add_theme_constant_override("shadow_offset_y", 1)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return label
+
+
+## The quick reactions (play test with Eda, F10e: the row was hard to see): on a dark plate, the friend's name, then
+## each reaction with its key drawn as a key. `_reactions` is the row inside the plate; its first child is the name.
+func _build_reactions_row() -> void:
+	_reactions_plate = PanelContainer.new()
+	_reactions_plate.add_theme_stylebox_override("panel", UiKit.box(Color(0.05, 0.045, 0.04, 0.82), 10, UiKit.COL_PANEL_EDGE, 16.0, 7.0))
+	_reactions_plate.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_reactions_plate.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_reactions_plate.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_reactions_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reactions_plate.visible = false
+	add_child(_reactions_plate)
+	_reactions = HBoxContainer.new()
+	_reactions.add_theme_constant_override("separation", 8)
+	_reactions.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reactions.visible = false
+	_reactions_plate.add_child(_reactions)
+	_reactions.add_child(_make_label(REACTIONS_FONT))
+	for key: int in REACTION_KEYS:
+		var gap: Control = Control.new()
+		gap.custom_minimum_size = Vector2(10.0, 0.0)
+		gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_reactions.add_child(gap)
+		var cap: PanelContainer = PanelContainer.new()
+		cap.add_theme_stylebox_override("panel", UiKit.box(UiKit.COL_BUTTON_HOVER, 5, UiKit.COL_TEXT_DIM, 8.0, 1.0))
+		cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var letter: Label = _make_label(REACTIONS_FONT - 2)
+		letter.text = OS.get_keycode_string(key as Key)
+		letter.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+		cap.add_child(letter)
+		_reactions.add_child(cap)
+		var words: Label = _make_label(REACTIONS_FONT)
+		words.text = String(TableTalk.REACTIONS[REACTION_KEYS[key]]["label"])
+		words.add_theme_color_override("font_color", UiKit.COL_TEXT)
+		_reactions.add_child(words)
 
 
 ## A centred row at the bottom: a name label (in the speaker's colour) and a text label. Hidden at first.
@@ -4409,7 +4445,8 @@ func _update_talk_hud() -> void:
 	var line: Dictionary = _talk.current() if _talk != null else {}
 	var hud_free: bool = not _menu.visible and not _phone.is_up()
 	var speaker: int = int(line.get("seat", -1)) if hud_free else -1
-	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _station == null and _talk.can_react() else -1
+	# The keys stay in sight for the friend's whole turn and a while after; dim while a reaction cannot be given yet.
+	var target: int = _talk.reaction_target() if hud_free and _talk != null and _player.is_focused() and _station == null else -1
 	var who: String = ""
 	var color: Color = Color.WHITE
 	var words: String = ""
@@ -4424,6 +4461,8 @@ func _update_talk_hud() -> void:
 	_subtitle.visible = not words.is_empty()
 	(_subtitle.get_child(0) as Label).visible = not who.is_empty()      # what everybody is told has no speaker
 	_reactions.visible = target >= 0
+	_reactions_plate.visible = target >= 0
+	_reactions_plate.modulate.a = 1.0 if target < 0 or _talk.can_react() else REACTIONS_WAIT_ALPHA
 	if _subtitle.visible:
 		(_subtitle.get_child(1) as Label).text = words
 		if who != _subtitle_who:
@@ -4435,9 +4474,9 @@ func _update_talk_hud() -> void:
 		(_reactions.get_child(0) as Label).add_theme_color_override("font_color", _talk_colors[target])
 	_talk_hud_seats = Vector2i(speaker, target)
 	var more_lines: float = _prompt.text.count("\n") * PROMPT_LINE
-	_reactions.offset_bottom = _prompt.offset_bottom - REACTIONS_ABOVE_PROMPT - more_lines
-	_subtitle.offset_bottom = _reactions.offset_bottom - REACTIONS_ABOVE_PROMPT if target >= 0 else _prompt.offset_bottom - SUBTITLE_ABOVE_PROMPT - more_lines
-	_reactions.offset_top = _reactions.offset_bottom
+	_reactions_plate.offset_bottom = _prompt.offset_bottom - REACTIONS_ABOVE_PROMPT - more_lines
+	_subtitle.offset_bottom = _reactions_plate.offset_bottom - REACTIONS_PLATE_HEIGHT if target >= 0 else _prompt.offset_bottom - SUBTITLE_ABOVE_PROMPT - more_lines
+	_reactions_plate.offset_top = _reactions_plate.offset_bottom
 	_subtitle.offset_top = _subtitle.offset_bottom
 
 
@@ -6579,8 +6618,8 @@ func _test_talk_reaction(out: Dictionary) -> PackedStringArray:
 	if not _subtitle.visible or (_subtitle.get_child(0) as Label).text != "%s:" % _talk_names[target] \
 			or (_subtitle.get_child(1) as Label).text != String(line.get("text", "")):
 		problems.append("the subtitle does not show the answer: '%s %s'" % [(_subtitle.get_child(0) as Label).text, (_subtitle.get_child(1) as Label).text])
-	if _reactions.visible:
-		problems.append("the reaction keys stay on screen during the cooldown")
+	if not _reactions_plate.visible or not is_equal_approx(_reactions_plate.modulate.a, REACTIONS_WAIT_ALPHA):
+		problems.append("during the cooldown the reaction keys are not dimmed (shown %s, alpha %.2f)" % [_reactions_plate.visible, _reactions_plate.modulate.a])
 	if _react(&"laugh"):
 		problems.append("a second reaction was taken during the cooldown")
 	await _shot("c_talk_answer", true)

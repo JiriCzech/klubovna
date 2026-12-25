@@ -89,7 +89,7 @@ const PENDING_SEC: float = 6.0
 const IDLE_LEAST_SEC: float = 40.0      # after this long in silence somebody says something by the mood
 const IDLE_MOST_SEC: float = 75.0
 const REACT_COOLDOWN_SEC: float = 6.0
-const REACT_AFTER_TURN_SEC: float = 4.0 # a friend can still be reacted to this long after its turn
+const REACT_AFTER_TURN_SEC: float = 8.0 # a friend can still be reacted to this long after its turn (4 s was too short to read the keys)
 const RECENT_LINES: int = 6             # a line said lately is not picked again while others are left
 const HISTORY_SIZE: int = 60
 
