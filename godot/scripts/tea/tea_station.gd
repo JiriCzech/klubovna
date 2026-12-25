@@ -51,11 +51,9 @@ const BAG_SIZE: float = 1.35
 const BAG_LENGTH: float = 0.088 * BAG_SIZE
 const BAG_LABEL: Color = Color(0.93, 0.80, 0.30)
 const NOTICE_SEC: float = 1.6
-## No numbers about the tea (play test with Eda, F8b): its colour says how strong it is.
-const STEEPING: String = "Čaj se louhuje. Až ztmavne, vytáhni pytlík"
-const COLD_WATER: String = "Voda je studená, čaj bude studený"
-const HILITE: Color = Color(1.0, 0.86, 0.48, 0.9)
-const NEXT_STEP: Color = Color(1.0, 0.95, 0.80, 0.34)
+## The texts are `StationTexts`' (TEA_*). No numbers about the tea (play test with Eda, F8b): its colour says how
+## strong it is.
+const T = preload("res://scripts/world/station_texts.gd")
 const POUR_LOOP: AudioStream = preload("res://assets/sounds/tea/pour_loop.wav")
 
 ## Where the pointer is (viewport pixels) and what is under it: "" | "tap" | "kettle" | "mug" | "door" | "box", and with
@@ -116,8 +114,8 @@ func setup(room: ClubhouseRoom, state: ClubhouseState, view: TeaView) -> void:
 	for at: Vector3 in MORE_PLACES:
 		_places.append(Transform3D(Basis(Vector3.UP, -MUG_TURN), at))
 	_build_shapes()
-	_outline = ThingOutline.new(HILITE, 2.0, RoomLook.EXPOSURE)
-	_next_outline = ThingOutline.new(NEXT_STEP, 1.5, RoomLook.EXPOSURE, 1)
+	_outline = ThingOutline.new(T.HILITE, T.HILITE_PX, RoomLook.EXPOSURE)
+	_next_outline = ThingOutline.new(T.NEXT_STEP, T.NEXT_STEP_PX, RoomLook.EXPOSURE, 1)
 	_stream_mesh = ImmediateMesh.new()
 	_stream = MeshInstance3D.new()
 	_stream.name = "PouredWater"
@@ -219,7 +217,7 @@ func carries() -> bool:
 func prompt() -> String:
 	var said: Array = _said()
 	var keys: PackedStringArray = said[1]
-	keys.append("[E] Odnést %s" % ("konev" if _held == _view.kettle_id() else "hrnek") if carries() else "[E] Odejít")
+	keys.append(T.TEA_CARRY_AWAY % (T.TEA_KETTLE_WORD if _held == _view.kettle_id() else T.TEA_MUG_WORD) if carries() else T.TEA_LEAVE)
 	var above: String = _notice if _notice_left > 0.0 else String(said[0])
 	return ("%s\n" % above if not above.is_empty() else "") + "    ".join(keys)
 
@@ -324,7 +322,7 @@ func _press_with_bag() -> void:
 			if _state.request_tea_bag(_who, hover_mug, true):
 				_drop_bag()
 			else:
-				_say("V hrnku už pytlík je" if _tea.has_bag(hover_mug) else "Krabička s čajem je zavřená")
+				_say(T.TEA_BAG_ALREADY if _tea.has_bag(hover_mug) else T.TEA_BOX_SHUT)
 		"box":
 			_return_bag()
 
@@ -387,31 +385,31 @@ func _said() -> Array:
 			if hover == "mug":
 				above = _why_not_pour(hover_mug)
 				if above.is_empty():
-					keys.append("[LTM] Drž: nalít vodu")
+					keys.append(T.TEA_POUR)
 					if not _tea.is_hot():
-						above = COLD_WATER
-				keys.append("[PTM] Postavit konev")
+						above = T.TEA_COLD_WATER
+				keys.append(T.TEA_KETTLE_DOWN_ALT)
 			else:
-				keys.append("[LTM] Postavit pod kohoutek" if hover == "sink" else "[LTM] Postavit na linku")
+				keys.append(T.TEA_KETTLE_TO_SINK if hover == "sink" else T.TEA_KETTLE_TO_COUNTER)
 		MUG:
 			if _hover_place >= 0:
-				keys.append("[LTM] Postavit hrnek" if _places[_hover_place].origin.y < SHELF else "[LTM] Postavit do police")
+				keys.append(T.TEA_MUG_DOWN if _places[_hover_place].origin.y < SHELF else T.TEA_MUG_TO_SHELF)
 		BAG:
 			if hover == "mug" and _on_shelf(hover_mug):
-				above = "Nejdřív postav hrnek na linku"
+				above = T.TEA_MUG_TO_COUNTER_FIRST
 			elif hover == "mug" and _tea.has_bag(hover_mug):
-				above = "V hrnku už pytlík je"
+				above = T.TEA_BAG_ALREADY
 			elif hover == "mug":
-				keys.append("[LTM] Dát pytlík do hrnku")
-			keys.append("[LTM] Vrátit pytlík" if hover == "box" else "[PTM] Vrátit pytlík")
+				keys.append(T.TEA_BAG_IN)
+			keys.append(T.TEA_BAG_BACK if hover == "box" else T.TEA_BAG_BACK_ALT)
 		_:
 			var click: String = _click_text(hover, hover_mug)
 			if not click.is_empty():
-				keys.append("[LTM] %s" % click)
+				keys.append(T.CLICK % click)
 			if hover == "box" and _tea.box_out:
-				keys.append("[PTM] Uklidit čaj")
+				keys.append(T.TEA_TIDY)
 			if hover == "mug" and _steeps(hover_mug):
-				above = STEEPING
+				above = T.TEA_STEEPING
 	if above.is_empty():
 		var step: Array = _next_step()
 		if not _is_about(step[1]):
@@ -423,26 +421,26 @@ func _said() -> Array:
 func _click_text(what: String, mug: String) -> String:
 	match what:
 		"tap":
-			return "Zastavit vodu" if _tea.tap_on else "Pustit vodu"
+			return T.TEA_TAP_OFF if _tea.tap_on else T.TEA_TAP_ON
 		"kettle":
-			return "Vzít konev"
+			return T.TEA_TAKE_KETTLE
 		"door":
-			return "Zavřít skříňku" if _tea.door_open else "Otevřít skříňku"
+			return T.TEA_DOOR_SHUT if _tea.door_open else T.TEA_DOOR_OPEN
 		"box":
 			if not _tea.box_out:
-				return "Vyndat čaj"
-			return "Vzít pytlík" if _tea.box_open else "Otevřít krabičku"
+				return T.TEA_BOX_OUT
+			return T.TEA_TAKE_BAG if _tea.box_open else T.TEA_BOX_OPEN
 		"mug":
 			if not _tea.has_bag(mug):
-				return "Vzít hrnek"
-			return "Vytáhnout pytlík" if _tea.level(mug) > TeaState.EMPTY else "Vyndat pytlík"
+				return T.TEA_TAKE_MUG
+			return T.TEA_PULL_BAG if _tea.level(mug) > TeaState.EMPTY else T.TEA_BAG_OUT
 	return ""
 
 
 func _why_not_pour(mug: String) -> String:
 	if _tea.water <= TeaState.EMPTY:
-		return "Konev je prázdná"
-	return "" if _tea.level(mug) < 1.0 else "Hrnek je plný"
+		return T.TEA_KETTLE_EMPTY
+	return "" if _tea.level(mug) < 1.0 else T.TEA_MUG_FULL
 
 
 func _steeps(mug: String) -> bool:
@@ -465,41 +463,41 @@ func _next_step() -> Array:
 	match _hand_kind():
 		BAG:
 			var empty: Array = here.filter(func(mug: String) -> bool: return not _tea.has_bag(mug))
-			return ["Dej pytlík do hrnku", empty] if not empty.is_empty() else ["Na lince není volný hrnek", []]
+			return [T.TEA_NEXT_BAG_IN, empty] if not empty.is_empty() else [T.TEA_NO_FREE_MUG, []]
 		KETTLE:
 			if _tea.water < TeaState.WATER_MIN:
-				return ["Postav konev pod kohoutek", ["sink"]]
+				return [T.TEA_NEXT_TO_SINK, ["sink"]]
 			if not _tea.is_hot():
-				return ["Odnes konev na kamna", []]
-			return ["Zalij čaj v hrnku", to_fill] if not to_fill.is_empty() else ["Postav konev na linku", ["counter"]]
+				return [T.TEA_NEXT_TO_STOVE, []]
+			return [T.TEA_NEXT_POUR, to_fill] if not to_fill.is_empty() else [T.TEA_NEXT_TO_COUNTER, ["counter"]]
 		MUG:
-			return ["Čaj je hotový, odnes si ho" if _tea.can_sip(_held) else "", []]
+			return [T.TEA_NEXT_CARRY_MUG if _tea.can_sip(_held) else "", []]
 	for mug: String in here:
 		if _steeps(mug):
-			return [STEEPING, [mug]]
+			return [T.TEA_STEEPING, [mug]]
 	var spot: StringName = _tea.kettle_spot
 	if spot == TeaState.SPOT_SINK and _tea.tap_on:
-		return ["Konev se plní…", []]
+		return [T.TEA_FILLING, []]
 	if spot == TeaState.SPOT_SINK and _tea.water < TeaState.WATER_MIN:
-		return ["Pusť vodu", ["tap"]]
+		return [T.TEA_NEXT_TAP, ["tap"]]
 	if kettle_here and _tea.water < TeaState.WATER_MIN:
-		return ["Vezmi konev a napusť do ní vodu", ["kettle"]]
+		return [T.TEA_NEXT_FILL, ["kettle"]]
 	if kettle_here and not _tea.is_hot():
-		return ["Odnes konev na kamna", ["kettle"]]
+		return [T.TEA_NEXT_TO_STOVE, ["kettle"]]
 	if to_fill.is_empty():
 		for mug: String in here:
 			if _tea.can_sip(mug):
-				return ["Čaj je hotový, vezmi si hrnek", [mug]]
+				return [T.TEA_NEXT_TAKE_MUG, [mug]]
 		if not _tea.box_out:
-			return ["Vyndej čaj ze skříňky", ["box"]] if _tea.door_open else ["Čaj je ve skříňce", ["door"]]
-		return ["Vezmi pytlík čaje", ["box"]] if _tea.box_open else ["Otevři krabičku s čajem", ["box"]]
+			return [T.TEA_NEXT_BOX_OUT, ["box"]] if _tea.door_open else [T.TEA_NEXT_DOOR, ["door"]]
+		return [T.TEA_NEXT_TAKE_BAG, ["box"]] if _tea.box_open else [T.TEA_NEXT_BOX_OPEN, ["box"]]
 	if kettle_here:
-		return ["Zalij čaj horkou vodou", ["kettle"]]
+		return [T.TEA_NEXT_POUR_HOT, ["kettle"]]
 	if spot != TeaState.SPOT_STOVE:
-		return ["Přines konev", []]
+		return [T.TEA_NEXT_BRING_KETTLE, []]
 	if _tea.is_hot():
-		return ["Voda se vaří, přines konev z kamen", []]
-	return ["Voda se hřeje na kamnech" if _state.stove_heat() > 0.05 else "V kamnech se netopí, voda se neohřeje", []]
+		return [T.TEA_NEXT_KETTLE_BOILS, []]
+	return [T.TEA_WATER_HEATS if _state.stove_heat() > 0.05 else T.TEA_STOVE_COLD, []]
 
 
 func _say(text: String) -> void:
@@ -533,16 +531,16 @@ func foot_options(who: int, held: String, origin: Vector3, way: Vector3) -> Dict
 			if _tea.has_bag(mug):
 				out[&"primary"] = {"text": _click_text(what, mug), "run": func() -> void: _state.request_tea_bag(who, mug, false)}
 				if _steeps(mug):
-					out[&"info"] = {"text": STEEPING}
+					out[&"info"] = {"text": T.TEA_STEEPING}
 			else:
 				out[&"primary"] = {"text": _click_text(what, mug), "run": func() -> void: _state.request_pick_up(who, mug)}
 		"sink":
-			out[&"primary"] = {"text": "Postavit pod kohoutek", "run": func() -> void: _put_on_foot(who, _sink_place, TeaState.SPOT_SINK)}
+			out[&"primary"] = {"text": T.TEA_FOOT_TO_SINK, "run": func() -> void: _put_on_foot(who, _sink_place, TeaState.SPOT_SINK)}
 		"counter":
-			out[&"primary"] = {"text": "Postavit na linku", "run": func() -> void: _put_on_foot(who, _counter_place, TeaState.SPOT_COUNTER)}
+			out[&"primary"] = {"text": T.TEA_FOOT_TO_COUNTER, "run": func() -> void: _put_on_foot(who, _counter_place, TeaState.SPOT_COUNTER)}
 		"place":
 			var at: Transform3D = _frame * _places[int(seen["place"])]
-			out[&"primary"] = {"text": "Postavit na linku" if _places[int(seen["place"])].origin.y < SHELF else "Postavit do police",
+			out[&"primary"] = {"text": T.TEA_FOOT_TO_COUNTER if _places[int(seen["place"])].origin.y < SHELF else T.TEA_FOOT_TO_SHELF,
 					"run": func() -> void: _put_on_foot(who, at, &"")}
 	return out
 

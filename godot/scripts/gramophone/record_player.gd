@@ -95,6 +95,12 @@ const CRACKLE_DB: float = -9.0
 const MOTOR_DB: float = -12.0
 const VINYL_SHADER: Shader = preload("res://shaders/vinyl.gdshader")
 
+## The texts are `StationTexts`' (GRAMO_*).
+const T = preload("res://scripts/world/station_texts.gd")
+## The room part behind each name of `hover` (the sleeves are this node's own).
+const OUTLINED: Dictionary[String, String] = {"lid": "lid", "arm": "tonearm", "cue": "tt_cue", "button": "tt_button",
+		"speed": "tt_speed", "platter": "platter"}
+
 signal hint_changed
 
 var state: TurntableState = null
@@ -175,6 +181,8 @@ var _crackle: AudioStreamPlayer3D = null
 var _motor: AudioStreamPlayer3D = null
 var _layer: CanvasLayer = null
 var _pointer_view: PointerView = null
+var _outline: ThingOutline = null           # around the thing under the pointer
+var _next_outline: ThingOutline = null      # around the thing the next step is about
 
 
 ## The pointer drawn over the 3D view while the player stands at the gramophone.
@@ -239,6 +247,8 @@ func setup(room: ClubhouseRoom, turntable: TurntableState) -> void:
 	_pointer_view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pointer_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layer.add_child(_pointer_view)
+	_outline = ThingOutline.new(T.HILITE, T.HILITE_PX, RoomLook.EXPOSURE)
+	_next_outline = ThingOutline.new(T.NEXT_STEP, T.NEXT_STEP_PX, RoomLook.EXPOSURE, 1)
 	_hand_point = _over_spindle()
 	_sync_devices(0.0)
 	_update_visuals(0.0)
@@ -288,6 +298,7 @@ func _process(delta: float) -> void:
 		_pointer_view.holding = _drag != "" or state.in_hand >= 0
 		_pointer_view.active = not hint().is_empty()
 		_pointer_view.queue_redraw()
+		_show_outlines()
 
 
 # --------------------------------------------------------------------------------------------
@@ -327,6 +338,8 @@ func leave() -> void:
 	_end_drag()
 	_view_mix = 0.0
 	hover = ""
+	_outline.clear()
+	_next_outline.clear()
 	# A record still in the hand goes back into its sleeve rather than floating in the air (`_update_record`).
 
 
@@ -425,62 +438,113 @@ func sleeve_order() -> Array[int]:
 func prompt() -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	if state.playing():
-		parts.append("Hraje: %s (strana %s)" % [VinylRecords.track(state.on_platter, state.platter_side()),
+		parts.append(T.GRAMO_PLAYING % [VinylRecords.track(state.on_platter, state.platter_side()),
 				VinylRecords.side_name(state.platter_side())])
 	var action: String = hint()
 	if not action.is_empty():
-		parts.append("[LTM] " + action)
+		parts.append(T.CLICK % action)
 	if state.can_flip() and not record_busy():
-		parts.append("[F] Otočit desku")
+		parts.append(T.GRAMO_FLIP)
 	if _sleeve_order.size() > 1 and state.in_hand < 0 and _drag.is_empty():
-		parts.append("[Kolečko] Listovat deskami")
-	parts.append("[Esc] Odejít")
-	return "    ".join(parts)
+		parts.append(T.GRAMO_BROWSE)
+	parts.append(T.LEAVE)
+	# What comes next stands above the keys, as at the tea corner; with the pointer on that thing the click's own
+	# text says it all.
+	var next: String = next_step()
+	var above: String = "" if next.is_empty() or next == hover else String(T.GRAMO_NEXT[next.get_slice(":", 0)])
+	return ("%s\n" % above if not above.is_empty() else "") + "    ".join(parts)
+
+
+## The next thing to touch on the way to music: "lid", "sleeve:<id>", "platter", "button", "arm" or "cue"; "" while
+## the music plays, while something is on its way, and when nothing leads on (the needle is down past the music,
+## the gramophone is not plugged in, a record is in the hand over a full platter).
+func next_step() -> String:
+	if not _drag.is_empty() or record_busy() or state.playing() or state.returning:
+		return ""
+	if not state.lid_open:
+		return "lid"
+	if state.in_hand >= 0:
+		return "platter" if state.can_place() else ""
+	if state.on_platter < 0:
+		for record_id: int in _sleeve_order:
+			if state.tray.has(record_id):
+				return "sleeve:%d" % record_id
+		return ""
+	if not state.motor_on:
+		return "button" if state.powered else ""
+	if state.cue_down:
+		return ""
+	return "arm" if state.arm_radius > state.record_radius else "cue"
 
 
 ## What a left click does where the pointer is (or why it cannot), "" when nothing.
 func hint() -> String:
 	if _drag == "sleeve":
-		return "Táhni nahoru"
+		return T.GRAMO_PULL_UP
 	if _drag == "arm":
-		return "Pusť raménko"
+		return T.GRAMO_DROP_ARM
 	if record_busy():
 		return ""
 	if hover.begins_with("sleeve:"):
 		var record_id: int = int(hover.trim_prefix("sleeve:"))
 		if state.in_hand >= 0:
-			return "Zasunout desku do obalu"
+			return T.GRAMO_INTO_SLEEVE
 		if state.tray.has(record_id):
-			return "Vytáhnout desku „%s“ (táhni nahoru)" % VinylRecords.title(record_id)
-		return "Obal je prázdný"
+			return T.GRAMO_TAKE_RECORD % VinylRecords.title(record_id)
+		return T.GRAMO_SLEEVE_EMPTY
 	match hover:
 		"platter":
 			if state.in_hand >= 0:
 				if state.can_place():
-					return "Položit desku na talíř"
+					return T.GRAMO_PLACE
 				if not state.lid_open:
-					return "Nejdřív otevři víko"
+					return T.GRAMO_OPEN_LID_FIRST
 				if state.on_platter >= 0:
-					return "Na talíři už deska je"
-				return "Nejdřív odsuň raménko z desky"
+					return T.GRAMO_PLATTER_FULL
+				return T.GRAMO_ARM_OFF_FIRST
 			if state.on_platter >= 0:
 				if state.can_lift():
-					return "Vzít desku z talíře"
-				return "Nejdřív zvedni jehlu a odsuň raménko" if state.lid_open else "Nejdřív otevři víko"
+					return T.GRAMO_LIFT
+				return T.GRAMO_NEEDLE_UP_FIRST if state.lid_open else T.GRAMO_OPEN_LID_FIRST
 		"arm":
 			if state.returning:
 				return ""
-			return "Posunout raménko (táhni)" if state.can_move_arm() else "Nejdřív otevři víko"
+			return T.GRAMO_MOVE_ARM if state.can_move_arm() else T.GRAMO_OPEN_LID_FIRST
 		"cue":
-			return "Zvednout jehlu" if state.cue_down else "Spustit jehlu"
+			return T.GRAMO_CUE_UP if state.cue_down else T.GRAMO_CUE_DOWN
 		"button":
-			var text: String = "Zastavit talíř" if state.motor_on else "Roztočit talíř"
-			return text if state.powered else text + " (gramofon není zapojený)"
+			var text: String = T.GRAMO_MOTOR_OFF if state.motor_on else T.GRAMO_MOTOR_ON
+			return text if state.powered else T.GRAMO_UNPLUGGED % text
 		"speed":
-			return "Přepnout na 33 ot./min" if state.speed_45 else "Přepnout na 45 ot./min"
+			return T.GRAMO_TO_33 if state.speed_45 else T.GRAMO_TO_45
 		"lid":
-			return "Zavřít víko" if state.lid_open else "Otevřít víko"
+			return T.GRAMO_LID_SHUT if state.lid_open else T.GRAMO_LID_OPEN
 	return ""
+
+
+## The outlines: a strong one on the thing under the pointer, a faint one on the thing the next step is about.
+func _show_outlines() -> void:
+	var now: Array[Node3D] = _nodes_of(hover) if _drag.is_empty() and not hint().is_empty() else ([] as Array[Node3D])
+	var next: Array[Node3D] = []
+	for node: Node3D in _nodes_of(next_step()):
+		if not now.has(node):
+			next.append(node)
+	_outline.show_on(now)
+	_next_outline.show_on(next)
+
+
+## The meshes of a part as `hover` names it.
+func _nodes_of(part: String) -> Array[Node3D]:
+	var nodes: Array[Node3D] = []
+	if part.begins_with("sleeve:"):
+		var sleeve: MeshInstance3D = _sleeves.get(int(part.trim_prefix("sleeve:")))
+		if sleeve != null:
+			nodes.append(sleeve)
+	elif OUTLINED.has(part):
+		var mesh: MeshInstance3D = _devices.part(OUTLINED[part])
+		if mesh != null:
+			nodes.append(mesh)
+	return nodes
 
 
 ## A record is on its way (out of or into a sleeve, on or off the platter, turning over): until it is there the

@@ -13,6 +13,20 @@ func run(game: Control) -> PackedStringArray:
 	game._state.request_take_dusty_record(1)
 	game._enter_station(decks)
 	await game._seconds(1.2)
+	# The next step towards music is named above the keys and outlined (play test with Eda, F8c): a record first,
+	# and behind a shut lid the lid.
+	var step: String = decks.next_step()
+	if not step.begins_with("sleeve:"):
+		problems.append("with an empty platter the next step is '%s', not a sleeve" % step)
+	elif decks.hover != step and (not decks._next_outline.is_shown() or not decks.prompt().begins_with(StationTexts.GRAMO_NEXT["sleeve"] + "\n")):
+		problems.append("the next step is not shown (outline %s, prompt '%s')" % [decks._next_outline.is_shown(), decks.prompt()])
+	decks.state.toggle_lid()
+	await game._seconds(0.8)
+	if decks.next_step() != "lid":
+		problems.append("behind a shut lid the next step is '%s', not the lid" % decks.next_step())
+	await game._shot("records_next_lid", true)
+	decks.state.toggle_lid()
+	await game._seconds(0.8)
 	var worst: Array[float] = [0.0, 0.0]
 	var look: Callable = func() -> void:
 		# In every picture drawn: how far each record stands off its sleeve's middle.

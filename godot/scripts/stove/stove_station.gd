@@ -89,8 +89,10 @@ const DONE_SEC: float = 0.8
 const FEED_DOOR_SEC: float = 0.45       # the door's swing by itself, open for a piece of wood and shut after it
 const NOTICE_SEC: float = 1.6
 const POINTER_SPEED: float = 1.0
-const HINT_OPEN: String = "[LTM] Táhni: otevřít dvířka"
-const HINT_SHUT: String = "[LTM] Táhni: zavřít dvířka"
+## The texts are `StationTexts`' (STOVE_*).
+const T = preload("res://scripts/world/station_texts.gd")
+## The room part behind each name of `hover` and `next_thing`.
+const OUTLINED: Dictionary[String, String] = {"door": StoveView.DOOR, "box": StoveView.MATCHBOX, "paper": StoveView.PAPER}
 const FLAME_COLOR: Color = Color(1.0, 0.52, 0.12)
 const FLAME_CORE: Color = Color(1.0, 0.90, 0.58)
 const LIGHT_COLOR: Color = Color(1.0, 0.70, 0.36)
@@ -173,6 +175,8 @@ var _catch_sparks: CPUParticles3D = null
 var _speaker: AudioStreamPlayer3D = null
 var _layer: CanvasLayer = null
 var _pointer_view: RecordPlayer.PointerView = null
+var _outline: ThingOutline = null                       # around the thing under the pointer
+var _next_outline: ThingOutline = null                  # around the thing the next step is about
 
 
 func setup(room: ClubhouseRoom, state: ClubhouseState) -> void:
@@ -217,6 +221,8 @@ func setup(room: ClubhouseRoom, state: ClubhouseState) -> void:
 	_pointer_view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pointer_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layer.add_child(_pointer_view)
+	_outline = ThingOutline.new(T.HILITE, T.HILITE_PX, RoomLook.EXPOSURE)
+	_next_outline = ThingOutline.new(T.NEXT_STEP, T.NEXT_STEP_PX, RoomLook.EXPOSURE, 1)
 	_devices.part(StoveView.MATCH).visible = false
 
 
@@ -262,6 +268,8 @@ func leave() -> void:
 	_focused = false
 	_layer.visible = false
 	hover = ""
+	_outline.clear()
+	_next_outline.clear()
 	_let_door_go()
 	_door_auto = -1.0
 	_drop_piece()
@@ -326,7 +334,7 @@ func prompt() -> String:
 	var action: String = hint()
 	if not action.is_empty():
 		parts.append(action)
-	parts.append("[Esc] Odejít")
+	parts.append(T.LEAVE)
 	return "    ".join(parts)
 
 
@@ -339,18 +347,52 @@ func hint() -> String:
 		return ""
 	match match_state:
 		MatchState.STRIKING:
-			return "Táhni rychle po škrtátku"
+			return T.STOVE_STROKE
 		MatchState.BURNING:
 			if not fire.can_light():
-				return HINT_SHUT
-			return "Drž sirku u papíru, než chytne" if fire.paper_catch > 0.0 and at_paper() else "Přilož sirku k papíru"
+				return T.STOVE_DOOR_SHUT
+			return T.STOVE_HOLD_MATCH if fire.paper_catch > 0.0 and at_paper() else T.STOVE_MATCH_TO_PAPER
 	if fire.can_light():
 		if not door_within_reach():
-			return HINT_OPEN
-		return "Škrtni sirkou: stiskni na krabičce a rychle táhni" if box_ready() else ""
+			return T.STOVE_DOOR_OPEN
+		return T.STOVE_STRIKE if box_ready() else ""
 	if fire.door_open:
-		return HINT_SHUT
-	return HINT_OPEN if hover == "door" or _door_held else ""
+		return T.STOVE_DOOR_SHUT
+	return T.STOVE_DOOR_OPEN if hover == "door" or _door_held else ""
+
+
+## The thing the next step (`hint`) is about: "door", "box", "paper" or "".
+func next_thing() -> String:
+	var fire: StoveFire = _state.stove
+	if _piece != null or _door_auto >= 0.0 or _door_held or match_state == MatchState.STRIKING:
+		return ""
+	if match_state == MatchState.BURNING:
+		return "paper" if fire.can_light() else "door"
+	if fire.can_light():
+		if not door_within_reach():
+			return "door"
+		return "box" if box_ready() else ""
+	return "door" if fire.door_open else ""
+
+
+## The outlines: a strong one on the thing under the pointer, a faint one on the thing the next step is about.
+func _show_outlines() -> void:
+	var now: Array[Node3D] = _nodes_of("" if _door_held else hover)
+	var next: Array[Node3D] = []
+	for node: Node3D in _nodes_of(next_thing()):
+		if not now.has(node):
+			next.append(node)
+	_outline.show_on(now)
+	_next_outline.show_on(next)
+
+
+func _nodes_of(thing: String) -> Array[Node3D]:
+	var nodes: Array[Node3D] = []
+	if OUTLINED.has(thing):
+		var mesh: MeshInstance3D = _devices.part(OUTLINED[thing])
+		if mesh != null and mesh.visible:
+			nodes.append(mesh)
+	return nodes
 
 
 ## The door is open far enough for a hand to get into the firebox.
@@ -556,7 +598,7 @@ func _scratch() -> void:
 		tries = 0
 		matches_broken += 1
 		match_state = MatchState.NONE
-		_say("Sirka se zlomila, vezmi další")
+		_say(T.STOVE_MATCH_BROKE)
 
 
 func _ignite() -> void:
@@ -627,6 +669,7 @@ func _process(delta: float) -> void:
 		_pointer_view.holding = match_state != MatchState.NONE or _door_held
 		_pointer_view.active = not hover.is_empty() or match_state != MatchState.NONE or _door_held
 		_pointer_view.queue_redraw()
+		_show_outlines()
 
 
 ## The burning match follows the pointer and burns down; held at the paper, the paper catches from it little by
@@ -636,7 +679,7 @@ func _burn(delta: float) -> void:
 	if _match_left <= 0.0:
 		_put_out(true)
 		if _state.stove.can_light():
-			_say("Sirka dohořela, škrtni další")
+			_say(T.STOVE_MATCH_OUT)
 		return
 	var goal: Variant = _match_goal()
 	if goal != null:

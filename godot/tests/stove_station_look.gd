@@ -64,7 +64,8 @@ func _run() -> void:
 	_station.enter(WHO)
 	await _seconds(0.2)
 	await _shot("m01_at_the_door")
-	_check(_station.hint() == StoveStation.HINT_OPEN, "the hint at the shut door is '%s'" % _station.hint())
+	_check(_station.hint() == StationTexts.STOVE_DOOR_OPEN, "the hint at the shut door is '%s'" % _station.hint())
+	_check(_station.next_thing() == "door", "at the shut door the next thing is '%s', not the door" % _station.next_thing())
 
 	# The door follows the hand: pulled part of the way it stays ajar, and the matches wait until it is open.
 	var door_shut_at: Vector2 = _station.screen_point_of("door")
@@ -72,7 +73,7 @@ func _run() -> void:
 	await _seconds(0.6)
 	_check(_state.stove.door_open and absf(_room.stove.door_amount() - 0.45) < 0.05 and not _station.door_held(),
 			"the door pulled 45 %% of the way stands at %.2f (open %s)" % [_room.stove.door_amount(), _state.stove.door_open])
-	_check(not _station.box_ready() and _station.hint() == StoveStation.HINT_OPEN, "the matchbox came to a door that is only ajar")
+	_check(not _station.box_ready() and _station.hint() == StationTexts.STOVE_DOOR_OPEN, "the matchbox came to a door that is only ajar")
 	_check(int(_station.sounds_played.get(&"door_open", 0)) == 1 and int(_station.sounds_played.get(&"hinge", 0)) >= 1
 			and int(_station.sounds_played.get(&"door_shut", 0)) == 0,
 			"the door pulled ajar sounded: latch %d, hinge %d, clank %d" % [int(_station.sounds_played.get(&"door_open", 0)),
@@ -166,7 +167,8 @@ func _run() -> void:
 	await _shot("m08_paper_catches")
 	await _seconds(2.0)
 	await _shot("m09_fire_catching")
-	_check(_station.hint() == StoveStation.HINT_SHUT, "with the fire lit the hint is '%s'" % _station.hint())
+	_check(_station.hint() == StationTexts.STOVE_DOOR_SHUT, "with the fire lit the hint is '%s'" % _station.hint())
+	_check(_station.next_thing() == "door", "with the fire lit the next thing is '%s', not the door" % _station.next_thing())
 	await _pull_door(-1.0)
 	_check(_station.match_state == StoveStation.MatchState.NONE, "the hand took the door with the match still burning in it")
 	_check(not _state.stove.door_open, "the door pulled shut is not shut (%.2f)" % _room.stove.door_amount())
