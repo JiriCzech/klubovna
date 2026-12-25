@@ -22,6 +22,7 @@ func _init() -> void:
 	_test_messages_bad_content()
 	_test_photos()
 	_test_photo_bad_content()
+	_test_photo_archive()
 	_test_feed()
 	_test_feed_bad_entries()
 	_test_screen_level()
@@ -345,6 +346,30 @@ func _test_photo_bad_content() -> void:
 	_check(threads.send_photo("r", "user://x.png", PackedStringArray(["a"])), "a photo goes into a thread without photo lines")
 	_run(threads, 8.0)
 	_check(threads.messages("r").size() == 1, "without photo lines nobody answers (%d messages)" % threads.messages("r").size())
+
+
+## A new evening starts with an empty gallery (play test with Eda, F12a): the photos move to `photos/archiv/`, none
+## is deleted, and a file that is not a photo stays.
+func _test_photo_archive() -> void:
+	var os: PhoneOS = PhoneOS.new()
+	os.data_dir = "user://test_photo_archive"
+	var folder: String = os.photos_dir()
+	var archive: String = folder.path_join(PhoneOS.PHOTO_ARCHIVE)
+	for path: String in [archive, folder]:
+		if DirAccess.dir_exists_absolute(path):
+			for file: String in DirAccess.get_files_at(path):
+				DirAccess.remove_absolute(path.path_join(file))
+	_check(os.archive_photos() == 0, "nothing is archived when there is no photo")
+	DirAccess.make_dir_recursive_absolute(folder)
+	for file: String in ["foto_a.png", "foto_b.png", "notes.txt"]:
+		FileAccess.open(folder.path_join(file), FileAccess.WRITE).store_string("x")
+	_check(os.archive_photos() == 2, "two photos are archived")
+	var left: PackedStringArray = DirAccess.get_files_at(folder)
+	_check(left.size() == 1 and left[0] == "notes.txt", "only the photos leave the gallery's folder (%s)" % ", ".join(left))
+	var kept: PackedStringArray = DirAccess.get_files_at(archive)
+	_check(kept.size() == 2 and kept.has("foto_a.png") and kept.has("foto_b.png"), "the photos are kept in the archive (%s)" % ", ".join(kept))
+	_check(os.archive_photos() == 0, "a second evening without photos archives nothing")
+	os.free()
 
 
 # --------------------------------------------------------------------------------------------

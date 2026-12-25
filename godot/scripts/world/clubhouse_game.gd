@@ -6742,6 +6742,9 @@ func _build_phone() -> void:
 	_phone.name = "PhoneCarry"
 	add_child(_phone)
 	_phone.setup(_player, _world, names, data_dir, NetStory.content(_me) if Net.is_on() else {})
+	if _start_mode == EveningStart.Mode.ARRIVAL or _start_mode == EveningStart.Mode.ARRIVED:
+		# A new evening from the menu: the gallery holds this evening's photos only.
+		_phone.device.os.archive_photos()
 	if Net.is_on():
 		_build_player_threads()
 	_phone.notified.connect(_on_phone_notified)

@@ -26,6 +26,8 @@ const APPS: Array[Dictionary] = [
 ]
 const START_MINUTES: float = 19.0 * 60.0 + 12.0     # the evening's clock starts at 19:12
 const BANNER_SEC: float = 3.5
+## The folder inside `photos/` that keeps the photos of earlier evenings.
+const PHOTO_ARCHIVE: String = "archiv"
 const ICON: float = 76.0
 const ICON_TOP: float = 300.0
 const WEEKDAYS: PackedStringArray = ["neděle", "pondělí", "úterý", "středa", "čtvrtek", "pátek", "sobota"]
@@ -212,6 +214,23 @@ func send_photo(thread_id: String, path: String) -> bool:
 ## The folder of the photos (ends with a slash).
 func photos_dir() -> String:
 	return data_dir.path_join("photos") + "/"
+
+
+## A new evening starts with an empty gallery: the photos of earlier evenings move to `photos/archiv/` (nothing is
+## deleted; the gallery lists only the files right in `photos/`). Returns how many were moved.
+func archive_photos() -> int:
+	var folder: String = photos_dir()
+	if not DirAccess.dir_exists_absolute(folder):
+		return 0
+	var moved: int = 0
+	var archive: String = folder.path_join(PHOTO_ARCHIVE)
+	for file: String in DirAccess.get_files_at(folder):
+		if file.get_extension().to_lower() != "png":
+			continue
+		DirAccess.make_dir_recursive_absolute(archive)
+		if DirAccess.rename_absolute(folder.path_join(file), archive.path_join(file)) == OK:
+			moved += 1
+	return moved
 
 
 ## A value from the phone's data file (`phone.json` in `data_dir`).
