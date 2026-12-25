@@ -51,6 +51,9 @@ const BAG_SIZE: float = 1.35
 const BAG_LENGTH: float = 0.088 * BAG_SIZE
 const BAG_LABEL: Color = Color(0.93, 0.80, 0.30)
 const NOTICE_SEC: float = 1.6
+## No numbers about the tea (play test with Eda, F8b): its colour says how strong it is.
+const STEEPING: String = "Čaj se louhuje. Až ztmavne, vytáhni pytlík"
+const COLD_WATER: String = "Voda je studená, čaj bude studený"
 const HILITE: Color = Color(1.0, 0.86, 0.48, 0.9)
 const NEXT_STEP: Color = Color(1.0, 0.95, 0.80, 0.34)
 const POUR_LOOP: AudioStream = preload("res://assets/sounds/tea/pour_loop.wav")
@@ -385,6 +388,8 @@ func _said() -> Array:
 				above = _why_not_pour(hover_mug)
 				if above.is_empty():
 					keys.append("[LTM] Drž: nalít vodu")
+					if not _tea.is_hot():
+						above = COLD_WATER
 				keys.append("[PTM] Postavit konev")
 			else:
 				keys.append("[LTM] Postavit pod kohoutek" if hover == "sink" else "[LTM] Postavit na linku")
@@ -406,7 +411,7 @@ func _said() -> Array:
 			if hover == "box" and _tea.box_out:
 				keys.append("[PTM] Uklidit čaj")
 			if hover == "mug" and _steeps(hover_mug):
-				above = _steeping(hover_mug)
+				above = STEEPING
 	if above.is_empty():
 		var step: Array = _next_step()
 		if not _is_about(step[1]):
@@ -437,20 +442,11 @@ func _click_text(what: String, mug: String) -> String:
 func _why_not_pour(mug: String) -> String:
 	if _tea.water <= TeaState.EMPTY:
 		return "Konev je prázdná"
-	if not _tea.is_hot():
-		return "Voda není horká, odnes konev na kamna"
 	return "" if _tea.level(mug) < 1.0 else "Hrnek je plný"
 
 
 func _steeps(mug: String) -> bool:
 	return _tea.has_bag(mug) and _tea.level(mug) > TeaState.EMPTY
-
-
-func _steeping(mug: String) -> String:
-	var strength: float = _tea.strength(mug)
-	if strength < 1.0:
-		return "Louhuje se: %d %%" % floori(strength * 100.0)
-	return "Čaj je akorát" if strength < 1.35 else "Čaj hořkne"
 
 
 ## Whether the pointer is on one of these already: what the click does says it all then.
@@ -480,7 +476,7 @@ func _next_step() -> Array:
 			return ["Čaj je hotový, odnes si ho" if _tea.can_sip(_held) else "", []]
 	for mug: String in here:
 		if _steeps(mug):
-			return ["Vytáhni pytlík z hrnku", [mug]] if _tea.strength(mug) >= 1.0 else [_steeping(mug), []]
+			return [STEEPING, [mug]]
 	var spot: StringName = _tea.kettle_spot
 	if spot == TeaState.SPOT_SINK and _tea.tap_on:
 		return ["Konev se plní…", []]
@@ -537,7 +533,7 @@ func foot_options(who: int, held: String, origin: Vector3, way: Vector3) -> Dict
 			if _tea.has_bag(mug):
 				out[&"primary"] = {"text": _click_text(what, mug), "run": func() -> void: _state.request_tea_bag(who, mug, false)}
 				if _steeps(mug):
-					out[&"info"] = {"text": _steeping(mug)}
+					out[&"info"] = {"text": STEEPING}
 			else:
 				out[&"primary"] = {"text": _click_text(what, mug), "run": func() -> void: _state.request_pick_up(who, mug)}
 		"sink":

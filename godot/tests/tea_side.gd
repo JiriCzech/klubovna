@@ -106,7 +106,7 @@ func run(game: Control) -> PackedStringArray:
 	_check(_tea.level(mug) > 0.99, "the mug did not fill (%.2f)" % _tea.level(mug))
 	await game._seconds(0.5)
 	await _click(frame * Vector3(-0.07, 0.0, 0.35), "Postavit na linku")
-	await _point(_view.look_of(mug).global_position + Vector3.UP * 0.05, "Louhuje se")
+	await _point(_view.look_of(mug).global_position + Vector3.UP * 0.05, "Čaj se louhuje")
 	_check(not _tea.can_sip(mug), "the tea can be drunk with the bag in it")
 	await game._seconds(1.0)
 	var early: float = _tea.strength(mug)

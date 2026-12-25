@@ -34,6 +34,8 @@ const EMPTY: float = 0.02
 ## What is in a mug cools from boiling to the room's warmth in this time, and steams while it is warmer than `STEAMS`.
 const MUG_COOL_SEC: float = 360.0
 const STEAMS: float = 0.30
+## In cold water a bag gives its tea at this share of the speed in water hot enough for tea (`HOT`).
+const COLD_STEEP: float = 0.2
 
 var kettle_spot: StringName = SPOT_COUNTER
 var water: float = 0.0
@@ -72,7 +74,7 @@ func tick(delta: float, fire: float) -> void:
 	for mug: String in mugs:
 		var cup: Dictionary = mugs[mug]
 		if cup["bag"] and cup["level"] > EMPTY:
-			cup["steep"] += delta
+			cup["steep"] += delta * lerpf(COLD_STEEP, 1.0, clampf(float(cup.get("heat", 0.0)) / HOT, 0.0, 1.0))
 		cup["heat"] = maxf(float(cup.get("heat", 0.0)) - delta / MUG_COOL_SEC, 0.0)
 
 
@@ -108,8 +110,10 @@ func has_bag(mug: String) -> bool:
 	return mugs.has(mug) and bool(mugs[mug]["bag"])
 
 
+## Water of any heat can be poured (play test with Eda, F8a: the kettle refused under `HOT`); cold water makes cold
+## tea that steeps slowly.
 func can_pour(mug: String) -> bool:
-	return mugs.has(mug) and kettle_spot == LOOSE and is_hot() and level(mug) < 1.0
+	return mugs.has(mug) and kettle_spot == LOOSE and water > EMPTY and level(mug) < 1.0
 
 
 ## Hot water runs into the mug for `delta` seconds. Returns whether any did.

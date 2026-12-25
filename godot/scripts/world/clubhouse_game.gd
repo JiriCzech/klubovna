@@ -186,6 +186,8 @@ const FOG_VIEW_POINTS: Array[Vector2] = [Vector2(0.5, 0.5), Vector2(0.0, 0.5), V
 		Vector2(0.0, 0.75), Vector2(1.0, 0.75)]
 const DARK_EYES_SEC: float = 3.0              # so long until the eyes are used to the dark
 ## A sip: the mug goes up, the tea goes down, the mug goes back (seconds), and how far it leans, full and nearly empty.
+const SIP_TASTE: PackedStringArray = ["Horká voda.", "Slabý čaj.", "Akorát.", "Hořký jak pelyněk."]
+const SIP_TASTE_COLD: PackedStringArray = ["Studená voda.", "Slabý a studený.", "Dobrý, jen vystydl.", "Hořký a studený."]
 const SIP_UP_SEC: float = 0.45
 const SIP_DRINK_SEC: float = 0.95
 const SIP_DOWN_SEC: float = 0.50
@@ -1162,8 +1164,10 @@ func _on_tea_sipped(participant: int, mug: String) -> void:
 	if left <= 0.0:
 		_show_notice("Dopito.")
 	elif left > 1.0 - 1.5 / TeaState.SIPS:
+		# What the tongue says after the first sip: how strong, and whether it went cold.
 		var strength: float = _state.tea.strength(mug)
-		_show_notice("Horká voda." if strength < 0.12 else ("Slabý čaj." if strength < 0.75 else ("Akorát." if strength < 1.45 else "Hořký jak pelyněk.")))
+		var taste: int = 0 if strength < 0.12 else (1 if strength < 0.75 else (2 if strength < 1.45 else 3))
+		_show_notice((SIP_TASTE_COLD if _state.tea.mug_steam(mug) <= 0.0 else SIP_TASTE)[taste])
 
 
 ## The hands of everybody who carries a mug: near the body, and up to the mouth for a sip.

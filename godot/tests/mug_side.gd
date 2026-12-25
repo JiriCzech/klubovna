@@ -49,6 +49,17 @@ func run(game: Control) -> PackedStringArray:
 	tea.tick(TeaState.MUG_COOL_SEC * 0.25, 0.0)
 	if tea.mug_steam(mug.prop_id) > 0.0 or tea.level(mug.prop_id) < 0.99:
 		problems.append("a full mug of cold tea still steams (%.2f)" % tea.mug_steam(mug.prop_id))
+	# Cold water can be poured too; a bag steeps in it, at a fifth of the speed.
+	tea.restore(kept)
+	tea.kettle_spot = TeaState.LOOSE
+	tea.water = 1.0
+	tea.heat = 0.0
+	if not tea.pour(mug.prop_id, TeaState.POUR_SEC) or tea.level(mug.prop_id) < 0.99:
+		problems.append("cold water cannot be poured (level %.2f)" % tea.level(mug.prop_id))
+	tea.mugs[mug.prop_id]["bag"] = true
+	tea.tick(TeaState.STEEP_SEC, 0.0)
+	if absf(tea.strength(mug.prop_id) - TeaState.COLD_STEEP) > 0.01:
+		problems.append("in cold water the tea is %.2f strong after the steeping time (%.2f)" % [tea.strength(mug.prop_id), TeaState.COLD_STEEP])
 	tea.restore(kept)
 	cup = tea.mugs[mug.prop_id]
 
