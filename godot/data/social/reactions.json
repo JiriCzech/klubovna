@@ -25,6 +25,26 @@
 			"who": "any", "face": "suspicious", "cooldown": 45, "priority": 2,
 			"lines": {"any": ["Táhne sem. Zavřeš dveře?", "Brr, zavři ty dveře."]}
 		},
+		"tea_good": {
+			"who": "target", "face": "smile", "cooldown": 0, "priority": 3, "nalada": 0.5, "pohoda": 0.4,
+			"lines": {"any": ["Díky! Ten je akorát.", "Mňam, dobrej čaj. Díky.", "Ten se povedl. Díky."]}
+		},
+		"tea_weak": {
+			"who": "target", "face": "neutral", "cooldown": 0, "priority": 3, "nalada": 0.1, "pohoda": 0.2,
+			"lines": {"any": ["Díky. Trochu slabej, ale zahřeje.", "Díky. Příště nech pytlík dýl."]}
+		},
+		"tea_bitter": {
+			"who": "target", "face": "suspicious", "cooldown": 0, "priority": 3, "nalada": -0.2,
+			"lines": {"any": ["Fuj, ten je hořkej. Pytlík tam byl moc dlouho.", "Brr, to je síla."]}
+		},
+		"tea_cold": {
+			"who": "target", "face": "suspicious", "cooldown": 0, "priority": 3, "nalada": -0.1,
+			"lines": {"any": ["Díky, ale je studenej.", "Ten už vystydl."]}
+		},
+		"tea_water": {
+			"who": "target", "face": "suspicious", "cooldown": 0, "priority": 3, "nalada": -0.1,
+			"lines": {"any": ["To je jenom voda. Kde je čaj?", "Čaj bez čaje?"]}
+		},
 		"vase_broke": {
 			"who": "any", "face": "shock", "cooldown": 20, "priority": 4, "nalada": -0.3,
 			"lines": {"any": ["Jejda, váza!", "No nazdar, střepy."]}

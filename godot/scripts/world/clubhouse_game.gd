@@ -63,6 +63,13 @@ const TABLE_VESSEL_ANGLES: PackedFloat32Array = [45.0, 25.0, 65.0]
 const TABLE_TOP_NEAR: float = 0.06
 ## A seated player's reach for their mug on the table, from the seat.
 const TABLE_SIP_REACH: float = 1.1
+## Handing a mug of tea to a friend at the table (solo): how near the player stands and how exactly they look at the
+## friend, the friend's wait before the first sip and between the next ones (seconds, from .. to).
+const SERVE_REACH: float = 2.6
+const SERVE_AIM_DEG: float = 16.0
+const SERVE_FIRST_SIP_SEC: float = 0.9
+const SERVE_NEXT_SIP_SEC: Vector2 = Vector2(14.0, 24.0)
+const SERVE_TEXT: String = "Podat čaj: %s"
 ## For that sip the mug comes this far below the eyes and this far before the face.
 const TABLE_SIP_BELOW_EYE: float = 0.15
 const TABLE_SIP_BEFORE_MOUTH: float = 0.17
@@ -425,6 +432,7 @@ var _tea_view: TeaView = null
 var _tea_station: TeaStation = null          # making tea at the kitchen worktop
 var _drinks: Dictionary[int, float] = {}     # who drinks from the mug in their hand -> seconds since they began
 var _table_sips: Dictionary[String, Dictionary] = {}    # mug on the table somebody drinks from -> {who, time, home, stay}
+var _served: Dictionary[String, Dictionary] = {}        # mug handed to a friend -> {friend, wait, tasted, verdict, verdict_in}
 var _throw_press: float = -1.0               # seconds the left button is down with a throwable thing in the hand; -1 = it is not
 var _stove_station: StoveStation = null      # lighting and feeding the stove by hand
 var _stove_audio: StoveAudio = null
@@ -1129,14 +1137,121 @@ func _kettle_to_stove_option(who: int, out: Dictionary[StringName, Dictionary]) 
 	out.erase(VERB_SECONDARY)
 
 
-## The mug in the hand: a sip, or first the bag out of it.
+## The mug in the hand: a sip, or first the bag out of it. With a friend at the table under the crosshair the mug
+## is handed to them instead.
 func _drink_option(who: int, mug: String, out: Dictionary[StringName, Dictionary]) -> void:
 	if _drinks.has(who):
 		return
 	if _state.can_sip_tea(who):
+		var friend: int = _friend_to_serve() if who == _me else 0
+		if friend != 0:
+			out[VERB_INTERACT] = {"text": SERVE_TEXT % _participant_name(friend), "run": func() -> void: serve_tea(friend)}
+			return
 		out[VERB_INTERACT] = {"text": "Napít se", "run": func() -> void: _state.request_tea_sip(who)}
 	elif _state.tea.has_bag(mug):
 		out[VERB_INTERACT] = {"text": "Vytáhnout pytlík", "run": func() -> void: _state.request_tea_bag(who, mug, false)}
+
+
+func _participant_name(participant: int) -> String:
+	var body: PlayerController = _participants.get(participant)
+	return body.appearance.display_name if body != null and body.appearance != null else ""
+
+
+## The friend the local player looks at from within `reach` (the nearest to the crosshair, at most `aim_deg` off
+## it), or 0. Friends are the solo game's; a network game has none.
+func _friend_looked_at(reach: float, aim_deg: float) -> int:
+	var best: int = 0
+	var best_angle: float = deg_to_rad(aim_deg)
+	var eye: Vector3 = _player.eye_position()
+	var view: Vector3 = _player.view_direction()
+	for friend: int in _friend_order:
+		var body: PlayerController = _participants.get(friend)
+		if body == null or _outside.has(friend):
+			continue
+		var to: Vector3 = body.eye_position() - Vector3.UP * 0.2 - eye
+		if to.length() > reach:
+			continue
+		var angle: float = view.angle_to(to)
+		if angle < best_angle:
+			best = friend
+			best_angle = angle
+	return best
+
+
+## The seated friend the local player could hand the mug in their hand to now, or 0: nobody under the crosshair, the
+## friend still has a mug from before, or the night has begun.
+func _friend_to_serve() -> int:
+	if mirror or _net != null or _friend_order.is_empty() or (_night != null and _night.is_running()) \
+			or (_fight != null and _fight.running):
+		return 0
+	var friend: int = _friend_looked_at(SERVE_REACH, SERVE_AIM_DEG)
+	if friend == 0 or _state.seat_of(friend).is_empty():
+		return 0
+	for serve: Dictionary in _served.values():
+		if int(serve["friend"]) == friend:
+			return 0
+	return friend
+
+
+## How a friend finds the tea, as an event of `reactions.json`. The limits are those of the player's own first sip
+## (`SIP_TASTE`): `strength` 0 = water, 1 = good, 2 = bitter; `steam` 0 = it went cold.
+static func tea_verdict(strength: float, steam: float) -> String:
+	if strength < 0.12:
+		return "tea_water"
+	if steam <= 0.0:
+		return "tea_cold"
+	if strength < 0.75:
+		return "tea_weak"
+	return "tea_good" if strength < 1.45 else "tea_bitter"
+
+
+## The local player hands the mug of tea they carry to `friend` at the table: the mug goes to the nearest free place on
+## the table on the friend's side, the friend takes a sip, says how the tea is and drinks the rest sip by sip
+## (`_tick_served`). Solo only. Returns whether the mug went.
+func serve_tea(friend: int) -> bool:
+	var mug: String = _state.held_prop(_me)
+	var body: PropBody = _props.get(mug)
+	var drinker: PlayerController = _participants.get(friend)
+	if body == null or drinker == null or _state.prop_kind(mug) != ClubhouseState.KIND_MUG or not _state.can_sip_tea(_me) \
+			or _state.seat_of(friend).is_empty():
+		return false
+	var center: Vector3 = _room.table_center()
+	var side: Vector3 = Vector3(drinker.global_position.x - center.x, 0.0, drinker.global_position.z - center.z).normalized()
+	var at: Vector3 = _table_vessel_place(body, center + side * TABLE_VESSEL_RING, _player)
+	if not _state.request_release(_me, ClubhouseState.RELEASE_PUT):
+		return false
+	# The release stood the mug where the player looked; its place is the table, by the friend.
+	body.put_on(at, atan2(side.x, side.z), true)
+	_served[mug] = {"friend": friend, "wait": SERVE_FIRST_SIP_SEC, "tasted": false, "verdict": "", "verdict_in": -1.0}
+	return true
+
+
+## The friends drink the tea they were handed: the first sip soon, with a word about the tea once it is down, then a
+## sip now and then until the mug is empty or somebody takes it away.
+func _tick_served(delta: float) -> void:
+	for mug: String in _served.keys():
+		var serve: Dictionary = _served[mug]
+		var friend: int = serve["friend"]
+		if not _state.prop_exists(mug) or _state.holder_of(mug) != 0 or _state.seat_of(friend).is_empty() or _outside.has(friend):
+			_served.erase(mug)
+			continue
+		if float(serve["verdict_in"]) >= 0.0:
+			serve["verdict_in"] = float(serve["verdict_in"]) - delta
+			if float(serve["verdict_in"]) < 0.0:
+				room_event(String(serve["verdict"]), friend)
+		serve["wait"] = float(serve["wait"]) - delta
+		if float(serve["wait"]) > 0.0 or _table_sips.has(mug):
+			continue
+		if not _state.can_table_sip(friend, mug):
+			if float(serve["verdict_in"]) < 0.0:
+				_served.erase(mug)          # drunk up, or somebody put a bag in
+			continue
+		if not bool(serve["tasted"]):
+			serve["tasted"] = true
+			serve["verdict"] = tea_verdict(_state.tea.strength(mug), _state.tea.mug_steam(mug))
+			serve["verdict_in"] = SIP_UP_SEC + SIP_DRINK_SEC
+		_state.request_table_sip(friend, mug)
+		serve["wait"] = randf_range(SERVE_NEXT_SIP_SEC.x, SERVE_NEXT_SIP_SEC.y)
 
 
 ## The mug on the table that the seated local player points at and can drink from, or "": under the pointer in the
@@ -4175,6 +4290,7 @@ func _process(delta: float) -> void:
 	if _throw_press >= 0.0:
 		_throw_press = _throw_press + delta if not _state.held_prop(_me).is_empty() and _station == null and not _menu.visible else -1.0
 	_tick_drinks(delta)
+	_tick_served(delta)
 	_tick_table_sips(delta)
 	_tick_lost_box(delta)
 	# The neon hums while it gives light, with its flicker (the room's level follows its plug and its rocker).
