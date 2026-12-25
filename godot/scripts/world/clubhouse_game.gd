@@ -109,6 +109,7 @@ const BOX_LOST_FELL_OUT: float = 1.5
 const BOX_LOST_SAY_SEC: float = 2.0
 const BOX_LOST_RETURN_SEC: float = 4.5
 const BOX_LOST_NOTICE: String = "Karty jsou zpátky na stole"
+const BOARD_TORN_NOTICE: String = "Prkno spadlo. Zatluč oba hřebíky hned po sobě."
 ## The lights the room starts without in `EveningStart.Mode.ARRIVAL` (the arcade's screen glows on its own).
 const DARK_START_LIGHTS: PackedStringArray = ["pendant", "fairy", "floor_lamp", "neon"]
 ## The room's own sound (made by `tools/build_arrival_audio.py`): the neon's hum, which plays while the neon gives
@@ -1621,6 +1622,7 @@ func _build_boarding() -> void:
 		_world.add_child(boards)
 		boards.setup(_room, key, BOARDS_ON[key], float(BOARDS_CLEAR.get(key, 0.0)))
 		boards.board_placed.connect(_on_board_placed)
+		boards.board_torn.connect(_on_board_torn)
 		boards.blow.connect(_on_board_blow)
 		boards.finished.connect(_on_window_boarded.bind(key))
 		_boards[key] = boards
@@ -2346,7 +2348,20 @@ func _on_board_placed(_index: int) -> void:
 	if lean != null:
 		lean.visible = false
 		if lean is StaticBody3D:
+			if not lean.has_meta(&"layer"):
+				lean.set_meta(&"layer", (lean as StaticBody3D).collision_layer)
 			(lean as StaticBody3D).collision_layer = 0
+
+
+## A loose board was torn off its window: it is back on the pile, and a line says what to do about it.
+func _on_board_torn(_index: int) -> void:
+	_boards_taken = maxi(_boards_taken - 1, 0)
+	var lean: Node3D = _room.fixture("board_%d" % (LEANING_BOARDS - 1 - _boards_taken))
+	if lean != null:
+		lean.visible = true
+		if lean is StaticBody3D and lean.has_meta(&"layer"):
+			(lean as StaticBody3D).collision_layer = int(lean.get_meta(&"layer"))
+	_show_notice(BOARD_TORN_NOTICE)
 
 
 func _on_board_blow(_home: bool) -> void:
@@ -2572,6 +2587,9 @@ func _board_window_test(key: String, shot: String, problems: PackedStringArray) 
 		return
 	_move_player(boards.centre() * Vector3(1.0, 0.0, 1.0) + boards.inward() * 1.15, -boards.inward())
 	await _physics_frames(3)
+	# This helper stops for pictures between its clicks; the pushes that tear a waiting board off have their own
+	# test (`tests/boards_side.gd`).
+	boards.no_pushes = true
 	var clicks: int = 0
 	var guard: int = 0
 	var shown: bool = false
@@ -2613,7 +2631,8 @@ func _board_window_test(key: String, shot: String, problems: PackedStringArray) 
 	var want_clicks: int = boards.slots * (1 + 2 * NightBoards.BLOWS_PER_NAIL)
 	if not boards.is_done() or boards.boards_up != boards.slots or clicks != want_clicks:
 		problems.append("%s: %d boards of %d up after %d clicks (expected %d)" % [key, boards.boards_up, boards.slots, clicks, want_clicks])
-	for sound: StringName in [&"place", &"blow_1", &"home"]:
+	boards.no_pushes = false
+	for sound: StringName in [&"place", &"home"]:
 		if int(boards.sounds_played.get(sound, 0)) == 0:
 			problems.append("%s: the boarding did not play %s" % [key, sound])
 

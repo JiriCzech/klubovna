@@ -3,10 +3,11 @@ extends Node3D
 ## Boarding up one window by hand (plan_konec_vecera, step K3), in the ordinary first-person view: the crosshair
 ## stays, nothing locks the camera, the player can turn round at any moment.
 ##
-## The next board shows half-transparent where it will go. A click puts it there; it hangs loose and askew. Two nail
-## heads show on it; a click with the crosshair on a head is a hammer blow, `BLOWS_PER_NAIL` blows drive a nail home.
-## With both nails home the board holds and the next one shows. A loose board is pushed from outside now and then
-## (it rattles); nothing can come in.
+## The next board shows half-transparent where it will go. A click puts it there; it hangs loose and askew. Two big
+## nail heads show on it; a click with the crosshair on a head is a hammer blow, and one blow drives a nail home
+## (`BLOWS_PER_NAIL`). With both nails home the board holds and the next one shows. A loose board is pushed from
+## outside now and then (it rattles), harder each time; left alone for `TEAR_AT_PUSH` pushes it is torn off, falls
+## and has to go up again. Nothing can come in.
 ##
 ## The game asks `offer()` what a click would do where the player looks and calls `act()` on the click.
 ##
@@ -17,6 +18,8 @@ extends Node3D
 signal board_placed(index: int)
 ## The hammer hit a nail; `home`: that blow drove it in.
 signal blow(home: bool)
+## A board that hung loose too long was torn off (`index` counted from the sill); it has to go up again.
+signal board_torn(index: int)
 ## Every board holds.
 signal finished
 ## Something the other computers must show; on a mirror: a wish for the host (multiplayer contract).
@@ -34,11 +37,25 @@ const BOARD_OVER: float = 0.085
 const NAIL_FROM_END: float = 0.035
 ## The board's middle off the wall (the window's casing lies under it).
 const BOARD_OFF_WALL: float = 0.045
-const BLOWS_PER_NAIL: int = 2
+## One heavy blow drives a nail home (play test with Eda, F11b: two light blows a nail were 35 clicks for the two
+## windows; now a board is three clicks, 21 in all).
+const BLOWS_PER_NAIL: int = 1
 ## A nail's head above the board: fresh, then after each blow.
-const NAIL_OUT: PackedFloat32Array = [0.036, 0.016, 0.0]
-## The crosshair counts as on a nail within this distance of its head.
-const AIM_RADIUS: float = 0.085
+const NAIL_OUT: PackedFloat32Array = [0.036, 0.0]
+## The crosshair counts as on a nail within this distance of its head (a loose board has only its two nails, so the
+## target can be generous), and the head itself is a big one.
+const AIM_RADIUS: float = 0.14
+const NAIL_HEAD_RADIUS: float = 0.017
+const NAIL_HEAD_HEIGHT: float = 0.006
+const NAIL_SHANK_RADIUS: float = 0.004
+## A loose board is pushed from outside now and then. Each push since it went up or since its last blow is harder,
+## and this one tears it off the window: it falls, and has to be put up again (pressure from outside, F11b).
+const TEAR_AT_PUSH: int = 4
+## The torn board's fall: how fast it tips over and how far into the room it lands (m).
+const FALL_TIP_DEG_PER_SEC: float = 150.0
+const FALL_INTO_ROOM: float = 0.35
+const FALL_GRAVITY: float = 7.0
+const FALL_TO_HEIGHT: float = 0.08           # above the room's floor (y = 0)
 ## A loose board hangs this much askew and settles as its nails go in; a board that holds keeps a small tilt.
 const LOOSE_TILT_DEG: float = 5.5
 const HELD_TILT_DEG: float = 2.2
@@ -70,7 +87,10 @@ var slots: int = 4
 var active: bool = false
 var boards_up: int = 0
 var blows_total: int = 0
+var boards_torn: int = 0
 var sounds_played: Dictionary[StringName, int] = {}
+## Test hook: nothing pushes the loose board (a test that takes pictures between its clicks is slower than a player).
+var no_pushes: bool = false
 ## True on a joined player's computer: the host says what holds.
 var mirror: bool = false
 ## Test hook: the hammer stops at the blow, so a picture can show it.
@@ -100,6 +120,8 @@ var _struck: bool = false
 var _kick: float = 0.0
 var _place_left: float = 0.0
 var _push_left: float = 2.0
+var _pushes: int = 0                         # pushes on the loose board since it went up or since its last blow
+var _falling: Array[Dictionary] = []         # torn boards on their way down: {node, speed, floor}
 var _dust: CPUParticles3D = null
 var _shards: CPUParticles3D = null
 var _speaker: AudioStreamPlayer3D = null
@@ -353,12 +375,18 @@ func net_in(what: StringName, args: Array, from: int) -> void:
 			_follow(args)
 		&"push":
 			if _loose >= 0:
+				_pushes = int(args[0]) if not args.is_empty() else _pushes + 1
 				_push()
+		&"tear":
+			_follow(args)
 
 
 ## On a mirror: makes this window what the host's is.
 func _follow(told: Array) -> void:
 	active = active or not is_done()
+	# The host's loose board was torn off: this one's goes too.
+	while boards_up > int(told[0]) and _loose >= 0:
+		_tear()
 	while boards_up < int(told[0]):
 		if _loose >= 0:
 			_drive_nails(BLOWS_PER_NAIL, BLOWS_PER_NAIL)
@@ -405,20 +433,69 @@ func _process(delta: float) -> void:
 	if _loose >= 0:
 		_pose_loose()
 		_push_left -= delta
-		if _push_left <= 0.0 and _swing < 0.0 and not mirror:
+		if _push_left <= 0.0 and _swing < 0.0 and not mirror and not no_pushes:
 			_push_left = _rng.randf_range(PUSH_GAP.x, PUSH_GAP.y)
-			_push()
-			net_out.emit(&"push", [], 0)
+			_pushes += 1
+			if _pushes >= TEAR_AT_PUSH:
+				_tear()
+				net_out.emit(&"tear", _state(), 0)
+			else:
+				_push()
+				net_out.emit(&"push", [_pushes], 0)
 	if _swing >= 0.0:
 		_tick_swing(delta)
 	if not _wishes.is_empty():
 		_tick_wishes(delta)
+	if not _falling.is_empty():
+		_tick_falling(delta)
 
 
-## Something pushes the loose board from outside.
+## Something pushes the loose board from outside, harder each time nobody answers with the hammer.
 func _push() -> void:
-	_kick = PUSH_KICK
+	_kick = PUSH_KICK * (1.0 + 0.7 * float(maxi(_pushes - 1, 0)))
 	_play(&"rattle")
+
+
+## The loose board is torn off the window: it tips into the room and falls, the window has one board less.
+func _tear() -> void:
+	if _loose < 0:
+		return
+	var index: int = _loose
+	var board: Node3D = _boards[index]
+	_boards.remove_at(index)
+	_loose = -1
+	_nails.clear()
+	_hot_nail = -1
+	_swing = -1.0
+	if _hammer != null:
+		_hammer.visible = false
+	_pushes = 0
+	boards_up -= 1
+	boards_torn += 1
+	_falling.append({"node": board, "speed": 0.0, "floor": FALL_TO_HEIGHT, "into": 0.0})
+	_play(&"rattle")
+	board_torn.emit(index)
+
+
+## Torn boards fall: tipping over their lower edge into the room, down to about the floor, where they are gone in
+## a puff of dust (the board is back on the pile to be put up again).
+func _tick_falling(delta: float) -> void:
+	for index: int in range(_falling.size() - 1, -1, -1):
+		var fall: Dictionary = _falling[index]
+		var board: Node3D = fall["node"]
+		fall["speed"] = float(fall["speed"]) + FALL_GRAVITY * delta
+		var step_in: float = minf(FALL_INTO_ROOM - float(fall["into"]), delta * 0.9)
+		fall["into"] = float(fall["into"]) + step_in
+		board.global_position += Vector3.DOWN * float(fall["speed"]) * delta + _inward * step_in
+		board.global_basis = Basis(_right, deg_to_rad(FALL_TIP_DEG_PER_SEC) * delta) * board.global_basis
+		if board.global_position.y <= float(fall["floor"]):
+			_dust.global_position = board.global_position
+			_dust.direction = Vector3.UP
+			_dust.restart()
+			_dust.emitting = true
+			_play(&"place")
+			board.queue_free()
+			_falling.remove_at(index)
 
 
 func _tick_swing(delta: float) -> void:
@@ -452,6 +529,7 @@ func _strike(nail: int) -> void:
 	if _loose < 0 or nail < 0 or nail >= _nails.size() or _nail_blows[nail] >= BLOWS_PER_NAIL:
 		return
 	_nail_blows[nail] += 1
+	_pushes = 0
 	net_out.emit(&"strike", _state() + [nail], 0)
 	_set_nail(nail)
 	_show_blow(nail, _nail_blows[nail] >= BLOWS_PER_NAIL)
@@ -490,6 +568,8 @@ func _place_board() -> void:
 		_nails.append(nail)
 		_set_nail(side)
 	_place_left = PLACE_SEC
+	_pushes = 0
+	_push_left = maxf(_push_left, PUSH_GAP.x)        # a fresh board gets a moment before the first push
 	_kick = KICK * 1.5
 	_pose_loose()
 	_play(&"place")
@@ -540,8 +620,8 @@ func _board_visual() -> MeshInstance3D:
 func _make_nail() -> Node3D:
 	var nail: Node3D = Node3D.new()
 	var shank_mesh: CylinderMesh = CylinderMesh.new()
-	shank_mesh.top_radius = 0.0028
-	shank_mesh.bottom_radius = 0.0028
+	shank_mesh.top_radius = NAIL_SHANK_RADIUS
+	shank_mesh.bottom_radius = NAIL_SHANK_RADIUS
 	shank_mesh.height = 0.05
 	shank_mesh.radial_segments = 6
 	var shank: MeshInstance3D = MeshInstance3D.new()
@@ -551,9 +631,9 @@ func _make_nail() -> Node3D:
 	shank.position = Vector3(0.0, 0.0, -0.025)
 	nail.add_child(shank)
 	var head_mesh: CylinderMesh = CylinderMesh.new()
-	head_mesh.top_radius = 0.0095
-	head_mesh.bottom_radius = 0.0095
-	head_mesh.height = 0.004
+	head_mesh.top_radius = NAIL_HEAD_RADIUS
+	head_mesh.bottom_radius = NAIL_HEAD_RADIUS
+	head_mesh.height = NAIL_HEAD_HEIGHT
 	head_mesh.radial_segments = 10
 	var head: MeshInstance3D = MeshInstance3D.new()
 	head.mesh = head_mesh
