@@ -108,7 +108,8 @@ func setup(room: ClubhouseRoom, player: RecordPlayer) -> void:
 	var seen_nodes: Dictionary[int, bool] = {}
 	for node: Node in room.find_children("*", "MeshInstance3D", true, false) + player.find_children("*", "MeshInstance3D", true, false):
 		var visual: MeshInstance3D = node as MeshInstance3D
-		if visual.mesh == null or seen_nodes.has(visual.get_instance_id()):
+		# An outline's own mesh (`ThingOutline`) is no body: it copies its parent and goes away with the outline.
+		if visual.mesh == null or seen_nodes.has(visual.get_instance_id()) or visual.has_meta(ThingOutline.META):
 			continue
 		seen_nodes[visual.get_instance_id()] = true
 		var own: bool = visual.get_parent() == player
