@@ -33,11 +33,43 @@ func run(game: Control) -> PackedStringArray:
 	if game._table_vessel_place(mug, shelf, player) != shelf:
 		problems.append("a mug put down off the table was moved")
 
-	# 2. A sip from the chair.
+	# 2. Heat: hot water warms the mug, it cools with time, and the steam follows the heat (not the level).
+	var tea: TeaState = state.tea
+	var cup: Dictionary = tea.mugs[mug.prop_id]
+	var kept: Dictionary = tea.snapshot()
+	tea.kettle_spot = TeaState.LOOSE
+	tea.water = 1.0
+	tea.heat = 1.0
+	tea.pour(mug.prop_id, TeaState.POUR_SEC)
+	if tea.mug_heat(mug.prop_id) < 0.99 or tea.mug_steam(mug.prop_id) < 0.99:
+		problems.append("a mug of boiling water has heat %.2f, steam %.2f" % [tea.mug_heat(mug.prop_id), tea.mug_steam(mug.prop_id)])
+	tea.tick(TeaState.MUG_COOL_SEC * 0.5, 0.0)
+	if absf(tea.mug_heat(mug.prop_id) - 0.5) > 0.01 or tea.mug_steam(mug.prop_id) <= 0.0:
+		problems.append("after half the cooling time the mug has heat %.2f, steam %.2f" % [tea.mug_heat(mug.prop_id), tea.mug_steam(mug.prop_id)])
+	tea.tick(TeaState.MUG_COOL_SEC * 0.25, 0.0)
+	if tea.mug_steam(mug.prop_id) > 0.0 or tea.level(mug.prop_id) < 0.99:
+		problems.append("a full mug of cold tea still steams (%.2f)" % tea.mug_steam(mug.prop_id))
+	tea.restore(kept)
+	cup = tea.mugs[mug.prop_id]
+
+	# 3. A sip from the chair; the steam on the way.
 	var home: Vector3 = game._table_vessel_place(mug, center + Vector3(0.3, 0.0, 0.5), player)
 	mug.put_on(home, 0.0, true)
-	state.tea.mugs[mug.prop_id]["level"] = 1.0
-	state.tea.mugs[mug.prop_id]["bag"] = false
+	cup["level"] = 1.0
+	cup["bag"] = false
+	cup["heat"] = 0.0
+	player.place_at(center + Vector3(0.75, 0.0, 1.35), Vector3.FORWARD)
+	player.look_at_point(home)
+	await game._seconds(1.6)
+	var steam: CPUParticles3D = game._tea_view._cups[mug.prop_id]["steam"]
+	if steam.emitting:
+		problems.append("the mug of cold tea steams on the table")
+	await game._shot("mug_cold", true)
+	cup["heat"] = 1.0
+	await game._seconds(2.2)
+	if not steam.emitting:
+		problems.append("the mug of hot tea does not steam")
+	await game._shot("mug_hot", true)
 	game._test_real_seat = true
 	if state.request_table_sip(1, mug.prop_id):
 		problems.append("a standing player drank from the mug on the table")

@@ -59,6 +59,12 @@ const TAP_LOOP: AudioStream = preload("res://assets/sounds/tea/tap_loop.wav")
 const FILL_LOOP: AudioStream = preload("res://assets/sounds/tea/fill_loop.wav")
 const SIMMER_LOOP: AudioStream = preload("res://assets/sounds/tea/simmer_loop.wav")
 const WHISTLE_LOOP: AudioStream = preload("res://assets/sounds/tea/whistle_loop.wav")
+## Steam: its white and its thickest alpha in the room's light, how faint a mug's steam is just before it stops, and
+## over which distance it fades out before a surface.
+const STEAM_WHITE: float = 1.0
+const STEAM_ALPHA: float = 0.16
+const STEAM_FAINT: float = 0.35
+const STEAM_SOFT_EDGE: float = 0.035
 
 ## How often each sound was started (tests read it).
 var sounds_played: Dictionary[StringName, int] = {}
@@ -338,8 +344,11 @@ func _follow_mug(mug: String, delta: float) -> void:
 			play(&"bag_in", look.global_position)
 		elif _tea.bags_used > int(_was["used"]):
 			_fly_bag(look.global_transform * BAG_IN_MUG)
+	# Steam follows the drink's heat, not its level: cold tea gives none (play test with Eda, F10b).
 	var steam: CPUParticles3D = cup["steam"]
-	steam.emitting = shown > 0.08
+	var steams: float = _tea.mug_steam(mug)
+	steam.emitting = shown > 0.08 and steams > 0.02
+	steam.color = Color(1.0, 1.0, 1.0, lerpf(STEAM_FAINT, 1.0, steams))
 	steam.global_position = look.global_transform * Vector3(0.0, lerpf(MUG_FLOOR, MUG_FULL, shown) + 0.01, 0.0)
 
 
@@ -467,8 +476,16 @@ func _make_steam(amount: int, life: float, size: float, speed: float) -> CPUPart
 	soft.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
 	soft.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
 	puff.gradient = soft
+	# The steam takes the room's light (unshaded, it glowed in the dark room) and fades out where it meets a card,
+	# a hand or the table instead of being cut by it (play test with Eda, F10b).
 	var look: StandardMaterial3D = StandardMaterial3D.new()
-	look.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	look.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	look.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT_WRAP
+	look.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	look.roughness = 1.0
+	look.disable_receive_shadows = true
+	look.proximity_fade_enabled = true
+	look.proximity_fade_distance = STEAM_SOFT_EDGE
 	look.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	look.vertex_color_use_as_albedo = true
 	look.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
@@ -477,9 +494,9 @@ func _make_steam(amount: int, life: float, size: float, speed: float) -> CPUPart
 	quad.size = Vector2.ONE * size * 2.0
 	quad.material = look
 	var fade: Gradient = Gradient.new()
-	fade.set_color(0, Color(0.80, 0.80, 0.80, 0.0))
-	fade.set_color(1, Color(0.80, 0.80, 0.80, 0.0))
-	fade.add_point(0.25, Color(0.80, 0.80, 0.80, 0.11))
+	fade.set_color(0, Color(STEAM_WHITE, STEAM_WHITE, STEAM_WHITE, 0.0))
+	fade.set_color(1, Color(STEAM_WHITE, STEAM_WHITE, STEAM_WHITE, 0.0))
+	fade.add_point(0.25, Color(STEAM_WHITE, STEAM_WHITE, STEAM_WHITE, STEAM_ALPHA))
 	var grow: Curve = Curve.new()
 	grow.add_point(Vector2(0.0, 0.35))
 	grow.add_point(Vector2(1.0, 1.0))
