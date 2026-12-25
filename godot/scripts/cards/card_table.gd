@@ -99,6 +99,11 @@ const MOVE_SEC: float = 0.42
 const SHOW_SEC: float = 1.7
 const LOOK_SPREAD: float = 1.18         # own cards lifted to the eyes stand this much wider apart than in the row
 const BOX_REACH: float = 0.72           # the box counts as "on the table" within this radius
+## The status line about swapping several equal cards at once (play test with Eda, F10c): said before the first mark,
+## and what a click does once cards are marked.
+const STATUS_SETS: String = "Víc stejných: označ je [PTM]"
+const STATUS_ONE_MARKED: String = "Označ další stejnou kartu. Klik na označenou vymění jen ji"
+const STATUS_MARKED: String = "Označené karty: %d. Klikni na jednu z nich a vymění se"
 
 const INK: Color = Color(0.13, 0.16, 0.20)
 const PAPER_DIM: Color = Color(0.714, 0.704, 0.682)  # the paper picture dimmed: the lamp hangs right above the table (the old plain 0.66, 0.635, 0.575)
@@ -1292,7 +1297,9 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 						"text": "Zazvonit: konec kola", "cmd": {"cmd": "call"}})
 		CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
 			# Left click swaps one card; right click marks cards for `swap_many`, which a left click on
-			# any marked card confirms once two or more are marked.
+			# any marked card confirms once two or more are marked. Once a card is marked, a left click on
+			# an unmarked card marks it too: a single swap there ended the turn with the set half picked
+			# (play test with Eda, F10c). The one marked card alone can still be swapped, and says so.
 			for slot: int in range(rules.row_size(me)):
 				var marked: bool = _marked.has(slot)
 				var target: Dictionary
@@ -1303,6 +1310,12 @@ func _add_turn_targets(out: Array[Dictionary], me: int) -> void:
 					named.erase(slot)
 					named.push_front(slot)
 					target = _slot_target(me, slot, "Vyměnit označené karty", {"cmd": "swap_many", "slots": named})
+				elif marked:
+					target = _slot_target(me, slot, "Vyměnit jen tuhle kartu", {"cmd": "swap", "slot": slot})
+				elif not _marked.is_empty():
+					target = _slot_target(me, slot, "Označit i tuhle kartu", {})
+					target.erase("cmd")
+					target["act"] = "mark"
 				else:
 					target = _slot_target(me, slot, "Vyměnit za tuhle kartu", {"cmd": "swap", "slot": slot})
 				target["alt"] = "mark"
@@ -1494,6 +1507,10 @@ func activate(target: Dictionary) -> bool:
 			"select":
 				_selected_slot = int(target["slot"])
 				_show_marks()
+			"mark":
+				if not _marked.has(int(target["slot"])):
+					_marked.append(int(target["slot"]))
+				_show_marks()
 		return true
 	if rules == null or local_seat < 0:
 		return false
@@ -1571,9 +1588,9 @@ func status_text() -> String:
 					return "Jsi na tahu" if rules.caller == -1 else "Tvůj poslední tah"
 				CardGameRules.Step.HOLD_DECK, CardGameRules.Step.HOLD_DISCARD:
 					if _marked.size() == 1:
-						return "Označ další stejnou kartu"
+						return STATUS_ONE_MARKED
 					if _marked.size() >= 2:
-						return "Označené karty: %d" % _marked.size()
+						return STATUS_MARKED % _marked.size()
 					match _held_power():
 						CardDeck.Power.PEEK_OWN:
 							return "KUK: odhoď ji a podíváš se na svou kartu"
@@ -1582,8 +1599,8 @@ func status_text() -> String:
 						CardDeck.Power.SWAP:
 							return "VÝMĚNA: odhoď ji a vyměníš svou kartu za cizí"
 					if rules.step == CardGameRules.Step.HOLD_DECK:
-						return "Vyměň kartu za jednu svou, nebo ji odhoď"
-					return "Vyměň kartu za jednu svou"
+						return "Vyměň kartu za jednu svou, nebo ji odhoď. %s" % STATUS_SETS
+					return "Vyměň kartu za jednu svou. %s" % STATUS_SETS
 				CardGameRules.Step.POWER:
 					match rules.pending_power:
 						CardDeck.Power.PEEK_OWN:

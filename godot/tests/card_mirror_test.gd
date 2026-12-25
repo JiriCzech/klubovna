@@ -65,6 +65,7 @@ var _accept: bool = true
 var _asked: Array[int] = []
 var _open_refusals: Array[int] = []
 var _gone: Array[int] = []
+var _last_got: Dictionary[int, PackedStringArray] = {}  # player -> the last messages it got ("frame:from>what")
 
 
 func _initialize() -> void:
@@ -585,12 +586,13 @@ func _frames(count: int) -> void:
 	for index: int in range(count):
 		await process_frame
 		_frame += 1
-		var waiting: Array[Dictionary] = _wire
-		_wire = []
+		# What is not delivered yet stays in `_wire` while a message is received: receiving sends new messages, and
+		# `_send` must see the older ones of the same way to keep the order. (It took them out first and so a new
+		# message could overtake an older one with a later due frame: a table then took over an old state.)
+		var waiting: Array[Dictionary] = _wire.duplicate()
 		for message: Dictionary in waiting:
-			if int(message["due"]) > _frame:
-				_wire.append(message)
-			else:
+			if int(message["due"]) <= _frame:
+				_wire.erase(message)
 				_receive(message)
 		for who: int in _tables:
 			if not _gone.has(who):
@@ -603,6 +605,15 @@ func _receive(message: Dictionary) -> void:
 	var content: Array = bytes_to_var(message["bytes"])
 	if _gone.has(from) or _gone.has(to):
 		return
+	# The last messages each player got, for the report of a table that plays another game.
+	var note: String = "%s %s" % [message["kind"], content[0] if not content.is_empty() and (content[0] is StringName or content[0] is String) else ""]
+	if content.size() > 1 and content[1] is Array and not (content[1] as Array).is_empty() and (content[1] as Array)[0] is Dictionary:
+		note += " %s" % ((content[1] as Array)[0] as Dictionary).get("type", ((content[1] as Array)[0] as Dictionary).get("cmd", ""))
+	if not _last_got.has(to):
+		_last_got[to] = PackedStringArray()
+	_last_got[to].append("%d:%d>%s" % [_frame, from, note])
+	if _last_got[to].size() > 14:
+		_last_got[to].remove_at(0)
 	match String(message["kind"]):
 		"table":
 			_tables[to].net_in(content[0], content[1], from)
@@ -822,7 +833,14 @@ func _check_tables(when: String) -> void:
 			continue
 		var table: CardTable = _tables[who]
 		var seat: int = who - 1
-		_check(_public_fields(table.rules, seat) == _public_fields(_rules, seat), "%s: table %d plays the same game" % [when, who])
+		var shown: Dictionary = _public_fields(table.rules, seat)
+		var real: Dictionary = _public_fields(_rules, seat)
+		var differs: PackedStringArray = PackedStringArray()
+		for key: String in shown:
+			if shown[key] != real[key]:
+				differs.append("%s %s / %s" % [key, str(shown[key]).left(90), str(real[key]).left(90)])
+		_check(differs.is_empty(), "%s: table %d plays the same game (%s) frame %d, it got last: %s; the host got last: %s" % [
+				when, who, "; ".join(differs), _frame, " | ".join(_last_got.get(who, PackedStringArray())), " | ".join(_last_got.get(1, PackedStringArray()))])
 		for other: int in range(TABLE_SEATS):
 			var row: Array = table._cards[other]
 			var dealt: bool = _rules.phase != CardGameRules.Phase.BOXED and _rules.phase != CardGameRules.Phase.DEAL
