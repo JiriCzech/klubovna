@@ -18,6 +18,7 @@ enum State {ATTRACT, PLAYING, PAUSED, OVER, NAME, TABLE, OFF, BOOT}
 
 const TITLE: String = "VESMÍRNÁ HLÍDKA"
 const SIZE: Vector2i = Vector2i(200, 240)
+const TITLE_KEYS: String = "←→ POHYB  MEZERNÍK STŘELBA"
 const PAGE_SEC: Array[float] = [7.0, 6.0, 16.0]      # attract pages: title, table, demo
 const OVER_SEC: float = 2.6
 const TABLE_SEC: float = 9.0
@@ -507,6 +508,8 @@ func _draw_title() -> void:
 		_draw_crystal(Vector2(SIZE.x * 0.5 + side * 58.0, 118.0 + sin(_clock * 1.3 + side) * 6.0), 3, _clock * side)
 		_draw_crystal(Vector2(SIZE.x * 0.5 + side * 82.0, 140.0 + cos(_clock * 1.1 + side) * 5.0), 1, -_clock * side)
 	PixelFont.draw_centered(self, "CHRAŇ PLANETU!", SIZE.x * 0.5, 158.0, 1.0, COL_YELLOW, COL_SHADOW)
+	# The keys, before the game starts (play test with Eda, F12e: nothing said it is played on the keyboard).
+	PixelFont.draw_centered(self, TITLE_KEYS, SIZE.x * 0.5, 175.0, 1.0, COL_LIME, COL_SHADOW)
 	if fmod(_clock, 1.0) < 0.6:
 		PixelFont.draw_centered(self, "STISKNI ENTER", SIZE.x * 0.5, 192.0, 1.0, COL_WHITE, COL_SHADOW)
 	if scores != null and scores.best() > 0:
