@@ -86,6 +86,7 @@ const PIECE_CARRIED_ALONG: Vector3 = Vector3(0.55, -0.10, -1.0)
 const PIECE_POKED_ALONG: Vector3 = Vector3(0.10, -0.18, -1.0)
 const LAY_SEC: float = 0.35
 const DONE_SEC: float = 0.8
+const FEED_DOOR_SEC: float = 0.45       # the door's swing by itself, open for a piece of wood and shut after it
 const NOTICE_SEC: float = 1.6
 const POINTER_SPEED: float = 1.0
 const HINT_OPEN: String = "[LTM] Táhni: otevřít dvířka"
@@ -138,6 +139,7 @@ var _head: Vector3 = Vector3.ZERO                       # the burning match's he
 var _match_left: float = 0.0
 var _match_mat: ShaderMaterial = null                    # the match's own material: it chars as it burns
 var _door_held: bool = false                            # the door is in the hand
+var _door_auto: float = -1.0                            # where the door swings by itself (0 shut, 1 open), -1 = it does not
 var _door_want: float = 0.0                             # where the hand pulls it (0 = shut, 1 = wide open)
 var _door_way: float = -1.0                             # which way across the screen the door opens (-1 = to the left)
 var _door_grip: Vector3 = Vector3.ZERO                  # the door's free edge in its own frame (the pointer holds it)
@@ -232,15 +234,19 @@ func focus_fov() -> float:
 
 
 ## `piece_mesh`: the prop mesh of the piece of wood the participant carries to the stove ("" = empty hands). With
-## a piece the hand game is feeding: the piece follows the pointer and a click in the open door lays it.
+## a piece the visit is feeding, with no clicks: the door swings open, the piece goes in, and on a live fire the door
+## shuts again and the visit ends (`done`). A fire that is only laid keeps the door open for the matches.
 func enter(who: int, piece_mesh: String = "") -> void:
 	_who = who
 	_focused = true
 	_lit_here = false
 	_drop_piece()
+	_door_auto = -1.0
 	if not piece_mesh.is_empty():
 		_piece = _room.make_prop_visual(piece_mesh)
 	if _piece != null:
+		# The hands are full: the door opens by itself and the piece goes in (play test with Eda, F7a).
+		_door_auto = 1.0
 		add_child(_piece)
 		_piece_box = _piece.mesh.get_aabb()
 		_piece_axis = _piece_box.size.max_axis_index()
@@ -257,6 +263,7 @@ func leave() -> void:
 	_layer.visible = false
 	hover = ""
 	_let_door_go()
+	_door_auto = -1.0
 	_drop_piece()
 	if match_state != MatchState.NONE:
 		_put_out(match_state == MatchState.BURNING)
@@ -328,10 +335,8 @@ func hint() -> String:
 	if _notice_left > 0.0:
 		return _notice
 	var fire: StoveFire = _state.stove
-	if _piece != null:
-		if _lay_left >= 0.0:
-			return ""
-		return "[LTM] Položit polínko do kamen" if door_within_reach() else HINT_OPEN
+	if _piece != null or _door_auto >= 0.0:
+		return ""
 	match match_state:
 		MatchState.STRIKING:
 			return "Táhni rychle po škrtátku"
@@ -359,7 +364,8 @@ func box_ready() -> bool:
 
 
 func press() -> void:
-	if match_state == MatchState.STRIKING or _lay_left >= 0.0 or _door_held:
+	# With a piece of wood the hands are full, and a door that moves by itself is not taken.
+	if match_state == MatchState.STRIKING or _piece != null or _door_auto >= 0.0 or _door_held:
 		return
 	var under: String = _pick()
 	if match_state == MatchState.BURNING:
@@ -367,9 +373,6 @@ func press() -> void:
 		if under != "door":
 			return
 		_put_out(true)
-	if _piece != null and under != "door":
-		_lay_piece()
-		return
 	if under == "box" and box_ready():
 		match_state = MatchState.STRIKING
 		_strip_at = _strip_under_pointer()
@@ -450,6 +453,15 @@ func _coast_door(delta: float) -> void:
 	_put_door(clampf(amount, 0.0, 1.0))
 	if amount <= 0.0 or amount >= 1.0 or absf(_door_coast) < DOOR_REST:
 		_rest_door()
+
+
+## The door moves by itself for a piece of wood: open before the piece, shut after it.
+func _swing_door(delta: float) -> void:
+	var amount: float = move_toward(_view.door_amount(), _door_auto, delta / FEED_DOOR_SEC)
+	_door_coast = 0.0
+	_put_door(amount)
+	if is_equal_approx(amount, _door_auto):
+		_door_auto = -1.0
 
 
 func _put_door(amount: float) -> void:
@@ -580,6 +592,8 @@ func _process(delta: float) -> void:
 	var fire: StoveFire = _state.stove
 	if _door_held:
 		_pull_door(delta)
+	elif _door_auto >= 0.0:
+		_swing_door(delta)
 	elif _door_coast != 0.0:
 		_coast_door(delta)
 	if delta > 0.0:
@@ -710,6 +724,9 @@ func _carry_piece(delta: float) -> void:
 		if _lay_left <= 0.0:
 			_piece_landed()
 		return
+	if _door_auto < 0.0 and door_within_reach():
+		_lay_piece()
+		return
 	var camera: Camera3D = _camera()
 	if camera == null:
 		return
@@ -739,10 +756,13 @@ func _piece_pose(centre: Vector3, along: Vector3) -> Transform3D:
 	return Transform3D(turn, centre - turn * _piece_box.get_center())
 
 
-## A click with the piece in the hand: into the open door it goes, to the place the fire has free for it.
+## The door is open: the piece goes in, to the place the fire has free for it. When the stove was filled meanwhile
+## (another player), the piece stays in the hands and the visit ends.
 func _lay_piece() -> void:
 	var fire: StoveFire = _state.stove
-	if _point_in_opening() == null or not _state.can_add_log(_who):
+	if not _state.can_add_log(_who):
+		_drop_piece()
+		done.emit()
 		return
 	var place: MeshInstance3D = _devices.part(StoveView.PIECES[fire.free_slot()])
 	var box: AABB = place.mesh.get_aabb()
@@ -764,6 +784,10 @@ func _piece_landed() -> void:
 	pieces_laid += 1
 	if live:
 		_burst(_catch_sparks, at)
+	if not fire.can_light():
+		# Nothing is left to do here by hand (a laid fire waits for the matches instead): the door shuts by itself
+		# and the visit ends.
+		_door_auto = 0.0
 		_lit_here = true
 		_done_left = DONE_SEC
 

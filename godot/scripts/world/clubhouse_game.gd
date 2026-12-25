@@ -8915,19 +8915,15 @@ func _run_autotest() -> void:
 		await _stand_and_look(stove_position, stove_front, 1.25)
 		await _seconds(0.4)
 		await _shot("05_log_at_stove", true)
-		# "Přiložit" with the piece in the hands: the hand game at the door. The door is opened, the piece laid in
-		# with a click; the fire is still only laid, so the matches come next without leaving.
+		# "Přiložit" with the piece in the hands is the whole action: the view goes to the door, the door opens by
+		# itself and the piece goes in. The fire is still only laid, so the matches come next without leaving.
 		if not _act(_player, VERB_INTERACT) or _station != _stove_station or not _stove_station.feeding():
 			problems.append("'Přiložit' did not bring the player with the piece to the stove's door")
 		else:
-			await _seconds(0.7)
-			await _stove_pull_door(1.0)
-			await _wait_for(func() -> bool: return _room.stove.door_amount() >= 0.95, 3.0)
-			_stove_station.move_pointer_to(_stove_station.screen_point_of("inside"))
-			await _seconds(0.5)
+			await _wait_for(func() -> bool: return _room.stove.door_amount() >= 0.5, 3.0)
 			await _shot("05a_piece_at_the_door", true)
-			await _stove_click("inside")
-			await _seconds(StoveStation.LAY_SEC + 0.3)
+			await _wait_for(func() -> bool: return not _stove_station.feeding(), 3.0)
+			await _seconds(0.3)
 		if _state.stove_logs() != 3 or _props.has("log_6") or not _state.held_prop(who).is_empty():
 			problems.append("the log did not go into the stove")
 		if _state.fire_level() > 0.0:
